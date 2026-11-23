@@ -72,7 +72,10 @@ internal class DeskThemePlugin : Plugin {
             "surfaceVariant" to "#E9EBE6",
             "onSurfaceVariant" to "#454D52",
             "outline" to "#868F89",
-            "outlineVariant" to "#D3D8D2",
+            // 卡片边界（A-01）：对卡片面 #FBFBF9 3.37:1、对页面底 #F2F3F0 3.14:1。
+            // 原来 #D3D8D2 只有 1.40:1，卡片面和页面底又只差 1.08:1，整页卡片没有边界。
+            // 装饰发丝线不再取这个值，由 TokenColors.rule 往表面压回（约 1.45:1）。
+            "outlineVariant" to "#878A86",
             "error" to "#B3362B",
             "onError" to "#FFFFFF",
             "errorContainer" to "#F7E4DF",
@@ -98,7 +101,8 @@ internal class DeskThemePlugin : Plugin {
             "surfaceVariant" to "#101214",
             "onSurfaceVariant" to "#B3BAB7",
             "outline" to "#677069",
-            "outlineVariant" to "#2B3134",
+            // 暗色同理：对卡片面 #1B1F22 3.21:1、对页面底 #141719 3.49:1（原来 #2B3134 只到 1.26:1）。
+            "outlineVariant" to "#696E70",
             "error" to "#F0857A",
             "onError" to "#2A1110",
             "errorContainer" to "#5A1F18",

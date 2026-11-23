@@ -1,8 +1,11 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -47,6 +51,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -58,6 +66,213 @@ private const val AI_FILL_TIMEOUT_MS: Long = 60_000
 
 /** 「定位」请求：等目标笔记真正载入后再选中命中处。 */
 private data class PendingReveal(val noteId: String, val start: Int, val end: Int)
+
+/**
+ * 保存结果：页面据此决定提示文案、状态条颜色，以及能不能切走。
+ *
+ * 失败时页面**不动**编辑缓冲（[loaded]/[title]/[body] 原样保留），只记一条失败状态；
+ * 切换笔记 / 新建 / 切 tab 先过 [requiresSaveResolution]，不静默丢字。
+ */
+internal sealed interface SaveOutcome {
+    /** 没有选中笔记：没有可写的东西。 */
+    data object NothingToSave : SaveOutcome
+
+    /** 编辑缓冲和文件一致：不需要写盘。 */
+    data object Unchanged : SaveOutcome
+
+    /** 写盘成功。 */
+    data class Saved(val savedAtMs: Long) : SaveOutcome
+
+    /** 写盘失败：缓冲必须留着，界面显示错误并给出「重试保存」。 */
+    data class Failed(val error: String) : SaveOutcome
+}
+
+/**
+ * Ctrl/Cmd+S 要写的提示：只有真落盘（含「本来就没改」）才返回「已保存」。
+ *
+ * 失败 / 没选中笔记时返回 null——上一帧的「保存失败」留在界面上，
+ * 不能被一句「已保存」盖掉（评审 D-02）。
+ */
+internal fun saveShortcutMessage(outcome: SaveOutcome): String? = when (outcome) {
+    is SaveOutcome.Saved, SaveOutcome.Unchanged -> "已保存"
+
+    SaveOutcome.NothingToSave, is SaveOutcome.Failed -> null
+}
+
+/** 有未落盘的缓冲时必须先让用户选「重试 / 放弃并切换」，不能静默切走（评审 D-03）。 */
+internal fun requiresSaveResolution(failure: String?): Boolean = !failure.isNullOrBlank()
+
+/** 底部状态条：文案 + 是否用错误色。 */
+internal data class KnowledgeSaveStatus(val text: String, val isError: Boolean)
+
+/**
+ * 由页面状态算出状态条文案；纯函数，便于在无 UI 环境测「失败态不被已保存盖掉」。
+ *
+ * @param savedLabel 已保存时的时间标签（页面按应用内时钟格式化，纯逻辑不碰时钟）。
+ */
+internal fun knowledgeSaveStatus(
+    loaded: Boolean,
+    dirty: Boolean,
+    failure: String?,
+    savedLabel: String?,
+    extracting: Boolean,
+): KnowledgeSaveStatus {
+    val base = when {
+        // 失败态优先级最高：只要缓冲没落盘，就不显示「已保存」。
+        failure != null -> KnowledgeSaveStatus(failure, isError = true)
+        !loaded -> KnowledgeSaveStatus("还没有选中笔记", isError = false)
+        dirty -> KnowledgeSaveStatus("编辑中…（自动保存）", isError = false)
+        savedLabel != null -> KnowledgeSaveStatus(savedLabel, isError = false)
+        else -> KnowledgeSaveStatus("", isError = false)
+    }
+    if (!extracting) return base
+    return base.copy(text = if (base.text.isEmpty()) "AI 整理中…" else base.text + " · AI 整理中…")
+}
+
+/**
+ * 被保存失败拦下的切换动作：界面给「重试保存 / 放弃并切换 / 取消」，
+ * 重试成功或用户明确放弃后再把它执行掉。
+ */
+private class BlockedSwitch(val label: String, val action: () -> Unit)
+
+/**
+ * 删除后的 5 秒撤销条：记住「删的是哪篇（用于文案） + 回收站凭据（用于移回）」。
+ *
+ * 做成一次性对象而不是只存 noteId：回收站文件名里带删除时刻，撤销必须把同一份文件
+ * 挪回去（评审 D-15）。
+ */
+private class PendingTrashUndo(val summary: NoteSummary, val trashed: KnowledgeTrashedNote)
+
+/** 空文档提示卡里的可点示例：标签 + 点一下填进正文的语法（评审 D-04）。 */
+internal data class KnowledgeWritingExample(val label: String, val snippet: String)
+
+/**
+ * 空笔记时给初学者的三个起点：分别对应 `/` 命令、`[[` 概念标注、`。。。` AI 补全。
+ *
+ * 点一下不是「打开菜单」而是直接把语法填进正文——两种编辑器都走同一条 `onBodyChange`
+ * （段落式编辑器会由页面把整篇正文重新灌回 WebView），桥接不用改（评审 D-04）。
+ */
+internal val knowledgeWritingExamples: List<KnowledgeWritingExample> = listOf(
+    KnowledgeWritingExample(label = "＋ 小标题", snippet = "# 小标题\n"),
+    KnowledgeWritingExample(label = "＋ 概念标注", snippet = "[[Transformer]]"),
+    KnowledgeWritingExample(label = "＋ AI 补全", snippet = "。。。"),
+)
+
+/**
+ * 一次写盘之后的统一收尾策略（纯函数，页面照它改状态）：
+ *
+ * - 成功：[clearFailure] 清掉失败条与被拦下的切换（否则文件已更新还挂红条、还被拦切换），
+ *   并清理这篇笔记的旧恢复草稿；
+ * - 失败：记下失败原因（[failure]），页面显示错误态并拦切换。
+ */
+internal data class SaveSettlement(
+    val clearFailure: Boolean,
+    val recoveryCleanupNoteId: String?,
+    val failure: String?,
+)
+
+/** 由写盘结果算出要做的收尾；所有直接 `store.save` 的路径共用这一条判定。 */
+internal fun settleSaveOutcome(success: Boolean, noteId: String?, failure: String? = null): SaveSettlement =
+    if (success) {
+        SaveSettlement(clearFailure = true, recoveryCleanupNoteId = noteId, failure = null)
+    } else {
+        SaveSettlement(clearFailure = false, recoveryCleanupNoteId = null, failure = failure ?: "保存失败")
+    }
+
+/**
+ * 恢复草稿目录名：`notes/.recovery/`。
+ *
+ * 放在笔记目录**里面**是为了跟笔记一起备份/同步，而不是做成笔记：
+ * [KnowledgeStore.noteFiles] 只扫 `notes/` 这一层的 `.md` 文件，子目录里的文件不会进
+ * 列表、搜索、概念索引，所以这里写多少都不污染正常笔记（P1）。
+ */
+internal const val KNOWLEDGE_RECOVERY_DIR_NAME: String = ".recovery"
+
+internal fun knowledgeRecoveryDir(notesDir: File): File =
+    File(notesDir, KNOWLEDGE_RECOVERY_DIR_NAME)
+
+/** 文件名里只留安全字符：noteId 本身受 [noteIdPattern] 约束，这里再兜一层防路径越界。 */
+private fun knowledgeRecoverySafeId(noteId: String): String =
+    noteId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "note" }
+
+/** 恢复草稿文件名：`<noteId>-<yyyyMMdd_HHmmss>.md`；同一秒重复失败会另加序号。 */
+internal fun knowledgeRecoveryFileName(noteId: String, atMs: Long, zone: ZoneId): String {
+    val stamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
+        .format(Instant.ofEpochMilli(atMs).atZone(zone))
+    return knowledgeRecoverySafeId(noteId) + "-" + stamp + noteFileExtension
+}
+
+/** 从文件里读回来的一份恢复草稿。 */
+internal data class KnowledgeRecoveryDraft(val note: KnowledgeNote, val file: File)
+
+/**
+ * 把没能写回正常笔记文件的编辑缓冲写成恢复草稿；返回落盘的文件，写不进去返回 null。
+ *
+ * 这是最后一层兜底，它自己失败也只能返回 null，不能再抛给调用方。
+ * 内容就是完整笔记 Markdown（frontmatter 里有标题/时间，正文原样），用户可以直接
+ * 改名复制回 `notes/<id>.md` 找回。
+ */
+internal fun writeKnowledgeRecoveryDraft(notesDir: File, note: KnowledgeNote, zone: ZoneId): File? {
+    val dir = knowledgeRecoveryDir(notesDir)
+    if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return null
+    return runCatching {
+        val baseName = knowledgeRecoveryFileName(note.id, note.updatedAt, zone).removeSuffix(noteFileExtension)
+        var target = File(dir, baseName + noteFileExtension)
+        var suffix = 2
+        while (target.exists()) {
+            target = File(dir, baseName + "-" + suffix + noteFileExtension)
+            suffix++
+        }
+        target.writeText(formatNoteMarkdown(note, zone), Charsets.UTF_8)
+        target
+    }.getOrNull()
+}
+
+/** 某篇笔记的全部恢复草稿，最新的在前（别的笔记的不动）。 */
+internal fun knowledgeRecoveryDrafts(notesDir: File, noteId: String): List<File> {
+    val dir = knowledgeRecoveryDir(notesDir)
+    if (!dir.isDirectory) return emptyList()
+    // 按整份文件名匹配：只靠前缀会把 id 是「n_a」的草稿和「n_a-x」的草稿混在一起。
+    val namePattern = Regex(
+        "^" + Regex.escape(knowledgeRecoverySafeId(noteId)) + "-\\d{8}_\\d{6}(-\\d+)?\\" + noteFileExtension + "$",
+    )
+    return runCatching {
+        dir.listFiles { file -> file.isFile && namePattern.matches(file.name) }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+            .orEmpty()
+    }.getOrDefault(emptyList())
+}
+
+/** 保存成功后清理这篇笔记的旧恢复草稿；返回删掉的个数。 */
+internal fun cleanupKnowledgeRecoveryDrafts(notesDir: File, noteId: String): Int =
+    knowledgeRecoveryDrafts(notesDir, noteId).count { runCatching { it.delete() }.getOrDefault(false) }
+
+/** 读回最新一份恢复草稿（标题 + 正文）；没有 / 读坏返回 null。 */
+internal fun readLatestKnowledgeRecoveryDraft(
+    notesDir: File,
+    noteId: String,
+    zone: ZoneId,
+): KnowledgeRecoveryDraft? = knowledgeRecoveryDrafts(notesDir, noteId).firstOrNull()?.let { file ->
+    runCatching {
+        val fallback = file.lastModified().takeIf { it > 0L } ?: 0L
+        val note = parseNoteMarkdown(noteId, file.readText(Charsets.UTF_8), zone, fallback)
+        KnowledgeRecoveryDraft(note, file)
+    }.getOrNull()
+}
+
+/** 恢复草稿是用户资产：写 `<home>/app.log` 一行，日志本身失败不能影响主流程。 */
+internal fun appendKnowledgeRecoveryLog(home: File, line: String) {
+    runCatching {
+        File(home, "app.log").appendText(
+            "[" + Instant.now() + "] " + line + "\n",
+            Charsets.UTF_8,
+        )
+    }
+}
+
+/** 页签的中文名：保存失败条与拦截文案要用。 */
+private fun knowledgeTabLabel(tab: KnowledgeTab): String =
+    if (tab == KnowledgeTab.Notes) "笔记" else "网络"
 
 /**
  * 知识库页：左栏「笔记 / 概念 / 搜索结果」，右栏「笔记编辑器或概念详情」。
@@ -109,6 +324,10 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     val windowWidth = currentWindowWidth()
     val narrowRail = windowWidth < TrellisBreakpoints.medium.dp
     var railOverride by remember { mutableStateOf(false) }
+    // 「目录」是否真的展开：窄窗默认收成 36dp 窄边，只有窗口够宽或用户点过展开（railOverride）
+    // 才显示右栏。页头 chip 的高亮与点击都用这一份判定——以前 chip 读的是 visible、
+    // 右栏读的是这个表达式，窄窗下就会出现「chip 亮了、右栏没展开」的假状态（评审 D-09）。
+    val showSidebar = MarkdownSidebarState.visible && (!narrowRail || railOverride)
 
     var notes by remember { mutableStateOf(store.list()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -119,7 +338,13 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     var savedAtMs by remember { mutableStateOf<Long?>(null) }
     var query by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<NoteSummary?>(null) }
+    // 删除后的撤销窗口（5 秒内可见）：撤销把回收站里的文件移回 notes/（评审 D-15）。
+    var pendingTrashUndo by remember { mutableStateOf<PendingTrashUndo?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    // 保存失败的可见状态：非空 = 内存缓冲还没落盘，状态条显示错误色并给「重试保存」。
+    var saveFailure by remember { mutableStateOf<String?>(null) }
+    // 被保存失败拦下的切换动作：等用户选「重试保存」或「放弃并切换」后再执行。
+    var blockedSwitch by remember { mutableStateOf<BlockedSwitch?>(null) }
     // 两个视图页签：笔记 / 网络（v1.3 起「概念」并入网络）。放页内对象，切导航页回来还停在原 tab。
     var tab by remember { mutableStateOf(KnowledgeGraphViewState.tab) }
     var revealRange by remember { mutableStateOf<TextRange?>(null) }
@@ -167,43 +392,158 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     fun conceptHighlightNames(): List<String> =
         highlightNamesForNote(loaded?.concepts.orEmpty(), currentIdentities())
 
-    /** 只写文件、不动界面状态；返回是否成功。离开组合时用它兜底。 */
-    fun saveCurrent(): Boolean {
-        val note = loaded ?: return true
-        if (note.title == title && note.body == body) return true
-        val updated = synchronizeConceptMembership(
+    /** 用当前编辑缓冲构造要写盘的笔记（按正文重算概念归属）；调用方保证 [loaded] 非空。 */
+    fun editedNote(note: KnowledgeNote): KnowledgeNote =
+        synchronizeConceptMembership(
             note.copy(title = title, body = body, updatedAt = clock.nowMs()),
             currentIdentities(),
         )
-        return store.save(updated)
+
+    /**
+     * 写盘收尾的唯一入口（P2）：所有直接 `store.save` 的路径都走它。
+     *
+     * 成功就不再挂红条、不再拦切换，并清理这篇笔记的旧恢复草稿；
+     * 失败就记下失败态，等用户重试或明确放弃。
+     */
+    fun applySaveSettlement(settlement: SaveSettlement) {
+        if (settlement.clearFailure) {
+            saveFailure = null
+            blockedSwitch = null
+            // 上一帧若还是同一句保存失败，任务已完成就清掉；别的提示（导出/导入结果）不动。
+            if (message?.startsWith("保存失败") == true) message = null
+        }
+        settlement.recoveryCleanupNoteId?.let { cleanupKnowledgeRecoveryDrafts(store.notesDir, it) }
+        settlement.failure?.let { saveFailure = it }
     }
 
-    /** 把当前编辑缓冲落盘并刷新状态；没有变化则不碰文件（也不刷新列表顺序）。 */
-    fun persistNow() {
-        val note = loaded ?: return
-        val id = selectedId ?: return
-        if (note.title == title && note.body == body) return
-        val updated = synchronizeConceptMembership(
-            note.copy(title = title, body = body, updatedAt = clock.nowMs()),
-            currentIdentities(),
-        )
+    fun settleWriteSuccess(noteId: String?) {
+        applySaveSettlement(settleSaveOutcome(success = true, noteId = noteId))
+    }
+
+    fun settleWriteFailure(error: String) {
+        applySaveSettlement(settleSaveOutcome(success = false, noteId = null, failure = error))
+    }
+
+    /**
+     * 把当前编辑缓冲落盘，返回保存结果；调用方据此决定提示与能否切换。
+     *
+     * 失败时**不动** [loaded]/[title]/[body]：内存缓冲原样保留，只记 [saveFailure]，
+     * 状态条显示错误色；切换笔记 / 新建 / 切 tab 会先被 [guardSwitch] 拦下（评审 D-02/D-03）。
+     */
+    fun persistNow(): SaveOutcome {
+        val note = loaded ?: return SaveOutcome.NothingToSave
+        val id = selectedId ?: return SaveOutcome.NothingToSave
+        if (note.title == title && note.body == body) {
+            // 缓冲和文件一致：挂着的失败状态已经不影响数据，顺手清掉；被拦下的切换也一并作废。
+            settleWriteSuccess(id)
+            return SaveOutcome.Unchanged
+        }
+        val updated = editedNote(note)
         if (!store.save(updated)) {
-            message = "保存失败：写不进 " + store.notesDir.absolutePath
-            return
+            val error = "保存失败：写不进 " + store.notesDir.absolutePath
+            settleWriteFailure(error)
+            return SaveOutcome.Failed(error)
         }
         loaded = updated
         savedAtMs = updated.updatedAt
+        // 存成了就没有「待切换」要拦了；失败条随之收起（用户重新点一次目标即可）。
+        settleWriteSuccess(id)
         notes = store.list()
         runtime.knowledgeNoteId = id
+        return SaveOutcome.Saved(updated.updatedAt)
     }
 
-    /** 切换视图页签：离开笔记时先落盘（网络视图要从文件现算）。 */
-    fun switchTab(next: KnowledgeTab) {
-        if (tab == next) return
-        if (tab == KnowledgeTab.Notes) persistNow()
+    /**
+     * 离开组合时兜底：保存失败不能静默丢缓冲（P1）。
+     *
+     * 失败判定与 [persistNow] 完全一致；真写不进去时把标题 + 正文 + 时间写成恢复草稿
+     * （`notes/.recovery/<noteId>-<时间>.md`，不进正常列表/搜索/概念索引），并在 app.log
+     * 记一行——最坏情况下用户也能从文件里把内容找回来。返回是否已落盘（或本来就不需要写）。
+     */
+    fun saveCurrent(): Boolean {
+        val outcome = persistNow()
+        if (outcome !is SaveOutcome.Failed) return true
+        val note = loaded ?: return false
+        val id = selectedId ?: return false
+        val draft = writeKnowledgeRecoveryDraft(store.notesDir, editedNote(note), clock.zone)
+        appendKnowledgeRecoveryLog(
+            runtime.home,
+            if (draft != null) {
+                "知识库保存失败（" + outcome.error + "），已写恢复草稿：" + draft.absolutePath +
+                    "；原笔记 " + id
+            } else {
+                "知识库保存失败（" + outcome.error + "），恢复草稿也写不进 " +
+                    store.notesDir.absolutePath + "；未保存内容（笔记 " + id + "）已丢"
+            },
+        )
+        return false
+    }
+
+    /** Ctrl/Cmd+S：「已保存」只在成功时写，失败保留错误状态让用户看见并重试（评审 D-02）。 */
+    fun saveFromShortcut() {
+        val outcome = persistNow()
+        saveShortcutMessage(outcome)?.let { message = it }
+    }
+
+    /**
+     * 切换闸门：先落盘（有需要的话）；失败就记下 [action] 并返回 false，
+     * 界面弹出「重试保存 / 放弃并切换」，不静默丢字（评审 D-03）。
+     */
+    fun guardSwitch(label: String, action: () -> Unit = {}): Boolean {
+        persistNow()
+        if (requiresSaveResolution(saveFailure)) {
+            blockedSwitch = BlockedSwitch(label, action)
+            return false
+        }
+        return true
+    }
+
+    /** 真正切视图页签（不含保存判定）；清掉上一页的提示。 */
+    fun applyTabSwitch(next: KnowledgeTab) {
         tab = next
         KnowledgeGraphViewState.tab = next
         message = null
+    }
+
+    /** 把编辑缓冲退回文件里的版本；只在用户明确选「放弃并切换」时调用。 */
+    fun discardUnsavedEdits() {
+        val note = loaded ?: return
+        title = note.title
+        body = note.body
+        revision++
+        saveFailure = null
+        // 用户明确放弃这次修改：恢复草稿也不该在下次打开时复活，一起清掉。
+        cleanupKnowledgeRecoveryDrafts(store.notesDir, note.id)
+    }
+
+    /** 失败条上的「重试保存」：成功就继续刚才被拦下的切换，仍失败就继续拦着。 */
+    fun retryBlockedSave() {
+        val blocked = blockedSwitch
+        val outcome = persistNow()
+        if (outcome is SaveOutcome.Failed) return
+        blockedSwitch = null
+        if (blocked != null) {
+            blocked.action()
+        } else {
+            message = "已保存"
+        }
+    }
+
+    /** 失败条上的「放弃并切换」：明确丢掉内存里的修改，再执行被拦下的动作。 */
+    fun discardAndContinue() {
+        val blocked = blockedSwitch ?: return
+        discardUnsavedEdits()
+        blockedSwitch = null
+        blocked.action()
+        message = "已放弃未保存的修改"
+    }
+
+    /** 切换视图页签：离开笔记时先落盘；保存失败就拦下，等用户选重试/放弃。 */
+    fun switchTab(next: KnowledgeTab) {
+        if (tab == next) return
+        val apply = { applyTabSwitch(next) }
+        if (tab == KnowledgeTab.Notes && !guardSwitch("切换到" + knowledgeTabLabel(next) + "视图", apply)) return
+        apply()
     }
 
     /**
@@ -227,6 +567,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             message = "导出失败：" + (error.message ?: "写不进 " + target.absolutePath)
         }
     }
+
+
 
     /**
      * 用户点页头「AI 整理」时整理这一篇：抽概念 + 补空位（保存仍然自动，互不触发）。
@@ -265,6 +607,13 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                     client = client,
                 )
                 if (result.message.isNotBlank()) message = result.message
+                // AI 整理内部自己 store.save：写盘结果也要走统一收口（P2）。
+                // 失败挂红条并拦切换；成功清掉上一轮的失败态与旧恢复草稿。
+                if (result.message.startsWith("保存失败")) {
+                    settleWriteFailure(result.message)
+                } else if (result.changed) {
+                    settleWriteSuccess(id)
+                }
                 val latest = result.note ?: store.read(id) ?: return@launch
                 aiBaselines[id] = bodyForAiComparison(latest.body)
                 if (!result.changed) return@launch
@@ -354,9 +703,14 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             currentIdentities(),
         )
         if (!store.save(next)) {
+            val error = "保存失败：写不进 " + store.notesDir.absolutePath
+            // 补全后的正文没落盘：和普通保存失败一样挂红条、拦切换，别让文件已更新/未更新的状态说不清（P2）。
+            settleWriteFailure(error)
             message = "AI 补全失败：保存失败，写不进 " + store.notesDir.absolutePath
             return null
         }
+        // 这条路径是直接 store.save：成功也要收口，否则红条和拦截会残留（P2）。
+        settleWriteSuccess(id)
         notes = store.list()
         aiBaselines[id] = bodyForAiComparison(next.body)
         if (selectedId == id && loaded?.id == id) {
@@ -371,11 +725,14 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     }
 
     fun createNote() {
-        persistNow()
-        val note = store.create()
-        notes = store.list()
-        selectedId = note.id
-        message = null
+        // 先过保存闸门：保存失败时不新建，避免当前缓冲被静默丢掉（评审 D-03）。
+        val create = {
+            val note = store.create()
+            notes = store.list()
+            selectedId = note.id
+            message = null
+        }
+        if (guardSwitch("新建笔记", create)) create()
     }
 
     /**
@@ -397,35 +754,88 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             message = "导入失败：没有读到可用的 Markdown 文件"
             return
         }
-        persistNow()
+        val first = imported.first()
         notes = store.list()
-        selectedId = imported.first().id
-        message = if (imported.size == 1) {
-            "已导入「" + displayTitle(imported.first().title) + "」"
+        val messageText = if (imported.size == 1) {
+            "已导入「" + displayTitle(first.title) + "」"
         } else {
             "已导入 " + imported.size + " 篇笔记"
+        }
+        // 选中导入的第一篇也要过保存闸门：当前缓冲没存成时不静默切走（评审 D-03）。
+        val selectImported = { selectedId = first.id }
+        if (guardSwitch("切换到「" + displayTitle(first.title) + "」", selectImported)) {
+            selectImported()
+            message = messageText
         }
     }
 
     fun selectNote(id: String) {
         if (id == selectedId) return
-        persistNow()
-        selectedId = id
+        // 切笔记前先落盘：失败就拦下并给「重试保存 / 放弃并切换」，不静默丢缓冲（评审 D-03）。
+        val select = { selectedId = id }
+        val label = "切换到「" + displayTitle(notes.firstOrNull { it.id == id }?.title ?: "") + "」"
+        if (guardSwitch(label, select)) select()
     }
 
+    /**
+     * 打开并定位某篇笔记（网络图点节点、计划页「来自笔记」、搜索结果都走这里）。
+     *
+     * 同样先过保存闸门：保存失败时不切走，等用户选重试或放弃。
+     */
+    fun openNote(noteId: String, start: Int = -1, end: Int = -1) {
+        val open = {
+            applyTabSwitch(KnowledgeTab.Notes)
+            selectedId = noteId
+            if (start >= 0) pendingReveal = PendingReveal(noteId, start, end)
+        }
+        val label = "切换到「" + displayTitle(notes.firstOrNull { it.id == noteId }?.title ?: "") + "」"
+        if (guardSwitch(label, open)) open()
+    }
+
+    /**
+     * 删除笔记 = 软删除到 `knowledge/.trash/`，并给 5 秒撤销窗口（评审 D-15）。
+     *
+     * 回收站里的文件不参与列表/搜索/概念索引；7 天后由 [KnowledgeStore.cleanupTrash]
+     * 在启动或列表刷新时清掉。这里仍保留「删的是当前打开的那篇就清空编辑缓冲」的行为。
+     */
     fun deleteNote(target: NoteSummary) {
-        if (!store.delete(target.id)) {
-            message = "删除失败：文件删不掉（可能被别的程序占用）"
+        val trashed = store.trashNote(target.id)
+        if (trashed == null) {
+            message = "删除失败：文件移不进回收站（可能被别的程序占用）"
             return
         }
+        // 笔记都删了，它的恢复草稿也没有再载入的意义，一起清掉。
+        cleanupKnowledgeRecoveryDrafts(store.notesDir, target.id)
         notes = store.list()
-        message = "已删除「" + displayTitle(target.title) + "」"
+        // 不再用 message 播报删除：改成带上「撤销」的动作条，5 秒后自动收起。
+        message = null
+        pendingTrashUndo = PendingTrashUndo(target, trashed)
         if (target.id == selectedId) {
+            // 用户明确删了这篇：内存里未保存的修改随文件一起放弃，失败条也一起收掉。
             loaded = null
             savedAtMs = null
             title = ""
             body = ""
+            saveFailure = null
+            blockedSwitch = null
             selectedId = notes.firstOrNull()?.id
+        }
+    }
+
+    /** 撤销条「撤销」：把回收站文件移回 notes/，并重新选中它（评审 D-15）。 */
+    fun undoDelete() {
+        val pending = pendingTrashUndo ?: return
+        pendingTrashUndo = null
+        if (!store.restoreFromTrash(pending.trashed)) {
+            message = "撤销失败：回收站里的文件移不回来（可能已被清理或原位置已有同名文件）"
+            return
+        }
+        notes = store.list()
+        message = "已撤销删除「" + displayTitle(pending.summary.title) + "」"
+        // 切回被恢复的笔记也走保存闸门：当前若正有没落盘的缓冲，不能静默丢掉（评审 D-03）。
+        val selectRestored = { selectedId = pending.trashed.noteId }
+        if (guardSwitch("切换到「" + displayTitle(pending.summary.title) + "」", selectRestored)) {
+            selectRestored()
         }
     }
 
@@ -472,14 +882,16 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         body = nextBody
         revision++
         aiBaselines[note.id] = bodyForAiComparison(nextBody)
-        persistNow()
-        message = "已标注「" + canonical + "」（正文里插入了 [[…]] 标记）"
+        // 保存失败时不要用「已标注」把错误盖掉：失败条与重试按钮还在等用户。
+        if (persistNow() !is SaveOutcome.Failed) {
+            message = "已标注「" + canonical + "」（正文里插入了 [[…]] 标记）"
+        }
     }
 
     /** 右栏「已删除」里点 ↩：重新在正文里插一处标注（墓碑由同步函数自动清掉）。 */
     fun restoreConcept(name: String) {
         addConcept(name)
-        message = "已恢复「" + name + "」的标注"
+        if (saveFailure == null) message = "已恢复「" + name + "」的标注"
     }
 
     /** 右栏 ×：把正文里这个概念的标记降级成纯文本 → 进「已删除」（墓碑，可恢复）。 */
@@ -502,9 +914,14 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             removedConcepts = (note.removedConcepts + canonical).distinctBy(::conceptIdentityKey),
         )
         if (!store.save(seeded)) {
-            message = "保存失败：写不进 " + store.notesDir.absolutePath
+            val error = "保存失败：写不进 " + store.notesDir.absolutePath
+            // 直接 store.save 失败：记下失败态（红条 + 拦切换），别留下「文件没改但界面当成功」的假象（P2）。
+            settleWriteFailure(error)
+            message = error
             return
         }
+        // 直接 store.save 成功：统一收口清失败态与旧恢复草稿（P2）。
+        settleWriteSuccess(note.id)
         body = nextBody
         revision++
         loaded = seeded
@@ -520,11 +937,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
      * 复用「定位」管线：设 pendingReveal，等笔记载入后交给编辑器。
      */
     fun openSearchHit(hit: NoteSearchHit) {
-        val id = hit.summary.id
-        switchTab(KnowledgeTab.Notes)
-        if (selectedId != id) selectNote(id)
-        if (hit.start < 0) return
-        pendingReveal = PendingReveal(id, hit.start, hit.end)
+        // 切笔记 + 定位都走 openNote：保存失败时统一被拦下（评审 D-03）。
+        openNote(hit.summary.id, hit.start, hit.end)
     }
 
     // 进页面：接回上次那篇（AppRuntime 记着），没有就选最近更新的。
@@ -538,9 +952,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     LaunchedEffect(runtime.pendingKnowledgeReveal, notes) {
         val target = runtime.pendingKnowledgeReveal ?: return@LaunchedEffect
         runtime.pendingKnowledgeReveal = null
-        switchTab(KnowledgeTab.Notes)
-        if (selectedId != target.noteId) selectNote(target.noteId)
-        if (target.start >= 0) pendingReveal = PendingReveal(target.noteId, target.start, target.end)
+        // 走 openNote：当前缓冲没存成时先拦下，别静默丢掉再跳走（评审 D-03）。
+        openNote(target.noteId, target.start, target.end)
     }
 
     // 切换选中：从文件载入。读不到（被外部删了）就退到下一篇。
@@ -569,8 +982,18 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             notes = store.list()
         }
         loaded = healed
-        title = healed.title
-        body = healed.body
+        // 上次离开页面时保存失败的话，恢复草稿里是比文件更新的缓冲：优先载入它。
+        // 不载入的话，用户看到旧内容后随手一存就会把草稿当旧版本清掉（清理只在保存成功后发生）。
+        val recovered = readLatestKnowledgeRecoveryDraft(store.notesDir, id, clock.zone)
+        if (recovered != null) {
+            title = recovered.note.title
+            body = recovered.note.body
+            message = "上次离开时这篇笔记没保存成功，已从恢复草稿载入：" +
+                recovered.file.absolutePath + "（保存成功后自动清理）"
+        } else {
+            title = healed.title
+            body = healed.body
+        }
         savedAtMs = healed.updatedAt
         revision = 0
         runtime.knowledgeNoteId = id
@@ -596,23 +1019,29 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         persistNow()
     }
 
+    // 删除撤销条只活 5 秒：超时自动收起。文件本身留在回收站（7 天后才清），
+    // 这里收起的只是「一键撤销」的机会，不会把文件删掉。
+    LaunchedEffect(pendingTrashUndo) {
+        val shown = pendingTrashUndo ?: return@LaunchedEffect
+        delay(5_000)
+        if (pendingTrashUndo == shown) pendingTrashUndo = null
+    }
+
     // 切页/关窗口时兜底：正在打的字不能留在内存里。
+    // 真写不进去时 saveCurrent 会把标题 + 正文写成恢复草稿并记 app.log，不静默丢缓冲（P1）。
     DisposableEffect(Unit) {
         onDispose { saveCurrent() }
     }
 
     val dirty = loaded != null && (loaded!!.title != title || loaded!!.body != body)
-    val status = buildString {
-        append(
-            when {
-                loaded == null -> "还没有选中笔记"
-                dirty -> "编辑中…（自动保存）"
-                savedAtMs != null -> "已保存 · " + knowledgeTimeLabel(savedAtMs!!, clock.zone)
-                else -> ""
-            },
-        )
-        if (extracting) append(" · AI 整理中…")
-    }
+    // 失败态压过「编辑中 / 已保存」，并且用错误色（评审 D-02/D-03）。
+    val saveStatus = knowledgeSaveStatus(
+        loaded = loaded != null,
+        dirty = dirty,
+        failure = saveFailure,
+        savedLabel = savedAtMs?.let { "已保存 · " + knowledgeTimeLabel(it, clock.zone) },
+        extracting = extracting,
+    )
     val filteredNotes = remember(notes, query) {
         val keyword = query.trim()
         if (keyword.isEmpty()) {
@@ -622,7 +1051,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         }
     }
     val messageIsProblem = message?.let {
-        it.startsWith("保存失败") || it.startsWith("删除失败") ||
+        it.startsWith("保存失败") || it.startsWith("删除失败") || it.startsWith("撤销失败") ||
             it.startsWith("AI 整理失败") || it.startsWith("AI 补全失败") ||
             it.startsWith("AI 没配置") || it.startsWith("导出失败")
     } == true
@@ -646,7 +1075,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                 } else if (command) {
                     when (event.key) {
                         Key.S -> {
-                            persistNow(); message = "已保存"; true
+                            saveFromShortcut(); true
                         }
 
                         Key.N -> {
@@ -678,14 +1107,27 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             label = if (extracting) "整理中…" else "AI 整理",
                             active = extracting,
                             onClick = {
-                                persistNow()
-                                selectedId?.let { id -> organizeNote(id, force = true) }
+                                // 缓冲没存成时不整理：整理读的是磁盘上的文件，会拿旧内容当基线。
+                                if (persistNow() !is SaveOutcome.Failed) {
+                                    selectedId?.let { id -> organizeNote(id, force = true) }
+                                }
                             },
                         )
                         EditorChip(
                             label = "目录",
-                            active = MarkdownSidebarState.visible,
-                            onClick = { MarkdownSidebarState.visible = !MarkdownSidebarState.visible },
+                            // active 用「右栏是否真的展开」而不是 visible：窄窗下两者会分叉（评审 D-09）。
+                            active = showSidebar,
+                            onClick = {
+                                if (showSidebar) {
+                                    MarkdownSidebarState.visible = false
+                                    // 用户明确收起：清掉一次性强开，下次展开重新按当前窗口宽度判断。
+                                    railOverride = false
+                                } else {
+                                    MarkdownSidebarState.visible = true
+                                    // 窄窗里点「目录」要真的展开右栏，否则 chip 亮了、右边还是窄边（评审 D-09）。
+                                    railOverride = true
+                                }
+                            },
                         )
                         EditorChip(
                             label = "导出",
@@ -715,6 +1157,46 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                 )
             }
 
+            // 保存失败的可见选择：不用系统 Dialog，就在页面里给它一条错误色状态条 +
+            // 「重试保存 / 放弃并切换」。缓冲一直留在内存里，条一直挂到真正存成。
+            if (saveFailure != null) {
+                Spacer(Modifier.height(6.dp))
+                KnowledgeSaveFailureBar(
+                    failure = saveFailure!!,
+                    blockedLabel = blockedSwitch?.label,
+                    onRetry = { retryBlockedSave() },
+                    onDiscard = { discardAndContinue() },
+                    onCancel = { blockedSwitch = null },
+                )
+            }
+
+            // 删除后的撤销条：5 秒内可把回收站里的笔记移回 notes/（评审 D-15）。
+            pendingTrashUndo?.let { pending ->
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            RoundedCornerShape(4.dp),
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "已删除「" + displayTitle(pending.summary.title) + "」，移到回收站（7 天后清理）",
+                        style = tokens.type.meta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ChromeButton(label = "撤销", onClick = { undoDelete() }, filled = true)
+                }
+            }
+
             Spacer(Modifier.height(12.dp))
 
             // 有计划文档但一篇笔记都没有时也要露出左栏：不然「计划文档」分类根本不可见。
@@ -732,12 +1214,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             onSwitchTab = { switchTab(it) },
                             onOpenNote = { noteId, start, end ->
-                                persistNow()
-                                if (selectedId != noteId) {
-                                    selectedId = noteId
-                                }
-                                pendingReveal = PendingReveal(noteId, start, end)
-                                switchTab(KnowledgeTab.Notes)
+                                // 走 openNote：当前缓冲没存成时被拦下，不静默丢掉再跳走（评审 D-03）。
+                                openNote(noteId, start, end)
                             },
                         )
                     } else {
@@ -836,7 +1314,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             Modifier.weight(1f).fillMaxHeight().padding(
                                 start = 18.dp,
                                 // 右栏可见时正文不需要再留右边距（右栏自己贴到窗口右边界）。
-                                end = if (MarkdownSidebarState.visible) 0.dp else 4.dp,
+                                end = if (showSidebar) 0.dp else 4.dp,
                             ),
                         ) {
                             // 段落式（WebView）自己滚动，所以要「顶天立地」：标题下留一点、底栏上留一点，
@@ -852,63 +1330,83 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                         Modifier.fillMaxSize().verticalScroll(pageScroll)
                                     },
                                 ) {
-                                    NoteTitleField(
-                                        title = title,
-                                        loaded = loaded != null,
-                                        onTitleChange = {
-                                            title = it
-                                            revision++
-                                        },
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    MarkdownEditor(
-                                        noteId = selectedId.orEmpty(),
-                                        body = body,
-                                        onBodyChange = {
-                                            body = it
-                                            revision++
-                                        },
-                                        modifier = if (webviewActive) {
-                                            Modifier.weight(1f).fillMaxWidth()
-                                        } else {
-                                            Modifier.fillMaxWidth()
-                                        },
-                                        reveal = revealRange,
-                                        revealToken = revealToken,
-                                        // WebView 模式有焦点时页面收不到键，由 JS 桥转发回来；
-                                        // Compose 模式这两条页面快捷键本来就能收到，这里不会重复触发。
-                                        onPageShortcut = { name ->
-                                            when (name) {
-                                                "save" -> {
-                                                    persistNow(); message = "已保存"
-                                                }
-
-                                                "newNote" -> createNote()
-                                                "menu" -> shortcutsOpen = !shortcutsOpen
-                                            }
-                                        },
-                                        conceptNames = conceptHighlightNames(),
-                                        // 编辑器里输入 `。。。` 后点「AI 补全」：只补这一行，不整篇整理。
-                                        onRequestAiFill = { draft, lineIndex -> fillSingleSlot(draft, lineIndex) },
-                                        // 编辑器形态（评审意见一）与生效键位（评审意见三）都从 runtime 取：
-                                        // 设置页改完立刻生效，不用重启。
-                                        editorMode = runtime.uiPrefs.editorMode,
-                                        bindings = runtime.markdownBindings,
-                                        menuOpen = shortcutsOpen,
-                                        onMenuClosed = { shortcutsOpen = false },
-                                        onDeleteAiLine = { line ->
-                                            val next = removeAiBlockLine(body, line)
-                                            if (next != null) {
-                                                body = next
+                                    if (loaded == null) {
+                                        // 没有选中笔记就不渲染编辑面：输入不可能进到「任何文件之外」的缓冲（评审 D-01）。
+                                        KnowledgeNoSelectionPlaceholder(
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 260.dp),
+                                            onCreate = { createNote() },
+                                        )
+                                    } else {
+                                        NoteTitleField(
+                                            title = title,
+                                            loaded = true,
+                                            onTitleChange = {
+                                                title = it
                                                 revision++
-                                                message = "已删掉一处 AI 内容"
-                                            }
-                                        },
-                                        // 焦点离开正文只负责落盘（自动保存有 600ms 延迟）。
-                                        // AI 分析已和保存脱钩：只在页头点「AI 整理」时跑，避免边写边调模型。
-                                        onEditingFinished = { persistNow() },
-                                    )
-                                    if (!webviewActive) Spacer(Modifier.height(20.dp))
+                                            },
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        // 空文档写作提示（评审 D-04）：WebView 下正文是一整块白画布，
+                                        // Compose 下也只有一个淡淡的占位句；两种编辑器都在正文上方给这张卡。
+                                        // 段落式编辑器是重量级 SwingPanel，Compose 浮层会被它盖住，
+                                        // 所以放成正文上方的普通卡片，不做居中浮层。
+                                        if (body.isEmpty()) {
+                                            KnowledgeWritingHints(
+                                                onInsert = { snippet ->
+                                                    body = snippet
+                                                    revision++
+                                                },
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                        }
+                                        MarkdownEditor(
+                                            noteId = selectedId.orEmpty(),
+                                            body = body,
+                                            onBodyChange = {
+                                                body = it
+                                                revision++
+                                            },
+                                            modifier = if (webviewActive) {
+                                                Modifier.weight(1f).fillMaxWidth()
+                                            } else {
+                                                Modifier.fillMaxWidth()
+                                            },
+                                            reveal = revealRange,
+                                            revealToken = revealToken,
+                                            // WebView 模式有焦点时页面收不到键，由 JS 桥转发回来；
+                                            // Compose 模式这两条页面快捷键本来就能收到，这里不会重复触发。
+                                            onPageShortcut = { name ->
+                                                when (name) {
+                                                    // 和 Ctrl/Cmd+S 同一条路：只有真存成才提示「已保存」（评审 D-02）。
+                                                    "save" -> saveFromShortcut()
+
+                                                    "newNote" -> createNote()
+                                                    "menu" -> shortcutsOpen = !shortcutsOpen
+                                                }
+                                            },
+                                            conceptNames = conceptHighlightNames(),
+                                            // 编辑器里输入 `。。。` 后点「AI 补全」：只补这一行，不整篇整理。
+                                            onRequestAiFill = { draft, lineIndex -> fillSingleSlot(draft, lineIndex) },
+                                            // 编辑器形态（评审意见一）与生效键位（评审意见三）都从 runtime 取：
+                                            // 设置页改完立刻生效，不用重启。
+                                            editorMode = runtime.uiPrefs.editorMode,
+                                            bindings = runtime.markdownBindings,
+                                            menuOpen = shortcutsOpen,
+                                            onMenuClosed = { shortcutsOpen = false },
+                                            onDeleteAiLine = { line ->
+                                                val next = removeAiBlockLine(body, line)
+                                                if (next != null) {
+                                                    body = next
+                                                    revision++
+                                                    message = "已删掉一处 AI 内容"
+                                                }
+                                            },
+                                            // 焦点离开正文只负责落盘（自动保存有 600ms 延迟）。
+                                            // AI 分析已和保存脱钩：只在页头点「AI 整理」时跑，避免边写边调模型。
+                                            onEditingFinished = { persistNow() },
+                                        )
+                                        if (!webviewActive) Spacer(Modifier.height(20.dp))
+                                    }
                                 }
                             }
                             // 底部状态条固定，不跟着正文滚走。
@@ -923,9 +1421,9 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 )
                                 Spacer(Modifier.weight(1f))
                                 Text(
-                                    status,
+                                    saveStatus.text,
                                     style = tokens.type.meta,
-                                    color = if (messageIsProblem) {
+                                    color = if (saveStatus.isError) {
                                         MaterialTheme.colorScheme.error
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
@@ -933,12 +1431,20 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 )
                             }
                         }
-                        // 右栏：本篇概念 + 目录。目录宽度可拖（OutlineSplitter 在面板外留了口子），
+                        // 右栏：本篇概念 + 目录。宽度真可拖：拖动条挂在正文与右栏之间，
+                        // 宽度记在 MarkdownSidebarState（切笔记/切页回来还在，和左栏 ListSidebar 同一做法）。
+                        // 窄窗展开时固定 240dp、不挂拖动条——窄窗本来就没有空间再调宽度。
                         // 收起/展开走页头「目录」、目录面板自己的「收起」，或这一栏顶部的箭头；
                         // 收起后留一条窄边（和左栏一致），点箭头再展开。
-                        val showSidebar = MarkdownSidebarState.visible && (!narrowRail || railOverride)
-                        Spacer(Modifier.width(if (showSidebar) 12.dp else 6.dp))
                         if (showSidebar) {
+                            if (narrowRail) {
+                                Spacer(Modifier.width(12.dp))
+                            } else {
+                                OutlineSplitter(
+                                    // 右栏在右侧：往左拖（drag.x < 0）才是加宽，所以取负。
+                                    onDrag = { delta -> MarkdownSidebarState.resize(-delta) },
+                                )
+                            }
                             Column(
                                 Modifier.width(if (narrowRail) 240.dp else MarkdownSidebarState.width)
                                     .fillMaxHeight(),
@@ -994,6 +1500,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             }
                         } else {
                             // 收起态：留一条窄边，点箭头展开（和左栏收起的样式一致）。
+                            Spacer(Modifier.width(6.dp))
                             Column(
                                 Modifier.fillMaxHeight().width(36.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1021,7 +1528,12 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("删除这篇笔记？") },
-            text = { Text("「" + displayTitle(target.title) + "」会从磁盘删除，暂不进回收站。") },
+            text = {
+                Text(
+                    "「" + displayTitle(target.title) + "」会移到回收站（knowledge/.trash/），" +
+                        "删除后 5 秒内可以点「撤销」；回收站保留 7 天，到期自动清理。",
+                )
+            },
             confirmButton = {
                 ChromeButton(
                     "删除",
@@ -1036,6 +1548,133 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                 ChromeButton("取消", onClick = { deleteTarget = null }, filled = false)
             },
         )
+    }
+}
+
+/**
+ * 保存失败的可见状态条：错误色底 + 一句原因 + 「重试保存 / 放弃并切换 / 取消」。
+ *
+ * 页面内轻量浮层，不弹系统 Dialog；[blockedLabel] 非空表示刚才那次切换被拦下了，
+ * 这时才给「放弃并切换」（没有待切换动作时只留重试/取消）。
+ */
+@Composable
+private fun KnowledgeSaveFailureBar(
+    failure: String,
+    blockedLabel: String?,
+    onRetry: () -> Unit,
+    onDiscard: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
+            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            failure,
+            style = tokens.type.meta,
+            color = MaterialTheme.colorScheme.error,
+        )
+        Text(
+            if (blockedLabel != null) {
+                "这次修改还在内存里，没写进文件。" + blockedLabel + "已被拦下；可以重试，或明确放弃这次修改。"
+            } else {
+                "这次修改还在内存里，没写进文件。修好磁盘后点「重试保存」，或继续编辑。"
+            },
+            style = tokens.type.meta,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChromeButton(label = "重试保存", onClick = onRetry, filled = true)
+            if (blockedLabel != null) {
+                ChromeButton(label = "放弃并切换", onClick = onDiscard, filled = false, destructive = true)
+                ChromeButton(label = "取消", onClick = onCancel, filled = false)
+            }
+        }
+    }
+}
+
+/** 没有选中笔记时的编辑区占位：不渲染编辑器，避免输入进不到任何文件（评审 D-01）。 */
+@Composable
+private fun KnowledgeNoSelectionPlaceholder(
+    modifier: Modifier = Modifier,
+    onCreate: () -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("选择或新建一篇", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "左侧点一篇笔记开始编辑；也可以新建一篇。",
+                style = tokens.type.meta,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            ChromeButton(label = "新建笔记", onClick = onCreate, filled = true)
+        }
+    }
+}
+
+/**
+ * 空文档写作提示卡（评审 D-04）。
+ *
+ * 默认的段落式编辑器下空笔记是一整块白画布，这里在正文上方给三条语法提示和三个可点示例。
+ * 示例点击直接把语法填进正文（走页面自己的 `onBodyChange`）：两种编辑器共用同一条缓冲，
+ * 段落式编辑器会把新正文重新灌进 WebView，所以不需要改 JS 资源或桥接。
+ */
+@Composable
+private fun KnowledgeWritingHints(onInsert: (String) -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                RoundedCornerShape(6.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            "开始写这篇笔记",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "输入 / 插入标题、列表、代码块；输入 [[ 标注概念（[[原文 => 概念名]]）；" +
+                "行尾输入 。。。 让 AI 补全这一行（单文本编辑器）。",
+            style = tokens.type.meta,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(2.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 点一下就把对应语法填进正文——比「先记住再手打」更适合刚从空白开始的用户。
+            for (example in knowledgeWritingExamples) {
+                EditorChip(
+                    label = example.label,
+                    active = false,
+                    onClick = { onInsert(example.snippet) },
+                )
+            }
+        }
     }
 }
 

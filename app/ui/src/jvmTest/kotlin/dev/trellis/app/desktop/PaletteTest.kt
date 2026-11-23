@@ -95,6 +95,25 @@ class PaletteTest {
     }
 
     @Test
+    fun everyPaletteKeepsTheCardBoundaryVisible() {
+        // A-01（P0）：宿主卡片描边走 outlineVariant，卡片面与页面底只差 1.07–1.09:1，
+        // 所以这条线对两者都要 ≥3:1。任意色相/彩度都不能生成「看不见的卡片边界」。
+        (presets.map { UiPrefs(palette = it) } + customs).forEach { prefs ->
+            listOf("浅色" to schemeFor(prefs), "暗色" to darkSchemeFor(prefs)).forEach { (label, scheme) ->
+                listOf("surface" to scheme.surface, "background" to scheme.background)
+                    .forEach { (under, color) ->
+                        val ratio = contrastRatio(scheme.outlineVariant, color)
+                        assertTrue(
+                            ratio >= CARD_LINE_CONTRAST_MIN,
+                            label + " " + prefs.describe() + " 的卡片边界对 " + under + " 只有 " +
+                                "%.2f".format(ratio) + ":1",
+                        )
+                    }
+            }
+        }
+    }
+
+    @Test
     fun theDarkDerivationNeverLeavesLightSurfacesBehind() {
         // M3 的 Card 默认用 surfaceContainerLow。派生暗色时若只拿 lightColorScheme 建方案，
         // 没显式赋值的 token 会保持浅色默认值 —— 表现就是「页面暗、卡片亮、字看不见」。

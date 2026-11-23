@@ -4,6 +4,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
@@ -104,6 +105,54 @@ internal fun contrastRatio(a: Color, b: Color): Double {
 }
 
 /**
+ * 卡片边界线的对比度下限：WCAG 1.4.11「非文本对比度」。
+ *
+ * 2026-11-22 UI 评审 A-01（P0）：卡片面 `#1B1F22` 与页面底 `#141719` 只差 1.09:1，
+ * 卡片描边对卡片面只有 1.26:1 —— 一屏卡片全靠内容位置猜边界。宿主卡片
+ * （`SlotArea` / `AppScreen` / `PlanScreen` / `ActivityScreen`）目前写死读
+ * `MaterialTheme.colorScheme.outlineVariant` 当描边，所以「卡片可辨」只能在
+ * 配色装配层保证：不管主题包声明的 outlineVariant 多浅，装出来的方案里它都会被
+ * 抬到对卡片面（以及页面底）都 ≥3:1。见 [liftLineFor]。
+ */
+internal const val CARD_LINE_CONTRAST_MIN: Double = 3.0
+
+/**
+ * 装饰发丝线从卡片边界线「压回」表面时的系数。
+ *
+ * 卡片边界被抬到 3:1 之后，如果分隔线继续沿用同一个值，整页每条横线都会变成硬边。
+ * 0.65 让结果落回 1.2–1.5:1 —— 和抬升之前的发丝线视觉重量一致（主题原值在
+ * 1.26–1.54:1 之间）。[TokenColors.rule] 与图表轨道都用这个系数。
+ */
+internal const val HAIRLINE_DIM_TOWARD_SURFACE: Float = 0.65f
+
+/** 把一条线往 [surface] 压回，得到装饰发丝线（不承担边界职责，不要求 3:1）。 */
+internal fun hairlineFor(line: Color, surface: Color): Color =
+    lerp(line, surface, HAIRLINE_DIM_TOWARD_SURFACE)
+
+/**
+ * 把一条线抬到对 [backgrounds] 每一个都 ≥ [minimum] 的对比度。
+ *
+ * 抬升方向朝黑或朝白：取「走到极端时最小对比度更大」的那个方向，中等明度的底也
+ * 一定有解（两个极端里至少一个对底 ≥4.5:1）。已经达标的线原样返回 —— 主题包
+ * 自己写得够深就不会被改色。
+ */
+internal fun liftLineFor(line: Color, minimum: Double, backgrounds: List<Color>): Color {
+    fun visible(candidate: Color): Boolean =
+        backgrounds.all { contrastRatio(candidate, it) >= minimum }
+    if (visible(line)) return line
+    val target = listOf(Color.Black, Color.White).maxByOrNull { color ->
+        backgrounds.minOf { contrastRatio(color, it) }
+    } ?: Color.Black
+    var step = 0.02f
+    while (step <= 1f) {
+        val candidate = lerp(line, target, step)
+        if (visible(candidate)) return candidate
+        step += 0.02f
+    }
+    return target
+}
+
+/**
  * 求一对「字/底」：底色从 [backgroundLightness] 出发，不满足 [minimum] 就往
  * 让对比度变大的方向推（字深则底变亮，字浅则底变暗）。
  *
@@ -162,7 +211,13 @@ internal fun schemeFor(prefs: UiPrefs): ColorScheme {
     val background = surface
     val onBackground = onSurface
     val outline = oklch(0.615, chroma * 0.18, hue)
-    val outlineVariant = oklch(0.845, chroma * 0.10, hue)
+    // 卡片边界（A-01）：对卡片面 ≥3:1。明暗两套都从同一个种子出发，
+    // 用户把色相/彩度拉到任意值都不会得到「看不见的卡片」。
+    val outlineVariant = liftLineFor(
+        oklch(0.845, chroma * 0.10, hue),
+        CARD_LINE_CONTRAST_MIN,
+        listOf(surface, background),
+    )
     val inverseSurface = oklch(0.290, chroma * 0.14, hue)
     val inverseOnSurface = oklch(0.955, chroma * 0.04, hue)
     val inversePrimary = oklch(0.790, chroma * 0.75, hue)
@@ -229,7 +284,12 @@ internal fun darkSchemeFor(prefs: UiPrefs): ColorScheme {
     val background = surface
     val onBackground = onSurface
     val outline = oklch(0.640, chroma * 0.14, hue)
-    val outlineVariant = oklch(0.360, chroma * 0.10, hue)
+    // 暗色同理：卡片边界对卡片面 ≥3:1（原来只到 1.74:1）。
+    val outlineVariant = liftLineFor(
+        oklch(0.360, chroma * 0.10, hue),
+        CARD_LINE_CONTRAST_MIN,
+        listOf(surface, background),
+    )
     val inverseSurface = oklch(0.950, chroma * 0.03, hue)
     val inverseOnSurface = oklch(0.220, chroma * 0.10, hue)
     val inversePrimary = oklch(0.475, chroma, hue)

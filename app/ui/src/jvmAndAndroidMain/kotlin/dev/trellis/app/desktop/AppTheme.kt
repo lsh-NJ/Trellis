@@ -142,18 +142,23 @@ private fun typographyFor(chrome: ChromeStyle): Typography {
             fontSize = 13.sp * s,
             lineHeight = 20.sp * s,
             fontWeight = FontWeight.Medium,
+            // A-26：M3 的 label 默认带 0.1–0.5sp 拉丁字距，中文标签（「待办」「未完成」）
+            // 会因此看起来字与字之间被撑开。中文 label 显式归零；数字/英文走 tnum。
+            letterSpacing = 0.sp,
         ),
         labelMedium = base.labelMedium.copy(
             fontFamily = FontFamily.Default,
             fontSize = 12.sp * s,
             lineHeight = 18.sp * s,
             fontWeight = FontWeight.Medium,
+            letterSpacing = 0.sp,
         ),
         labelSmall = base.labelSmall.copy(
             fontFamily = FontFamily.Default,
             fontSize = 12.sp * s,
             lineHeight = 18.sp * s,
             fontWeight = FontWeight.Medium,
+            letterSpacing = 0.sp,
         ),
     )
 }

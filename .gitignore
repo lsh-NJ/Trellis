@@ -23,3 +23,6 @@ tools/web-editor/node_modules/
 tools/web-editor/build/
 # pnpm 本地内容寻址存储（可重建）
 .pnpm-store/
+
+# 评审截图证据只留本地，不进 git
+pm-review-*/assets*/

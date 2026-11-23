@@ -191,6 +191,54 @@ class ThemePacksTest {
     }
 
     @Test
+    fun shippedThemesDrawCardBoundariesYouCanSeeInBothModes() {
+        // A-01（P0）：宿主卡片拿 MaterialTheme.colorScheme.outlineVariant 当描边，
+        // 卡片面与页面底本身只差 1.07–1.09:1，所以这条线必须 ≥3:1（WCAG 1.4.11），
+        // 暗/浅两套都要成立，否则整页卡片又退回「只剩内容位置」的层级。
+        listOf("bento" to BentoThemePlugin().theme, "desk" to DeskThemePlugin().theme)
+            .forEach { (name, theme) ->
+                val scheme = themeSchemeOf(theme)
+                    ?: error("$name 解析失败：" + themeProblems(theme.light, theme.dark).joinToString("；"))
+                listOf("浅色" to scheme.light, "暗色" to scheme.dark).forEach { (mode, colors) ->
+                    // 描边落在卡片面边缘，外侧是页面底；两处都要看得见。
+                    listOf("surface" to colors.surface, "background" to colors.background)
+                        .forEach { (under, color) ->
+                            val ratio = contrastRatio(colors.outlineVariant, color)
+                            assertTrue(
+                                ratio >= CARD_LINE_CONTRAST_MIN,
+                                "$name $mode 的卡片边界对 $under 只有 " + "%.2f".format(ratio) +
+                                    ":1，至少要 " + CARD_LINE_CONTRAST_MIN + ":1",
+                            )
+                        }
+                }
+            }
+    }
+
+    @Test
+    fun aFaintDeclaredCardLineIsLiftedNotRejected() {
+        // 主题包写了浅色发丝线，不该让整页配色被整份拒掉（正文/品牌色可能都是好的）；
+        // 装配时把它抬到 3:1，卡片照样可辨。这里钉的是「抬，而不是拒」。
+        val faint = warmPaper + ("outlineVariant" to "#EFE6D8")
+        assertTrue(themeProblems(faint, emptyMap()).isEmpty(), themeProblems(faint, emptyMap()).toString())
+        val theme = ThemeContribution(id = "faint", name = "浅线", light = faint)
+        val scheme = themeSchemeOf(theme) ?: error("浅线主题解析不出来")
+        val ratio = contrastRatio(scheme.light.outlineVariant, scheme.light.surface)
+        assertTrue(
+            ratio >= CARD_LINE_CONTRAST_MIN,
+            "声明成浅色的卡片边界没有被抬到 3:1，只有 " + "%.2f".format(ratio) + ":1",
+        )
+    }
+
+    @Test
+    fun aCardLineAlreadyAboveTheGateIsLeftAlone() {
+        // 主题作者自己写够深的边界线不该被改色（抬升只补差，不统一刷成同一个灰）。
+        val deep = warmPaper + ("outlineVariant" to "#8E897C")
+        val theme = ThemeContribution(id = "deep", name = "深线", light = deep)
+        val scheme = themeSchemeOf(theme) ?: error("深线主题解析不出来")
+        assertEquals("#8E897C", hexOf(scheme.light.outlineVariant))
+    }
+
+    @Test
     fun theMarkedHighlightIsValidatedAsABackground() {
         val theme = ThemeContribution(
             id = "warm",

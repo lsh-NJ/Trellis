@@ -54,19 +54,57 @@ import kotlinx.coroutines.launch
 fun PluginsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(emptySet<String>()) }
+    // 装插件：选择 → 安装 → 结果。`installing` 期间按钮禁用，避免连点装两遍。
+    var installing by remember { mutableStateOf(false) }
+    // 成功/失败都留在页面上（不能只 console/log）：用户需要知道刚才那一下有没有成。
+    var installResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     val tokens = LocalTrellisTokens.current
+
+    /**
+     * 选文件并安装。
+     *
+     * 选择器是阻塞的系统面板，所以先在外面选完再进协程；选中的文件是用户自己的，
+     * **不要删**（手机端删的是壳复制出来的临时副本，桌面这里不是）。
+     */
+    fun startInstall() {
+        if (installing) return
+        val file = HostPlatform.choosePluginArchive() ?: return
+        installing = true
+        installResult = null
+        scope.launch {
+            installResult = installResultMessage(file.name, runtime.installPluginArchive(file))
+            installing = false
+        }
+    }
 
     Column(modifier) {
         // 二级页统一头部：返回箭头贴在标题左边（之前是一行小字「← 返回设置」，像脚注）。
+        // F-11：副标题不再展示开发者口吻的绝对路径（路径在「打开目录」里给），
+        // 页级主操作改成真正的按钮——之前这一页根本没有安装入口。
         ChromeSecondaryHeader(
             title = "插件",
-            subtitle = runtime.pluginsDir.absolutePath + "　·　把两份 JSON 丢进去，重启就会多一张卡片",
+            subtitle = "插件给应用加能力与卡片；从压缩包安装，在这里启用、授权、卸载。",
             onBack = { runtime.currentTab = TAB_SETTINGS },
             trailing = {
-                ChromeButton(label = "打开插件目录", onClick = { runtime.openPluginsFolder() }, filled = false)
+                ChromeButton(
+                    label = if (installing) "安装中…" else "安装插件…",
+                    onClick = { startInstall() },
+                    enabled = !installing,
+                )
+                ChromeTextLink("打开目录", onClick = { runtime.openPluginsFolder() })
             },
         )
         Spacer(Modifier.height(12.dp))
+
+        installResult?.let { (ok, text) ->
+            Text(
+                text,
+                style = tokens.type.meta,
+                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+        }
 
         // 「彻底删除」不可撤销，所以要点两下：第一下只是把按钮换成确认，第二下才真删。
         // 记住的是 id 不是整条记录  记录会被刷新换掉，id 不会。
@@ -75,8 +113,20 @@ fun PluginsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 
         val plugins = runtime.pluginInfos
         if (plugins.isEmpty()) {
+            // 空态也要给同一个主按钮：页头那个离得远，内容区空着只会让人以为没救。
             // 不能在这里 return：插件全删光的时候，回收站恰恰是最该看见的东西。
             Text("没有插件在跑。")
+            Spacer(Modifier.height(8.dp))
+            ChromeButton(
+                label = if (installing) "安装中…" else "安装插件…",
+                onClick = { startInstall() },
+                enabled = !installing,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "插件是一个 .zip 压缩包：里面至少要有 manifest.json 和入口文件（main.dsl.json 或 main.js）。",
+                style = tokens.type.meta,
+            )
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -156,6 +206,19 @@ fun PluginsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/**
+ * 安装结果的文案与成败（纯函数，单测在这里钉）。
+ *
+ * [error] 为 null 表示成功；失败时把内核/解析器给的原因原样带上——
+ * 「装失败了但不知道 why」是最难查的一类问题。
+ */
+internal fun installResultMessage(fileName: String, error: String?): Pair<Boolean, String> =
+    if (error == null) {
+        true to ("已安装「" + fileName + "」，下方列表已刷新")
+    } else {
+        false to ("安装失败：" + error)
+    }
 
 @Composable
 private fun RecycleRow(

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -173,16 +175,28 @@ private fun NoteListRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            "×",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(ControlShape)
-                .clickable(onClick = onDelete)
-                .padding(6.dp),
+        // 删除 × 只在 hover 或选中时出现（评审 D-15）：常驻的 × 会让每行都是危险动作。
+        // 但**位置常驻**：以前用 AnimatedVisibility 插拔，hover 时标题可读宽度跟着跳（对抗审查 P1）。
+        // 现在固定 40dp 占位，只让透明度淡入；命中区也补齐到 MinHitTarget。
+        val deleteAlpha by animateFloatAsState(
+            targetValue = if (hovered || selected) 1f else 0f,
+            label = "noteDeleteAlpha",
         )
-        Spacer(Modifier.width(4.dp))
+        Box(
+            modifier = Modifier.size(MinHitTarget),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "×",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .alpha(deleteAlpha)
+                    .clip(ControlShape)
+                    .clickable(enabled = deleteAlpha > 0.01f, onClick = onDelete)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 

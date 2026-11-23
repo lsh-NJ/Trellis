@@ -299,16 +299,6 @@ internal data class ShortcutHint(
     val owned: Boolean = true,
 )
 
-/** 给 WebView 的「菜单」浮层用的 JSON：两段（编辑器 / 页面）+ action/keys。 */
-internal fun markdownMenuJson(bindings: List<MarkdownBinding> = defaultMarkdownBindings): String {
-    val hints = markdownShortcutHints(bindings)
-    fun items(list: List<ShortcutHint>): String = list.joinToString(prefix = "[", postfix = "]") { hint ->
-        "{\"action\":" + jsonQuote(hint.action) + ",\"keys\":" + jsonQuote(hint.keys) + "}"
-    }
-    return "[{\"title\":\"编辑器\",\"items\":" + items(hints.filter { it.owned }) + "}," +
-        "{\"title\":\"页面\",\"items\":" + items(hints.filter { !it.owned }) + "}]"
-}
-
 private fun jsonQuote(value: String): String = buildString {
     append('"')
     for (ch in value) {
@@ -320,6 +310,59 @@ private fun jsonQuote(value: String): String = buildString {
         }
     }
     append('"')
+}
+
+/**
+ * 段落式（WebView / Tiptap）编辑器里**真正生效**的键位清单（评审 D-05）。
+ *
+ * 和 [markdownShortcutHints] 分开：那份来自 [MarkdownKeys.kt] 的生效注册表，只有单文本
+ * （Compose）编辑器在分发；WebView 的键盘由 Tiptap 内置键位 + 页面 JS 桥（tools/web-editor）
+ * 决定，设置页里用户自定义的 17 条键位在这里一条都不生效。所以这里只列能在 WebView 里
+ * 按出效果的键，一条无效的都不放。
+ *
+ * 键位来源：Tiptap 3 StarterKit 各扩展的 `addKeyboardShortcuts`（Mod-B / Mod-I /
+ * Mod-Shift-s / Mod-e / Mod-z / Mod-Shift-z / Mod-Shift-7,8 / Mod-Shift-b / Mod-Alt-c /
+ * Mod-Alt-1..6、Shift-Enter 软换行），以及 main.js 里 capture 的页面级键。
+ */
+internal fun webviewShortcutHints(): List<ShortcutHint> = buildList {
+    // 页面级：WebView 有焦点时由页面 JS capture 后转给宿主（save / newNote / menu）。
+    add(ShortcutHint(action = "保存", keys = platformShortcutLabel("Ctrl/Cmd+S"), owned = false))
+    add(ShortcutHint(action = "新建笔记", keys = platformShortcutLabel("Ctrl/Cmd+N"), owned = false))
+    add(ShortcutHint(action = "打开 / 关闭这份菜单", keys = platformShortcutLabel("Ctrl/Cmd+/"), owned = false))
+    // 编辑器键位：Tiptap 内置。
+    // 只列「按下去确定有反应」的键：Tiptap 的删除线是 Ctrl/Cmd+Shift+S，会被页面桥接
+    // 的 Cmd+S（保存）先抢走；Shift+数字的列表键和 Alt 组合在不同键盘布局下不保证命中，
+    // 所以宁可不写——列表/代码块用 `/` 斜杠菜单插入就够了，别再造一份假说明书。
+    add(ShortcutHint(action = "粗体", keys = platformShortcutLabel("Ctrl/Cmd+B")))
+    add(ShortcutHint(action = "斜体", keys = platformShortcutLabel("Ctrl/Cmd+I")))
+    add(ShortcutHint(action = "行内代码", keys = platformShortcutLabel("Ctrl/Cmd+E")))
+    add(ShortcutHint(action = "撤销", keys = platformShortcutLabel("Ctrl/Cmd+Z")))
+    add(ShortcutHint(action = "重做", keys = platformShortcutLabel("Ctrl/Cmd+Shift+Z")))
+    add(ShortcutHint(action = "一级 / 二级 / 三级标题", keys = platformShortcutLabel("Ctrl/Cmd+Alt+1 / 2 / 3")))
+    add(ShortcutHint(action = "引用", keys = platformShortcutLabel("Ctrl/Cmd+Shift+B")))
+    add(ShortcutHint(action = "软换行（不换段）", keys = "Shift+回车"))
+    // 补全浮层与斜杠菜单：由页面 overlays 在 capture 阶段接管。
+    add(ShortcutHint(action = "在光标处打开斜杠菜单", keys = "/"))
+    add(ShortcutHint(action = "插入概念标注", keys = "[["))
+    add(ShortcutHint(action = "在命令 / 概念菜单里选择", keys = "↑ ↓ · 回车 / Tab"))
+    add(ShortcutHint(action = "关掉浮层或这份菜单", keys = "Esc"))
+}
+
+/**
+ * 给 WebView 页内「菜单」浮层的 JSON（评审 D-05）。
+ *
+ * 只推生效键位；末尾用一个空 items 的分组标题承载说明「当前编辑器不支持自定义键位」——
+ * `tools/web-editor/src/ui/overlays.js` 只读 `title` 和 `items`，所以不用改 Web 资源构建链。
+ */
+internal fun markdownWebviewMenuJson(): String {
+    val hints = webviewShortcutHints()
+    fun items(list: List<ShortcutHint>): String = list.joinToString(prefix = "[", postfix = "]") { hint ->
+        "{\"action\":" + jsonQuote(hint.action) + ",\"keys\":" + jsonQuote(hint.keys) + "}"
+    }
+    val note = "当前编辑器不支持自定义键位；可在设置 → 编辑器切到「单文本」使用完整快捷键。"
+    return "[{\"title\":\"页面\",\"items\":" + items(hints.filter { !it.owned }) + "}," +
+        "{\"title\":\"编辑器\",\"items\":" + items(hints.filter { it.owned }) + "}," +
+        "{\"title\":" + jsonQuote(note) + ",\"items\":[]}]"
 }
 
 /**

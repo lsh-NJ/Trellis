@@ -28,6 +28,11 @@ import dev.trellis.ui.ExtraColors
  * 字号角色是 M3 Typography 的目标值，批 2 会把 `Typography` 接到这张表上，
  * 现在先把表钉住，免得又出现「文档写 20/28、代码里 11sp」的漂移。
  *
+ * 卡片边界这条线的语义在 2026-11-22 R0 清算时定死在配色装配层：
+ * `ColorScheme.outlineVariant` = 卡片边界（对表面与页面底 ≥3:1，宿主卡片直接读它），
+ * [TokenColors.rule] = 由它压回来的装饰发丝线。等宿主卡片统一改读
+ * [TokenColors.ruleStrong]（见 A-01 的后续集成项），outlineVariant 才可以放回浅色发丝线。
+ *
  * 密度：**不缩放 [Density]**。以前 compact 是把 Density 乘 1.12，连文字一起放大
  * 12%，于是「紧凑」比「标准」还大。密度只该改行高和内边距（[TokenRows]），
  * 字号由 [UiPrefs.fontScale] 单独管。
@@ -68,7 +73,13 @@ internal data class TrellisTokens(
 internal data class TokenColors(
     /** 页面底。 */
     val bg: Color,
-    /** 卡片/浮层表面。 */
+    /**
+     * 卡片/浮层表面。
+     *
+     * 卡片与页面底只差 1.07–1.09:1（A-01），所以「卡片在哪」全靠描边：宿主卡片
+     * 读的是配色方案的 `outlineVariant`，装配层保证它对表面与页面底都 ≥3:1
+     * （见 [CARD_LINE_CONTRAST_MIN]）。容器色本身不承担这个职责。
+     */
     val surface: Color,
     /** 凹下去的底（分组底、轨道、输入框内底）。 */
     val sunken: Color,
@@ -78,7 +89,13 @@ internal data class TokenColors(
     val ink2: Color,
     /** 元信息：时间、计数、注释；**不达 AA 的浅灰不再出现在文字上**。 */
     val ink3: Color,
-    /** 装饰发丝线：卡片分隔，不承担「控件边界」职责，不要求 3:1。 */
+    /**
+     * 装饰发丝线：卡片分隔，不承担「控件边界」职责，不要求 3:1。
+     *
+     * 它不是主题声明的那个浅色值，而是把卡片边界线（≥3:1 的 outlineVariant）
+     * 往表面压回 [HAIRLINE_DIM_TOWARD_SURFACE] 之后的重量（约 1.2–1.5:1）——
+     * 边界线抬了，分隔线不跟着变粗。
+     */
     val rule: Color,
     /** 强线：控件边界、表格线、未选中单选框，保证对表面 ≥3:1。 */
     val ruleStrong: Color,
@@ -186,6 +203,9 @@ private fun tokenColors(scheme: ColorScheme, extra: ExtraColors): TokenColors {
     }
     // 完成色：主题的 success 是「底」（青柠那种），不能直接当文字；当文字不达标就用动作色。
     val ok = if (contrastRatio(extra.success, scheme.surface) >= 4.5) extra.success else scheme.primary
+    // 发丝线：配色层的 outlineVariant 已经被抬成 3:1 的卡片边界，这里压回装饰重量，
+    // 免得所有分隔线跟着变成硬边（A-01 只要求卡片可辨，不要求每一条线都变粗）。
+    val rule = hairlineFor(scheme.outlineVariant, scheme.surface)
     // 元信息色也是**文字**，必须过 4.5。暗色下 dataMuted 只被推到 3:1（它是岗位色，
     // 主要给图表），所以当文字不达标时退到 onSurfaceVariant —— 它是保证了正文级对比的。
     val ink3 = if (contrastRatio(extra.dataMuted, scheme.surface) >= 4.5) {
@@ -200,7 +220,7 @@ private fun tokenColors(scheme: ColorScheme, extra: ExtraColors): TokenColors {
         ink = scheme.onSurface,
         ink2 = scheme.onSurfaceVariant,
         ink3 = ink3,
-        rule = scheme.outlineVariant,
+        rule = rule,
         ruleStrong = ruleStrong,
         accent = scheme.primary,
         onAccent = scheme.onPrimary,
@@ -241,8 +261,10 @@ private fun tokenType(chrome: ChromeStyle): TokenType {
     )
     return TokenType(
         caption = role(11, 16),
-        meta = role(12, 18),
-        control = role(13, 20, FontWeight.Medium),
+        // A-26：meta / control 大量用于「3 条」「12 分钟」「7/12」这类**会变的数字**，
+        // 比例字宽下每换一个数字整行就轻微抖一下。tnum 只改数字字形，中文标签不受影响。
+        meta = role(12, 18, features = "tnum"),
+        control = role(13, 20, FontWeight.Medium, features = "tnum"),
         body = role(14, 22),
         title = role(16, 24, FontWeight.SemiBold),
         page = role(20, 28, FontWeight.SemiBold),
@@ -261,10 +283,13 @@ internal object TrellisBreakpoints {
     const val compact = 720f
 
     /**
-     * 「宽窗」：对话页正文列的最大宽度（760dp）。
-     * 能放下这么宽就已经够摆两栏了，不用等到 1100。
+     * 两栏阈值（900dp）：任务页从这里开始「左清单 + 右 340dp 盘点栏」。
+     *
+     * A-22：这里原来写 760，而任务页自己的注释又写「< 900 单列」——窗口 760–899
+     * 实际已经分栏，代码和注释互相矛盾。统一取 900：扣掉左侧导航（88dp）和页面
+     * 内边距（40dp）之后，两栏各自还剩下 ≥ 380dp 的可读宽度。
      */
-    const val twoColumn = 760f
+    const val twoColumn = 900f
 
     const val medium = 1100f
 }

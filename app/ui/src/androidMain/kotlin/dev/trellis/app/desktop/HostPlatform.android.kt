@@ -86,4 +86,11 @@ actual object HostPlatform {
      * 先返回空列表，界面会说明「手机上暂时不能导入」。
      */
     actual fun chooseImportFiles(): List<File> = emptyList()
+
+    /**
+     * 插件压缩包选择是壳（`MainActivity` 的 SAF `OpenDocument`）注入给 `PhoneApp` 的，
+     * 共享层的同步 object 拿不到 `ActivityResult`。手机界面走 `PluginsPage.onPickArchive`，
+     * 不会调到这里；返回 null 让调用方安静跳过。
+     */
+    actual fun choosePluginArchive(): File? = null
 }

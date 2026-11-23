@@ -71,6 +71,10 @@ fun PlanSidebar(
     line: ChatLine,
     running: Boolean,
     diffCount: Int,
+    /** 这一轮现在能不能安全撤销（由 AppRuntime 按固化快照判断；false 时不写「可撤销」）。 */
+    undoable: Boolean,
+    /** 这一轮已经撤销过了：页脚/摘要改说「已撤销」，不再提「不能安全撤销」。 */
+    undone: Boolean = false,
     onClose: () -> Unit,
     onUndo: () -> Unit,
     onDiff: () -> Unit,
@@ -100,7 +104,8 @@ fun PlanSidebar(
             .fillMaxHeight()
             .padding(top = 8.dp, bottom = 12.dp)
             .clip(RoundedCornerShape(8.dp))
-            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
+            // 卡片边界不叠 alpha：主题层的 outlineVariant 对卡片面 ≥3:1，叠透明度会掉回去。
+            .border(1.dp, scheme.outlineVariant, RoundedCornerShape(8.dp))
             .background(scheme.surface.copy(alpha = 0.5f)),
     ) {
         // 标题行：执行清单 2/4 + 状态 + 关闭
@@ -147,7 +152,13 @@ fun PlanSidebar(
         }
 
         if (collapsed) {
-            PlanSummaryRow(line, status, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+            PlanSummaryRow(
+                line = line,
+                diffCount = diffCount,
+                undoable = undoable,
+                undone = undone,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
         } else {
             // 进度条：完成数 / 总数，靛色
             Box(
@@ -179,7 +190,8 @@ fun PlanSidebar(
             status = status,
             running = running,
             diffCount = diffCount,
-            undoable = plan.any { it.undoable || it.state == PlanStepState.Done },
+            undoable = undoable,
+            undone = undone,
             onUndo = onUndo,
             onDiff = onDiff,
             onStop = onStop,
@@ -209,7 +221,8 @@ fun PlanDock(
             .fillMaxWidth()
             .padding(bottom = 8.dp)
             .clip(RoundedCornerShape(6.dp))
-            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
+            // 同 PlanSidebar：常驻条也是卡片边界，读不透明的 outlineVariant。
+            .border(1.dp, scheme.outlineVariant, RoundedCornerShape(6.dp))
             .background(scheme.surfaceVariant.copy(alpha = 0.35f))
             .clickable(onClick = onOpen)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -241,41 +254,84 @@ fun PlanDock(
 }
 
 @Composable
-private fun PlanSummaryRow(line: ChatLine, status: PlanStatus, modifier: Modifier) {
-    val scheme = MaterialTheme.colorScheme
+private fun PlanSummaryRow(
+    line: ChatLine,
+    diffCount: Int,
+    undoable: Boolean,
+    undone: Boolean,
+    modifier: Modifier,
+) {
     val extra = LocalExtraColors.current
     val tokens = LocalTrellisTokens.current
     val plan = line.plan
+    val counts = planOutcomeCounts(plan)
+    // E-08：折叠摘要和页脚必须同一口径 —— 完成/失败/跳过分开算，不能把失败、跳过
+    // 也写成「已完成」；没有 diff 时不提「可撤销」。
+    val undoText = undoSummaryText(diffCount, undoable, undone)
     Column(modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PlanStepGlyph(PlanStepState.Done)
+            PlanStepGlyph(if (counts.failed > 0) PlanStepState.Failed else PlanStepState.Done)
             Spacer(Modifier.width(8.dp))
             Text(
-                "已完成 " + plan.size + " 步",
+                planOutcomeSummary(plan),
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
             )
-            val cost = plan.sumOf { it.ms }
-            if (cost > 0) {
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "· " + durationText(cost),
-                    style = tokens.type.meta,
-                    fontFamily = FontFamily.Monospace,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
+            // E-15：耗时不在右栏重复播报 —— 时间/步数/耗时只由对话回合尾部那一行统一给出。
         }
         Spacer(Modifier.height(6.dp))
-        Text(
-            "耗时 " + durationText(plan.sumOf { it.ms }) +
-                " · 改动 " + plan.count { it.impact.isNotBlank() } + " 处" +
-                " · " + (if (status == PlanStatus.Failed) "有失败步骤" else "可撤销"),
-            style = tokens.type.meta,
-            fontFamily = FontFamily.Monospace,
-            color = extra.dataMuted,
-        )
+        // 一行副信息：受影响步骤数、撤销可用性。
+        // 不再写「改动 N 处」——那个数是「步骤自报的影响」，和宿主实际 diff 不是一回事，
+        // 两行并排会出现「改动 3 处」+「本轮没有改动」自相矛盾（评审 E-08）。
+        // 也不写耗时：同一组数字一屏只出现一次（评审 E-15）。
+        val parts = buildList {
+            val impacted = plan.count { it.impact.isNotBlank() }
+            if (impacted > 0) add("涉及 " + impacted + " 步")
+            if (undoText != null) add(undoText)
+        }
+        if (parts.isNotEmpty()) {
+            Text(
+                parts.joinToString(" · "),
+                style = tokens.type.meta,
+                fontFamily = FontFamily.Monospace,
+                color = if (counts.failed > 0) extra.danger else extra.dataMuted,
+            )
+        }
     }
+}
+
+/** 清单里完成 / 失败 / 跳过分开统计；三档互不包含。 */
+internal data class PlanOutcomeCounts(val done: Int, val failed: Int, val skipped: Int) {
+    val settled: Int get() = done + failed + skipped
+}
+
+internal fun planOutcomeCounts(plan: List<PlanStep>): PlanOutcomeCounts = PlanOutcomeCounts(
+    done = plan.count { it.state == PlanStepState.Done },
+    failed = plan.count { it.state == PlanStepState.Failed },
+    skipped = plan.count { it.state == PlanStepState.Skipped },
+)
+
+/** 折叠摘要里的统计口径：完成/失败/跳过分开说，不再把总数写成「已完成」。 */
+internal fun planOutcomeSummary(plan: List<PlanStep>): String {
+    val counts = planOutcomeCounts(plan)
+    val parts = mutableListOf("已完成 " + counts.done + " 步")
+    if (counts.failed > 0) parts += "失败 " + counts.failed + " 步"
+    if (counts.skipped > 0) parts += "跳过 " + counts.skipped + " 步"
+    return parts.joinToString(" · ")
+}
+
+/**
+ * 摘要/页脚里「能不能撤销」的统一说法。
+ *
+ * 没有 diff（这一轮没改宿主状态）时返回 null —— 这时不该提「可撤销」，
+ * 更不能和页脚「本轮没有改动」互相矛盾。
+ */
+internal fun undoSummaryText(diffCount: Int, undoable: Boolean, undone: Boolean = false): String? = when {
+    diffCount <= 0 -> null
+    // 撤销成功后右栏/摘要不该还说「不能安全撤销」：说已经撤销过。
+    undone -> "已撤销"
+    undoable -> "可撤销"
+    else -> "不能安全撤销"
 }
 
 @Composable
@@ -388,7 +444,8 @@ private fun PlanStepRow(index: Int, step: PlanStep, last: Boolean) {
             HorizontalDivider(
                 Modifier.padding(start = 42.dp, end = 12.dp),
                 thickness = 1.dp,
-                color = scheme.outlineVariant.copy(alpha = 0.45f),
+                // 步骤之间是装饰分隔，不是卡片边界：统一走发丝线 rule，别用被抬重的 outlineVariant。
+                color = tokens.colors.rule,
             )
         }
     }
@@ -400,6 +457,7 @@ private fun PlanFooter(
     running: Boolean,
     diffCount: Int,
     undoable: Boolean,
+    undone: Boolean,
     onUndo: () -> Unit,
     onDiff: () -> Unit,
     onStop: () -> Unit,
@@ -408,7 +466,8 @@ private fun PlanFooter(
     val extra = LocalExtraColors.current
     val tokens = LocalTrellisTokens.current
     Column {
-        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.6f))
+        // 页脚上方同样只是装饰分隔：发丝线 rule。
+        HorizontalDivider(color = tokens.colors.rule)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -417,13 +476,33 @@ private fun PlanFooter(
                 running -> {
                     ChromeTextLink("中止并停止本轮", onClick = onStop)
                 }
+                // E-08：有 diff 才谈撤销；但「能不能撤销」看运行时的固化判断，
+                // 不能安全撤销时只给「看差异」，不写「可撤销」。
                 diffCount > 0 -> {
-                    ChromeTextLink("撤销这次改动", onClick = onUndo, enabled = undoable)
+                    if (undoable) {
+                        ChromeTextLink("撤销这次改动", onClick = onUndo)
+                    }
                     ChromeTextLink("看差异", onClick = onDiff)
+                    if (undone) {
+                        Text(
+                            "已撤销这次改动",
+                            style = tokens.type.meta,
+                            fontFamily = FontFamily.Monospace,
+                            color = extra.accentText,
+                        )
+                    } else if (!undoable) {
+                        Text(
+                            "改动不能安全撤销",
+                            style = tokens.type.meta,
+                            fontFamily = FontFamily.Monospace,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 else -> {
                     Text(
-                        if (status == PlanStatus.Failed) "本轮有失败步骤" else "本轮没有改动",
+                        // 说清范围：没有可回滚的界面改动，不等于这一轮什么都没干。
+                        if (status == PlanStatus.Failed) "本轮有失败步骤" else "没有可回滚的界面改动",
                         style = tokens.type.meta,
                         fontFamily = FontFamily.Monospace,
                         color = if (status == PlanStatus.Failed) extra.danger else scheme.onSurfaceVariant,

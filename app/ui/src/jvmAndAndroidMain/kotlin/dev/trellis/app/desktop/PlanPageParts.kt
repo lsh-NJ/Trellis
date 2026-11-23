@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,7 +19,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -823,6 +826,11 @@ internal fun PlanStageRail(runtime: AppRuntime, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .width(196.dp)
+            // A-22 页面侧：窄窗（< TrellisBreakpoints.medium）这一栏整个不显示（判据见 shouldShowStageRail）；
+            // 宽窗下阶段多的计划会把这列撑出屏幕，所以右栏整列可滚，但只滚这一条 196dp 的栏，
+            // 不跟着正文一起滚——阶段是「整份计划的形状」，翻周时要一直在。
+            .fillMaxHeight()
+            .verticalScroll(rememberScrollState())
             // flush 页把页面外层 20dp 内边距去掉了，右栏自己补回来，否则文字/进度条贴窗口右缘被裁。
             .padding(start = tokens.space.m, top = 2.dp, end = 20.dp),
         verticalArrangement = Arrangement.spacedBy(tokens.space.m),

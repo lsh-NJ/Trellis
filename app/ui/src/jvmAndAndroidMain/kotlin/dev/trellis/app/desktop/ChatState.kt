@@ -16,9 +16,60 @@ package dev.trellis.app.desktop
  * 「话说完了」这个动作 —— 字停下来可能只是模型在喘气，也可能真的结束了。
  * 每一轮末尾压一条界标，用户不用猜。
  *
+ * [Receipt] 是**系统回执**：不是模型说的话，而是宿主在用户点了某个动作之后
+ * 记一笔「刚才发生了什么」（例如「一键采纳」挪了几条、补排了几个）。
+ * 它单独成行渲染成低调的一条，不冒充 agent 的回答，也不参与模型上下文。
+ *
  * [atMs] 只用于显示时间（聊天记录要能看出「哪天说的」）；不参与模型上下文。
+ *
+ * 旧会话文件里不会有 [Receipt]（它比这条约定晚出现）：读到老数据时只是没有这类行，
+ * 不需要迁移。
  */
-enum class ChatRole { User, Assistant, Step, Status, Plan }
+enum class ChatRole { User, Assistant, Step, Status, Plan, Receipt }
+
+/**
+ * 一轮最终是怎么结束的。
+ *
+ * 为什么要有它：以前「这一轮失败没有」靠中文字符串匹配（`text.contains("没做成")`），
+ * 于是用户自己点「停止生成」也会被判成失败、弹一个红框说「这一轮没做成」——
+ * **这既不是真的，也把用户的主动操作说成了事故**。状态是事实，应该由写这行的人
+ * （宿主）在写的时候记下来，而不是事后从句子里猜。
+ *
+ * [None] 是默认值，也是旧会话的兼容值：老数据没有这个字段，读出来就是 None
+ * （[legacyTurnStateOf] 在 ChatStore 反序列化时会把能认出的旧界标补上）。
+ */
+enum class TurnState {
+    /** 不知道 / 不是一轮的界标（普通过程行、系统回执都可能是 None）。 */
+    None,
+
+    /** 这一轮正常跑完了。 */
+    Ok,
+
+    /** 这一轮失败了（异常、模型报错、工具链断）。 */
+    Failed,
+
+    /** 用户主动停止。**不是失败**：不弹红框、不追问「为什么」。 */
+    Cancelled,
+}
+
+/**
+ * 旧会话文件没有 `turnState` 字段时，从旧的界标文案反推一次（读出即迁移）。
+ *
+ * 只在这里做字符串识别：迁移完之后界面读的是枚举，不再靠中文猜状态。
+ * 认不出（例如老版本写下的采纳摘要行）就返回 [TurnState.None]，当作普通记录。
+ */
+internal fun legacyTurnStateOf(statusText: String): TurnState {
+    val text = statusText.trim()
+    return when {
+        text.isEmpty() -> TurnState.None
+        // 「没排成」是自动排周计划失败时写的旧界标（E-04 自动回合）；
+        // 漏掉它，旧会话里那次失败会被当成 None（普通记录），看起来像排成功了。
+        text.contains("没做成") || text.contains("没排成") || text.contains("出错") -> TurnState.Failed
+        text.contains("已停止") -> TurnState.Cancelled
+        text.contains("本轮完成") || text.contains("已排") -> TurnState.Ok
+        else -> TurnState.None
+    }
+}
 
 /**
  * 清单上一条的状态。
@@ -127,6 +178,24 @@ data class ChatLine(
      * 绝不能改到它 —— 之前两者共用同一条行，模型一勾就把流程状态勾错了。
      */
     val workflowJobId: String = "",
+    /**
+     * 这一轮最终怎么结束的；只有 [ChatRole.Status] 行才有意义（其它角色是 [TurnState.None]）。
+     *
+     * 旧会话没有这个字段：默认 [TurnState.None]，反序列化时由 [legacyTurnStateOf]
+     * 把能认出的旧界标补上（见 ChatStore 的 parse）。
+     *
+     * 界面只读这个枚举判断「成功/没做成/已停止」，不再靠中文字符串匹配 ——
+     * 用户点「停止生成」是 Cancelled，不是失败。
+     */
+    val turnState: TurnState = TurnState.None,
+    /**
+     * 系统回执要不要挂「去计划页看」的入口。
+     *
+     * 只有**计划类**回执（采纳管家建议、自动采纳）才该跳计划页；练习提议失败之类
+     * 的回执跟计划页没关系，挂上去只会把人带错地方。旧会话没有这个字段时按 false 读
+     * （迁移出来的采纳摘要由 ChatStore 单独补成 true）。
+     */
+    val receiptPlanLink: Boolean = false,
 )
 
 /**

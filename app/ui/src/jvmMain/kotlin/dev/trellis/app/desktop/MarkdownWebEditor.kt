@@ -119,8 +119,9 @@ internal fun MarkdownWebEditor(
     }
     // 「菜单」在页面里画（Compose 的浮层会被重量级 JFXPanel 盖住）：打开时把清单推给页面，
     // 关闭由页面内的遮罩/Esc 触发，通过桥回调把状态同步回 Compose。
-    LaunchedEffect(menuOpen, bindings) {
-        if (menuOpen) host.showShortcutMenu(markdownMenuJson(bindings)) else host.hideShortcutMenu()
+    // 清单按当前编辑器生成：WebView 里用户自定义键位不生效，只列 Tiptap/桥接真正认的键（评审 D-05）。
+    LaunchedEffect(menuOpen) {
+        if (menuOpen) host.showShortcutMenu(markdownWebviewMenuJson()) else host.hideShortcutMenu()
     }
     DisposableEffect(host) { onDispose { host.dispose() } }
 
@@ -217,7 +218,7 @@ private class MarkdownWebHost {
         }
     }
 
-    /** 打开页面里的「菜单」浮层（快捷键清单）；json 是 markdownMenuJson() 的产物。 */
+    /** 打开页面里的「菜单」浮层（快捷键清单）；json 是 markdownWebviewMenuJson() 的产物。 */
     fun showShortcutMenu(json: String) {
         Platform.runLater {
             if (!bridgeInstalled) {

@@ -2,9 +2,12 @@ package dev.trellis.app.desktop
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,6 +16,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,11 +26,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -49,6 +55,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -58,7 +65,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -71,6 +80,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -91,6 +102,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * 和插件管理员对话。
@@ -115,32 +127,76 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     val focus = remember { FocusRequester() }
+
+    // A-02：最小 880×600 时，会话列表（264）+ 右栏（296）两条侧栏一起把正文挤到 200dp 级。
+    // 断点从 1024 提到 1100：窄窗里**默认两条侧栏都收起**，正文先保住可读宽度；
+    // 左侧留一根 32dp 细条作手动展开入口（用户点了就展开，那时让位是他自己的选择）。
+    val containerWidthDp = currentWindowWidth().value
+    val compactLayout = containerWidthDp < TrellisBreakpoints.medium
+
     // 右栏默认开：等待时用户的眼睛在对话线程上，清单得和线程同屏、且不随滚动跑掉。
     // 关掉不是让清单消失，而是换成输入框上方那条常驻摘要（见 PlanDock）。
-    var planOpen by rememberSaveable(runtime.currentChatId) { mutableStateOf(true) }
+    // 窄窗默认收着（和 A-02 的默认策略一致），换会话时也按当前宽度重新取默认值。
+    var planOpen by rememberSaveable(runtime.currentChatId) { mutableStateOf(!compactLayout) }
     var diffOpen by remember(runtime.currentChatId) { mutableStateOf(false) }
     var planNote by remember(runtime.currentChatId) { mutableStateOf<String?>(null) }
+
+    var sidebarOpen by rememberSaveable { mutableStateOf(!compactLayout) }
+
+    // E-21：会话自定义名。改名不写回 ChatSession.title（每轮结束都会被首句重写），
+    // 单独落 `<home>/chat/titles.json`；这里只在内存里镜像一份，供列表和页头共用。
+    val titleStore = remember(runtime.home) { ChatTitleStore(runtime.home) }
+    var customTitles by remember(runtime.home) { mutableStateOf(titleStore.load()) }
+    val renameChat: (String, String?) -> Unit = { id, name ->
+        titleStore.set(id, name)
+        customTitles = titleStore.load()
+    }
+
+    // 上次真正应用过默认策略的断点（-1 = 还没应用过；0 = 宽；1 = 窄）。
+    // 不能把 `LaunchedEffect(compactLayout)` 直接当「宽度变了」用：界面每次重新进入
+    // 组合（切页再回来、窗口重建）它都会再跑一遍，把用户手动展开的侧栏又按默认值收回去。
+    // 只有宽度真的跨过断点时才重置一次；同一断点内用户手动开/收后，不再抢回去。
+    var appliedBreakpoint by rememberSaveable { mutableStateOf(-1) }
+
+    LaunchedEffect(compactLayout) {
+        if (!shouldApplyBreakpoint(compactLayout, appliedBreakpoint)) return@LaunchedEffect
+        appliedBreakpoint = breakpointCode(compactLayout)
+        sidebarOpen = !compactLayout
+        if (compactLayout) planOpen = false
+    }
 
     val planLine = runtime.latestPlanLine()
     val roundKey = remember(runtime.chat.size, planLine?.id) { planRoundKeyOf(runtime.chat, planLine) }
     val planDiff = remember(runtime.chatSessions.size, runtime.chatBusy, roundKey, runtime.cardLayout, runtime.uiPrefs) {
         roundKey?.let { runtime.diffForRound(it) }.orEmpty()
     }
+    // E-02：能不能撤销是运行时按「该轮记录的键 + 当前值是否仍等于终态」算的；
+    // 不能安全撤销时右栏页脚也不该写成「可撤销」。
+    val roundCanUndo = remember(
+        runtime.chatSessions.size,
+        runtime.chatBusy,
+        roundKey,
+        runtime.cardLayout,
+        runtime.uiPrefs,
+        runtime.pluginCardStyles,
+    ) { roundKey?.let { runtime.hasRoundActions(it) } == true }
+    // P2：撤销成功后右栏也不能继续写「改动不能安全撤销」——它只是不能再撤第二次。
+    val roundUndone = remember(runtime.chatSessions.size, roundKey, runtime.cardLayout, runtime.uiPrefs) {
+        roundKey?.let { runtime.roundIsUndone(it) } == true
+    }
 
     // 新一轮清单出现时把右栏打开一次；用户手动关掉后不再抢回去。
+    // 窄窗不抢：那里右栏默认收着，清单改走输入框上方的常驻摘要（PlanDock）。
     LaunchedEffect(planLine?.id) {
         val fresh = planLine?.plan?.any {
             it.state == PlanStepState.Running || it.state == PlanStepState.Pending
         } == true
-        if (fresh) planOpen = true
+        if (fresh && !compactLayout) planOpen = true
     }
 
-    // 窄窗（最小 880×600）里左右两条 296 栏会把对话列挤到不足 200dp：
-    // 按窗口宽度收窄右栏、缩小对话区左右留白，正文至少还能读。
-    val containerWidthDp = currentWindowWidth().value
     val narrowChat = containerWidthDp < 1024f
-    val planPanelWidth = if (narrowChat) 232.dp else 296.dp
-    val conversationPadding = if (narrowChat) 12.dp else 24.dp
+    val planPanelWidth = if (narrowChat) 220.dp else 296.dp
+    val conversationPadding = if (compactLayout) 10.dp else 24.dp
 
     // 右栏是否占位决定对话区要不要留右边距（不留时正文直接贴到窗口右边界）。
     val planSidebarVisible = planOpen && planLine != null && planLine.plan.isNotEmpty()
@@ -161,14 +217,29 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         },
     ) {
         // 会话列表与知识库页的笔记/概念列表共用 ListSidebar（样式、宽度、拖拽都一致）。
-        ChatSessionList(runtime)
-        ListSidebarSplitter()
+        if (sidebarOpen) {
+            ChatSessionList(
+                runtime = runtime,
+                customTitles = customTitles,
+                onCollapse = if (compactLayout) ({ sidebarOpen = false }) else null,
+            )
+            ListSidebarSplitter()
+        } else {
+            // 收起来不等于没有：留一根细条，点一下就把列表带回来。
+            ChatSidebarRail(
+                count = runtime.chatSessions.size,
+                unread = runtime.chatSessions.any { it.unread },
+                onOpen = { sidebarOpen = true },
+            )
+        }
         ChatConversation(
             runtime = runtime,
             focus = focus,
             planLine = if (planOpen) null else planLine,
             onOpenPlan = { planOpen = true },
             note = planNote,
+            customTitles = customTitles,
+            onRenameChat = renameChat,
             modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = conversationPadding),
         )
         if (planSidebarVisible) {
@@ -176,6 +247,8 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
                 line = planLine,
                 running = runtime.chatBusy,
                 diffCount = planDiff.size,
+                undoable = roundCanUndo,
+                undone = roundUndone,
                 onClose = { planOpen = false },
                 onUndo = {
                     if (roundKey != null) planNote = runtime.undoRound(roundKey)
@@ -189,6 +262,7 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     }
 
     if (diffOpen) {
+        val dialogDiffScroll = rememberScrollState()
         AlertDialog(
             onDismissRequest = { diffOpen = false },
             title = { Text("这一轮改了什么") },
@@ -196,11 +270,18 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
                 if (planDiff.isEmpty()) {
                     Text("没有改动。")
                 } else {
-                    Text(
-                        planDiff.joinToString("\n"),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    // E-30：改动多时弹窗内也要能滚，并给一条 hover 滚动条。
+                    ScrollArea(Modifier.fillMaxWidth(), scrollState = dialogDiffScroll) {
+                        Text(
+                            planDiff.joinToString("\n"),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(dialogDiffScroll),
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -213,15 +294,24 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 // ---------------------------------------------------------------- 会话列表
 
 @Composable
-private fun ChatSessionList(runtime: AppRuntime) {
+private fun ChatSessionList(
+    runtime: AppRuntime,
+    customTitles: Map<String, String>,
+    onCollapse: (() -> Unit)? = null,
+) {
     val tokens = LocalTrellisTokens.current
     var pendingDelete by remember { mutableStateOf<ChatSession?>(null) }
     var query by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
 
     // 与知识库页左栏同一套骨架（ListSidebar）；搜索也是两边都有。
     // 管家那段常驻会话置顶：它随时可能有主动消息，不该被普通会话挤下去。
+    // E-21：搜索用显示名（改过名的会话要能搜到新名字，而不是只认首句）。
     val filtered = runtime.chatSessions
-        .filter { query.isBlank() || it.title.ifBlank { "新对话" }.contains(query.trim(), ignoreCase = true) }
+        .filter {
+            query.isBlank() ||
+                chatDisplayTitle(it, customTitles[it.id]).contains(query.trim(), ignoreCase = true)
+        }
 
     ListSidebar(
         title = "会话",
@@ -229,6 +319,20 @@ private fun ChatSessionList(runtime: AppRuntime) {
         actionLabel = "新对话",
         onAction = { runtime.newChat() },
         actionEnabled = !runtime.chatBusy,
+        // 窄窗里列表是用户手动展开的：给一个明确的收起入口，别只靠再点细条。
+        trailing = onCollapse?.let { collapse ->
+            {
+                Text(
+                    "‹",
+                    style = tokens.type.meta,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = collapse)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+            }
+        },
     ) {
         ChromeTextField(
             value = query,
@@ -254,11 +358,18 @@ private fun ChatSessionList(runtime: AppRuntime) {
                 else -> if (isToday(session.updatedAt)) "今天" else "更早"
             }
         }
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        // E-30：会话列表是用户会滚的地方，挂一条 hover 才出现的桌面滚动条。
+        ScrollArea(Modifier.fillMaxSize(), listState = listState) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
             if (steward != null) {
                 item(key = "steward-row") {
                     SessionRow(
                         session = steward,
+                        displayTitle = chatDisplayTitle(steward, customTitles[steward.id]),
                         selected = steward.id == runtime.currentChatId,
                         onOpen = { runtime.openChat(steward.id) },
                         onDelete = { pendingDelete = steward },
@@ -287,12 +398,14 @@ private fun ChatSessionList(runtime: AppRuntime) {
                 items(sessions, key = { it.id }) { session ->
                     SessionRow(
                         session = session,
+                        displayTitle = chatDisplayTitle(session, customTitles[session.id]),
                         selected = session.id == runtime.currentChatId,
                         onOpen = { runtime.openChat(session.id) },
                         onDelete = { pendingDelete = session },
                         enabled = !runtime.chatBusy,
                     )
                 }
+            }
             }
         }
     }
@@ -302,7 +415,9 @@ private fun ChatSessionList(runtime: AppRuntime) {
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("删除这段对话？") },
-            text = { Text("「" + victim.title + "」的记录会从磁盘删掉，不能恢复。") },
+            text = {
+                Text("「" + chatDisplayTitle(victim, customTitles[victim.id]) + "」的记录会从磁盘删掉，不能恢复。")
+            },
             confirmButton = {
                 ChromeButton(
                     label = "删除",
@@ -320,9 +435,53 @@ private fun ChatSessionList(runtime: AppRuntime) {
     }
 }
 
+/**
+ * 会话列表收起后的细条入口（A-02）。
+ *
+ * 窄窗里列表默认收着，正文先保住宽度；这根 32dp 的条是「列表还在、点一下就回来」的提示，
+ * 不是装饰。有未读时右上角点一个小圆点 —— 收起来也不该把「有新消息」藏掉。
+ */
+@Composable
+private fun ChatSidebarRail(count: Int, unread: Boolean, onOpen: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    Column(
+        modifier = Modifier
+            .width(32.dp)
+            .fillMaxHeight()
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onOpen)
+            .padding(top = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            ChromeIconGlyph(
+                ChromeIcon.Chat,
+                MaterialTheme.colorScheme.onSurfaceVariant,
+                Modifier.size(16.dp),
+            )
+            if (unread) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            count.toString(),
+            style = tokens.type.meta,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+        )
+    }
+}
+
 @Composable
 private fun SessionRow(
     session: ChatSession,
+    displayTitle: String,
     selected: Boolean,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
@@ -331,7 +490,6 @@ private fun SessionRow(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var menuOpen by remember { mutableStateOf(false) }
-    val rounds = session.lines.count { it.role == ChatRole.User }
     val tokens = LocalTrellisTokens.current
 
     Row(
@@ -346,16 +504,19 @@ private fun SessionRow(
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                session.title.ifBlank { "新对话" },
+                displayTitle,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            // E-27：时间 + 回合/条数；同名会话靠这一行区分，字色抬到 ink3 保证看得见。
             Text(
-                chatTimeLabel(session.updatedAt) + " · " + rounds + " 轮",
+                chatSessionMetaLine(session),
                 style = tokens.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                color = tokens.colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         // 主动消息没看的会话行标一个点（与导航「对话」的红点同源）。
@@ -402,6 +563,8 @@ private fun ChatConversation(
     planLine: ChatLine?,
     onOpenPlan: () -> Unit,
     note: String?,
+    customTitles: Map<String, String>,
+    onRenameChat: (String, String?) -> Unit,
     modifier: Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -411,13 +574,16 @@ private fun ChatConversation(
     // 过程行的「手风琴」：整个对话里同一时刻只展开一条详情。
     // 状态提到这里而不是每轮各存一份 —— 上一轮展开着的，点下一轮的过程行时要自己收回去。
     var openStepId by remember(runtime.currentChatId) { mutableStateOf<Long?>(null) }
+    // E-21：页头点名字/「重命名」进入改名对话框；null = 没开。
+    var renameTarget by remember(runtime.currentChatId) { mutableStateOf<ChatSession?>(null) }
     val tokens = LocalTrellisTokens.current
 
     val blocks = remember(runtime.chat.size, runtime.chat.lastOrNull()?.text?.length) { blocksOf(runtime.chat) }
     // 管家会话里的主动消息没有用户那一句，但渲染与会话完全一致（回合头换成「管家」）。
-    val stewardSession = runtime.currentChatId?.let { id ->
-        runtime.chatSessions.firstOrNull { it.id == id }?.kind
-    } == SessionKind.Steward
+    val currentSession = runtime.currentChatId?.let { id ->
+        runtime.chatSessions.firstOrNull { it.id == id }
+    }
+    val stewardSession = currentSession?.kind == SessionKind.Steward
 
     LaunchedEffect(runtime.chat.size, runtime.chat.lastOrNull()?.text?.length) {
         if (runtime.chat.isNotEmpty()) listState.animateScrollToItem(runtime.chat.size)
@@ -440,12 +606,19 @@ private fun ChatConversation(
             // 过程区滑动窗口的高度上限：长过程只在自己的块里滚，不把整页顶穿。
             val processPanelMax = processPanelMaxHeight(maxHeight)
             Column(Modifier.fillMaxSize()) {
+            // E-21：对话列顶部页头 —— 「对话」+ 当前会话名（可点重命名）。
+            ConversationHeader(
+                name = currentSession?.let { chatDisplayTitle(it, customTitles[it.id]) } ?: "新对话",
+                onRename = currentSession?.let { session -> { renameTarget = session } },
+            )
             if (runtime.chat.isEmpty()) {
                 EmptyConversation(onPick = { input = it }, modifier = Modifier.weight(1f))
             } else {
+                // E-30：对话区是主要滚动区，挂 hover 才出现的桌面滚动条。
+                ScrollArea(Modifier.weight(1f).fillMaxWidth(), listState = listState) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     // 键里带上序号：历史会话文件里可能有重复的行 id（旧版本重启后计数器重置），
@@ -453,11 +626,16 @@ private fun ChatConversation(
                     itemsIndexed(blocks, key = { index, block ->
                         when (block) {
                             is ChatBlock.User -> "u-" + index + "-" + block.line.id
+                            is ChatBlock.Receipt -> "s-" + index + "-" + block.line.id
                             is ChatBlock.Round -> "r-" + index + "-" + block.keyId
                         }
                     }) { _, block ->
                         when (block) {
                             is ChatBlock.User -> UserBubble(block.line, userBubbleMax)
+                            is ChatBlock.Receipt -> ReceiptRow(
+                                line = block.line,
+                                onOpenPlan = { runtime.currentTab = TAB_PLAN },
+                            )
                             is ChatBlock.Round -> RoundView(
                                 runtime = runtime,
                                 round = block,
@@ -477,6 +655,7 @@ private fun ChatConversation(
                         }
                     }
                     item { Spacer(Modifier.height(4.dp)) }
+                }
                 }
             }
 
@@ -532,13 +711,17 @@ private fun ChatConversation(
             HorizontalDivider()
             Spacer(Modifier.height(8.dp))
 
-            if (!runtime.llmConfigured()) {
-                Text(
-                    runtime.llmSetupHint(),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+            // E-11：没配模型时不再整条移除输入条 —— 保留输入框，上面加一张引导卡
+            // （一句人话 + 「去设置导入模型」；等宽 JSON 教程折叠进「技术细节」）。
+            // 用户可以先写下来，配好再发；发送时也在原处提示，不把字清掉。
+            val configured = runtime.llmConfigured()
+
+            if (!configured) {
+                LlmSetupCard(
+                    hint = runtime.llmSetupHint(),
+                    onOpenSettings = { runtime.currentTab = TAB_SETTINGS },
                 )
-                return@Column
+                Spacer(Modifier.height(8.dp))
             }
 
             InputBar(
@@ -549,7 +732,9 @@ private fun ChatConversation(
                 onSend = {
                     val text = input.trim()
                     if (text.isEmpty()) return@InputBar
-                    if (runtime.chatBusy) {
+                    if (!configured) {
+                        localNote = "还没配置模型：先点上面「去设置导入模型」，配好再发这句"
+                    } else if (runtime.chatBusy) {
                         localNote = "还在跑，等这一轮结束再发"
                     } else {
                         input = ""
@@ -565,15 +750,100 @@ private fun ChatConversation(
             }
         }
     }
+
+    // E-21：改名对话框。留空 = 恢复「第一句发言」默认标题。
+    val target = renameTarget
+    if (target != null) {
+        var draft by remember(target.id) {
+            mutableStateOf(chatDisplayTitle(target, customTitles[target.id]))
+        }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重命名会话") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChromeTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        placeholder = "会话名",
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    Text(
+                        "留空恢复默认：用这段对话的第一句发言当标题。",
+                        style = tokens.type.meta,
+                        color = tokens.colors.ink3,
+                    )
+                }
+            },
+            confirmButton = {
+                ChromeButton(
+                    label = "保存",
+                    onClick = {
+                        onRenameChat(target.id, draft)
+                        renameTarget = null
+                    },
+                )
+            },
+            dismissButton = {
+                ChromeTextLink("取消", onClick = { renameTarget = null })
+            },
+        )
+    }
 }
 
 // ---------------------------------------------------------------- 空态与气泡
 
 private val EMPTY_EXAMPLES = listOf(
+    // 首启第一条先让人看到这个产品的主线（学习计划），不是先学「怎么改布局」。
+    "我想学计算机网络，帮我排个计划",
     "把这周的完成情况做成一张卡",
-    "把首页三张卡片横着排",
     "现在装了哪些插件？",
 )
+
+/**
+ * 对话列页头（E-21）：左边位置标记「对话」，右边当前会话名。
+ *
+ * 以前对话列没有标题：切到别的会话后界面上没有任何地方写着「现在在哪一段」，
+ * 同名会话（标题都取第一句用户发言）在左栏也只能靠时间猜。
+ * 名字点一下就能改，旁边再给一个明确的「重命名」链接，避免用户不知道名字可点；
+ * 刚开新对话、还没落盘时显示「新对话」，不提供改名。
+ */
+@Composable
+private fun ConversationHeader(name: String, onRename: (() -> Unit)?) {
+    val tokens = LocalTrellisTokens.current
+    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("对话", style = tokens.type.meta, color = tokens.colors.ink3)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                name,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .then(
+                        if (onRename != null) {
+                            Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(onClick = onRename)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        } else {
+                            Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        },
+                    ),
+            )
+            Spacer(Modifier.weight(1f))
+            if (onRename != null) {
+                ChromeTextLink(label = "重命名", onClick = onRename)
+            }
+        }
+        HorizontalDivider(Modifier.padding(top = 6.dp), color = tokens.colors.rule)
+    }
+}
 
 /**
  * 这一轮的提问卡：问题在上、编号选项在下，点了就等于回它一句。
@@ -593,12 +863,15 @@ private fun AskCard(
 ) {
     val tokens = LocalTrellisTokens.current
     val shape = RoundedCornerShape(10.dp)
+    val optionsScroll = rememberScrollState()
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(tokens.colors.surface)
-            .border(1.dp, tokens.colors.rule, shape),
+            // 卡片边界要看得见（A-01）：主题层保证 outlineVariant 对卡片面 ≥3:1；
+            // 行间分隔线是装饰，保持弱化的 rule。
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -613,19 +886,22 @@ private fun AskCard(
             )
         }
         // 最多 6 条、每条一整句话：限高 + 滚动，别把结论和输入条挤出窗口。
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 264.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            ask.options.forEachIndexed { index, choice ->
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    thickness = 1.dp,
-                    color = tokens.colors.rule.copy(alpha = 0.55f),
-                )
-                ChoiceOptionRow(index = index, choice = choice, tokens = tokens, onClick = { onPick(choice) })
+        // E-30：选项卡是限高滚动区，挂 hover 滚动条（否则用户不知道下面还有选项）。
+        ScrollArea(Modifier.fillMaxWidth(), scrollState = optionsScroll) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 264.dp)
+                    .verticalScroll(optionsScroll),
+            ) {
+                ask.options.forEachIndexed { index, choice ->
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        thickness = 1.dp,
+                        color = tokens.colors.rule.copy(alpha = 0.55f),
+                    )
+                    ChoiceOptionRow(index = index, choice = choice, tokens = tokens, onClick = { onPick(choice) })
+                }
             }
         }
     }
@@ -736,6 +1012,43 @@ private fun UserBubble(line: ChatLine, maxWidth: Dp = 560.dp) {
 }
 
 /**
+ * 系统回执行（E-03）：采纳/自动采纳之后「刚才动了什么」。
+ *
+ * 以前这类结果只写进一条 ChatRole.Status，而 Status 行只在失败时被渲染 ——
+ * 于是卡片上永远只剩「已采纳」，「挪了几条、几条没成」谁也看不到。
+ * 现在回执单独成行：前面一个破折号（和宿主记的原文「—— …」对齐），
+ * 后面是事实摘要，成功失败都照实说。**计划类**回执末尾给「去计划页看」入口
+ * （见 [ChatLine.receiptPlanLink]）；练习失败之类的回执跟计划页无关，不挂链接。
+ */
+@Composable
+private fun ReceiptRow(line: ChatLine, onOpenPlan: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "——",
+            style = tokens.type.meta,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            line.text.removePrefix("—— ").removePrefix("——"),
+            style = tokens.type.meta,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        // 只有计划类回执才给跳转：练习失败之类的回执跟计划页无关，硬挂链接会把人带错地方。
+        if (line.receiptPlanLink) {
+            Spacer(Modifier.width(10.dp))
+            ChromeTextLink(label = "去计划页看", onClick = onOpenPlan)
+        }
+    }
+}
+
+/**
  * 线程里的清单入口：一行、可点，点开右栏。
  *
  * 不在这里重复渲染整张清单——活清单在右栏，用户滚到哪儿都看得见；
@@ -821,9 +1134,10 @@ private fun RoundView(
     val key = round.keyId
     val steps = round.steps
     val running = isLast && runtime.chatBusy
-    val failed = round.status?.text?.let {
-        it.contains("没做成") || it.contains("出错") || it.contains("已停止")
-    } ?: false
+    // E-01：成败读宿主在写这行时记下的枚举（TurnState），不再对中文句子做 contains 匹配。
+    // 用户点「停止生成」= Cancelled：不是失败，不弹红色失败块、也不追问「为什么」。
+    val cancelled = round.status?.turnState == TurnState.Cancelled
+    val failed = round.status?.turnState == TurnState.Failed
     val undone = runtime.roundIsUndone(key)
     val diff = remember(
         runtime.chatSessions.size,
@@ -833,6 +1147,10 @@ private fun RoundView(
         runtime.uiPrefs,
         runtime.pluginCardStyles,
     ) { runtime.diffForRound(key) }
+    // E-02：撤销按钮只在「这一轮记录的键当前仍等于该轮终态」时出现；
+    // 用户之后自己改过界面时，宁可不显示按钮，也不把他的改动一起回滚。
+    val canUndo = runtime.hasRoundActions(key)
+    val undoHint = if (canUndo) null else runtime.roundUndoHint(key)
 
     // 整组的开合：**默认折叠**，只留回合头一行（运行中也不自动铺开，点折角才展开）。
     // 失败的原因由下面的 FailureBlock 说清楚，过程行不该替它抢版面。
@@ -848,6 +1166,8 @@ private fun RoundView(
     val dotColor = when {
         running -> RunningAmber
         failed -> MaterialTheme.colorScheme.error
+        // 已停止是中性事实：弱化正常色，不借红色表达「出事了」。
+        cancelled -> LocalExtraColors.current.data.copy(alpha = 0.55f)
         else -> LocalExtraColors.current.data
     }
 
@@ -870,7 +1190,7 @@ private fun RoundView(
             it.state == PlanStepState.Running || it.state == PlanStepState.Pending
         } == true
 
-        // 回合头：谁在说 + 状态 + 耗时；有过程时整行就是过程的收起/展开把手（状态后面的折角）。
+        // 回合头：谁在说 + 状态 + 过程摘要；有过程时整行就是过程的收起/展开把手（状态后面的折角）。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -898,6 +1218,7 @@ private fun RoundView(
             Text(
                 when {
                     running -> "运行中"
+                    cancelled -> "已停止"
                     planUnfinished -> "中断"
                     failed -> "没做成"
                     else -> "完成"
@@ -906,14 +1227,20 @@ private fun RoundView(
                 fontFamily = FontFamily.Monospace,
                 color = dotColor,
             )
-            val duration = roundDurationLabel(round)
-            if (!running && duration.isNotEmpty()) {
+            // E-17：折叠态就给最小摘要「N 步 · M 个失败」；有失败时整段用 danger 色，
+            // 不展开也能看出这一轮是过程里砸了，还是只是话说完了。
+            // E-15：回合头不再重复耗时 —— 时间/步数/耗时只在回合尾部那一行出现一次。
+            if (steps.isNotEmpty()) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    duration,
+                    processFoldSummary(steps),
                     style = tokens.type.meta,
                     fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    color = if (processFailureCount(steps) > 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        LocalTrellisTokens.current.colors.ink3
+                    },
                 )
             }
             // 折角紧跟状态字：它就是这一行的折叠把手，放行尾会远到看不见。
@@ -1008,7 +1335,7 @@ private fun RoundView(
 
         if (failed) {
             Spacer(Modifier.height(8.dp))
-            FailureBlock(round, diff)
+            FailureBlock(round, diff, undone)
         }
 
         if (undone) {
@@ -1021,21 +1348,22 @@ private fun RoundView(
         } else if (!running && (isLast || hovered || diffOpen)) {
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val hasSnapshot = runtime.hasRoundActions(key)
-                ChromeTextLink(
-                    label = "撤销这次改动",
-                    onClick = { note = runtime.undoRound(key) },
-                    enabled = hasSnapshot,
-                )
+                // 不能安全撤销时不画「撤销」按钮 —— 用户之后自己改过界面，回滚会把它一起带走。
+                if (canUndo) {
+                    ChromeTextLink(
+                        label = "撤销这次改动",
+                        onClick = { note = runtime.undoRound(key) },
+                    )
+                }
                 ChromeTextLink(
                     label = "看差异",
                     onClick = { diffOpen = !diffOpen },
                     enabled = diff.isNotEmpty(),
                 )
                 ChromeTextLink(label = "复制", onClick = { runtime.copyToClipboard(conclusion); note = "已复制" })
-                if (!hasSnapshot) {
+                if (!canUndo && undoHint != null) {
                     Text(
-                        "（重启后旧轮次不能撤销）",
+                        undoHint,
                         style = tokens.type.meta,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     )
@@ -1053,6 +1381,7 @@ private fun RoundView(
 
         if (diffOpen) {
             Spacer(Modifier.height(6.dp))
+            val diffScroll = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1069,8 +1398,23 @@ private fun RoundView(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else {
-                    for (line in diff) {
-                        Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    // E-30：差异面板也是用户会滚的限高区，挂 hover 滚动条。
+                    ScrollArea(Modifier.fillMaxWidth(), scrollState = diffScroll) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .verticalScroll(diffScroll),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            for (line in diff) {
+                                Text(
+                                    line,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1132,6 +1476,32 @@ internal fun processRowView(text: String): ProcessRowView? {
 }
 
 /**
+ * 过程折叠头的失败条数（E-17）：工具报错，或宿主的「出错了：…」文本行。
+ * 只算真的会显示出来的失败，不把「跳过」「还要补」误算成失败。
+ */
+internal fun processFailureCount(steps: List<ChatLine>): Int = steps.count { line ->
+    line.tool?.isError == true ||
+        (line.tool == null && line.text.trim().startsWith("出错了"))
+}
+
+/**
+ * 这一轮真正渲染成过程行的条数：旧会话里「它说完了」这类成功收尾行不显示，
+ * 不能算进步数，否则折叠头/元信息的步数和展开后的行数对不上（E-15 / E-17 同一口径）。
+ */
+internal fun visibleProcessStepCount(steps: List<ChatLine>): Int =
+    steps.count { line -> line.tool != null || processRowView(line.text) != null }
+
+/**
+ * 过程折叠头的最小摘要（E-17）：「N 步 · M 个失败」。
+ */
+internal fun processFoldSummary(steps: List<ChatLine>): String {
+    // 没有失败时不要写「0 个失败」——那是把「一切正常」写成了统计项。
+    val count = visibleProcessStepCount(steps)
+    val failed = processFailureCount(steps)
+    return if (failed > 0) "$count 步 · $failed 个失败" else "$count 步"
+}
+
+/**
  * 过程区滑动窗口的高度上限。
  *
  * 取视口的一半多一点，钳在 220–560dp：太矮看不清展开的思考，
@@ -1182,30 +1552,33 @@ internal fun ProcessRows(
         scroll.animateScrollTo(scroll.maxValue)
         revealBottom = false
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = maxHeight)
-            .verticalScroll(scroll),
-        verticalArrangement = Arrangement.spacedBy(1.dp),
-    ) {
-        for ((index, line) in steps.withIndex()) {
-            val open = openStepId == line.id
-            // 靠窗口底部的行展开后详情会落到看不见的地方：先记一笔，布局完再滚到底。
-            val toggle = {
-                if (!open && index >= steps.lastIndex - 2) revealBottom = true
-                onToggle(line.id)
-            }
-            val trace = line.tool
-            val view = if (trace == null) processRowView(line.text) else null
-            when {
-                trace != null -> ToolStepRow(trace = trace, open = open, onClick = toggle)
-                view != null -> ProcessTextRow(
-                    view = view,
-                    open = open,
-                    active = running && index == steps.lastIndex,
-                    onClick = toggle,
-                )
+    // E-30：过程区是限高滚动区，挂 hover 才出现的桌面滚动条。
+    ScrollArea(Modifier.fillMaxWidth(), scrollState = scroll) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .verticalScroll(scroll),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            for ((index, line) in steps.withIndex()) {
+                val open = openStepId == line.id
+                // 靠窗口底部的行展开后详情会落到看不见的地方：先记一笔，布局完再滚到底。
+                val toggle = {
+                    if (!open && index >= steps.lastIndex - 2) revealBottom = true
+                    onToggle(line.id)
+                }
+                val trace = line.tool
+                val view = if (trace == null) processRowView(line.text) else null
+                when {
+                    trace != null -> ToolStepRow(trace = trace, open = open, onClick = toggle)
+                    view != null -> ProcessTextRow(
+                        view = view,
+                        open = open,
+                        active = running && index == steps.lastIndex,
+                        onClick = toggle,
+                    )
+                }
             }
         }
     }
@@ -1222,7 +1595,7 @@ private fun ProcessTextRow(
     val tokens = LocalTrellisTokens.current
     val detail = view.detail
     val label = if (active && view.label == ThinkingLabel) ThinkingActiveLabel else view.label
-    val error = view.label.contains("出错")
+    val error = view.label.startsWith("出错了")
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1381,10 +1754,23 @@ internal fun prettyArguments(raw: String): String = runCatching {
 }.getOrDefault(raw.trim())
 
 @Composable
-private fun FailureBlock(round: ChatBlock.Round, diff: List<String>) {
-    val lastStep = round.steps.lastOrNull { it.text.contains("出错") }?.text
-        ?: round.steps.lastOrNull()?.text ?: "（没有留下过程）"
-    val reason = round.status?.text ?: "没有说明"
+private fun FailureBlock(round: ChatBlock.Round, diff: List<String>, undone: Boolean = false) {
+    // 只在真的失败时渲染（由 status.turnState == Failed 决定）。
+    // 「卡在哪一步」优先找真报错的那行（工具 isError 或宿主的「出错了：…」），
+    // 找不到就退到最后一条过程 —— 这里只为人指路，不再参与成败判定。
+    val errorLine = round.steps.lastOrNull {
+        it.tool?.isError == true || it.text.startsWith("出错了")
+    }
+    val lastStep = errorLine?.let { step ->
+        step.tool?.tool?.takeIf { it.isNotBlank() } ?: step.text
+    } ?: round.steps.lastOrNull()?.text?.takeIf { it.isNotBlank() } ?: "（没有留下过程）"
+    // 原因取异常正文（「出错了：…」那行/那条结论）；「本轮没做成」只是界标，不是原因。
+    val reason = listOfNotNull(
+        round.steps.lastOrNull { it.text.startsWith("出错了") }?.text?.removePrefix("出错了："),
+        round.reply?.text?.takeIf { it.startsWith("出错了") }?.removePrefix("出错了："),
+        round.status?.text?.removePrefix("—— ")
+            ?.takeIf { it.isNotBlank() && !it.startsWith("本轮没做成") },
+    ).firstOrNull { it.isNotBlank() }?.trim() ?: "没有拿到具体原因"
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1402,9 +1788,72 @@ private fun FailureBlock(round: ChatBlock.Round, diff: List<String>) {
         Text("卡在哪一步：" + lastStep, style = MaterialTheme.typography.bodySmall)
         Text("为什么：" + reason, style = MaterialTheme.typography.bodySmall)
         Text(
-            "数据动没动：" + if (diff.isEmpty()) "没有改动宿主数据" else "改动了 " + diff.size + " 处，可以点「撤销这次改动」退回去",
+            "数据动没动：" + when {
+                diff.isEmpty() -> "没有改动宿主数据"
+                // 撤销成功后不要再劝用户去点一个已经不在的按钮。
+                undone -> "改动了 " + diff.size + " 处，已经撤销回去了"
+                else -> "改动了 " + diff.size + " 处，可以点「撤销这次改动」退回去"
+            },
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+// ---------------------------------------------------------------- 首启引导
+
+/**
+ * 未配置模型时的引导卡（E-11 / F-02 首启）。
+ *
+ * 以前这里是一段等宽字体的教程（设环境变量 / 手写 `~/.trellis/llm.json`），
+ * 输入条整条 `return` 掉 —— 用户被告知「怎么配」，却连一句话都发不出去。
+ * 现在：一句人话 + 一个「去设置导入模型」按钮，具体 JSON/环境变量折进「技术细节」，
+ * 输入框保留在下面。
+ */
+@Composable
+private fun LlmSetupCard(hint: String, onOpenSettings: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    var detailsOpen by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(tokens.radius.card)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(tokens.colors.surface)
+            // 和 AskCard 一致：卡片边界读 outlineVariant（≥3:1），不是发丝线 rule。
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            "先接上模型，再开始对话",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            "对话、排计划、整理笔记都由你自己的模型来跑。在设置里导入一次，之后一直有效；key 只存在这台机器上。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChromeButton(label = "去设置导入模型", onClick = onOpenSettings)
+            Spacer(Modifier.width(10.dp))
+            ChromeTextLink(
+                label = if (detailsOpen) "收起技术细节" else "技术细节",
+                onClick = { detailsOpen = !detailsOpen },
+            )
+        }
+        if (detailsOpen) {
+            Text(
+                hint,
+                style = tokens.type.meta.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    lineHeight = 18.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -1475,6 +1924,13 @@ internal sealed interface ChatBlock {
     data class User(val line: ChatLine) : ChatBlock
 
     /**
+     * 一条系统回执（E-03）：宿主在用户点了动作之后记的一笔，单独成行、低调渲染。
+     *
+     * 不并进上一轮：回执不属于模型那次回答，塞进去会把那一轮的「完成/没做成」界标顶掉。
+     */
+    data class Receipt(val line: ChatLine) : ChatBlock
+
+    /**
      * 一轮对话。[user] 可空：管家的主动消息没有用户那一句开头，
      * 但它同样是一轮——回合头、过程折叠、正文、建议卡、元信息都照常渲染。
      */
@@ -1502,6 +1958,18 @@ private fun planRoundKeyOf(lines: List<ChatLine>, planLine: ChatLine?): Long? {
     val head = if (index >= 0) lines.subList(0, index) else lines
     return head.lastOrNull { it.role == ChatRole.User }?.id
 }
+/** 断点在 sidebar 状态里的编码：0 = 宽，1 = 窄；-1 = 还没应用过。 */
+internal fun breakpointCode(compact: Boolean): Int = if (compact) 1 else 0
+
+/**
+ * 宽度**真正跨断点**时才应用一次默认布局；同一断点内重新进入组合不重置。
+ *
+ * 以前直接 `LaunchedEffect(compactLayout)` 里重置：每次重新进入组合（切页再回来、
+ * 窗口重建）都会把用户手动展开的侧栏按默认值收回去。
+ */
+internal fun shouldApplyBreakpoint(compact: Boolean, appliedBreakpoint: Int): Boolean =
+    appliedBreakpoint != breakpointCode(compact)
+
 internal fun blocksOf(lines: List<ChatLine>): List<ChatBlock> {
     val out = mutableListOf<ChatBlock>()
     var user: ChatLine? = null
@@ -1540,10 +2008,25 @@ internal fun blocksOf(lines: List<ChatLine>): List<ChatBlock> {
                 steps += line
             }
             ChatRole.Assistant -> {
+                // 没有用户那一句的自动回合（E-04：周计划/【代排】）：上一条正常回合已经有
+                // 界标了、又来了新的发言，说明这是下一轮的开头。必须先把上一轮收尾，
+                // 否则这里会把上一轮的 reply 顶掉，上一轮回答整条不渲染。
+                if (reply != null && status != null) flush()
                 if (user == null && reply != null) flush()
                 reply = line
             }
-            ChatRole.Status -> status = line
+            ChatRole.Status -> {
+                // 界标是一条回合的终点：先把它收进这一轮再落块。
+                // 自动回合没有 User 行开头，唯一的回合边界就是上一条界标；
+                // 不在这里 flush，下一条 Assistant 到达时就会覆盖上一轮的 reply。
+                status = line
+                flush()
+            }
+            // 系统回执单独成块：先把正在攒的那一轮收尾，回执自己排一行。
+            ChatRole.Receipt -> {
+                flush()
+                out += ChatBlock.Receipt(line)
+            }
         }
     }
     flush()
@@ -1561,12 +2044,44 @@ private fun isToday(ms: Long): Boolean {
     return date == java.time.LocalDate.now(zone)
 }
 
-private fun roundDurationLabel(round: ChatBlock.Round): String {
+/** 这一轮从第一行到最后一行界标的耗时（毫秒）；算不出来返回 0。 */
+private fun roundDurationMs(round: ChatBlock.Round): Long {
     val start = round.startedAtMs
-    val end = (round.status ?: round.reply)?.atMs ?: return ""
-    if (start <= 0L || end <= start) return ""
-    val seconds = (end - start) / 1000.0
-    return if (seconds < 60) String.format("%.1fs", seconds) else String.format("%.1fmin", seconds / 60)
+    val end = (round.status ?: round.reply)?.atMs ?: return 0L
+    if (start <= 0L || end <= start) return 0L
+    return end - start
+}
+
+/**
+ * 左栏会话行的副标题（E-27）：时间 + 回合/条数，同名会话靠这一行区分。
+ *
+ * 时间已有时显示时间；`chatTimeLabel` 对 0 值返回空串，这时不要留下孤零零的「· 」。
+ */
+internal fun chatSessionMetaLine(session: ChatSession, now: Long = System.currentTimeMillis()): String {
+    val parts = buildList {
+        val time = chatTimeLabel(session.updatedAt, now)
+        if (time.isNotBlank()) add(time)
+        add(chatSessionCountLabel(session))
+    }
+    return parts.joinToString(" · ")
+}
+
+/**
+ * 会话量词口径（E-27）。
+ *
+ * 以前一律按「用户发言数」叫「N 轮」：管家会话没有用户那一句，于是永远显示「0 轮」，
+ * 明明有内容却像空会话。现在：
+ * - 有用户发言的会话按**回合数**算（用 [blocksOf] 的分组，自动回合也算一回合）；
+ * - 管家/主动消息会话没有用户发言，按**消息条数**说「N 条」，不再出现没有意义的 0 轮。
+ */
+internal fun chatSessionCountLabel(session: ChatSession): String {
+    val hasUserTurn = session.lines.any { it.role == ChatRole.User }
+    if (!hasUserTurn) {
+        val messages = session.lines.count { it.role == ChatRole.User || it.role == ChatRole.Assistant }
+        return messages.toString() + " 条"
+    }
+    val rounds = blocksOf(session.lines).count { it is ChatBlock.Round }
+    return rounds.toString() + " 回合"
 }
 
 /**
@@ -1725,11 +2240,23 @@ private fun PracticeProposalCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (decided) {
-            Text(
-                if (line.practiceState == PracticeProposalState.Accepted) "已接受，练习页里只有这一道" else "这次先不练",
-                style = tokens.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (line.practiceState == PracticeProposalState.Accepted) {
+                // E-05：接受后关掉练习页，这里必须还有入口 —— 按 exerciseId 重新取题。
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ChromeTextLink("继续练习", onClick = { runtime.continuePractice(line.id) })
+                    Text(
+                        "已接受，练习页里只有这一道",
+                        style = tokens.type.meta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Text(
+                    "这次先不练",
+                    style = tokens.type.meta,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ChromeButton(label = "开始练习", onClick = { runtime.acceptPracticeProposal(line.id) })
@@ -1801,23 +2328,182 @@ internal fun toolActionLabel(raw: String): String {
     return if (arg.isNotEmpty() && arg.length <= 18) label + "（" + arg + "）" else label
 }
 
-private fun metaLabel(round: ChatBlock.Round): String {
-    val end = (round.status ?: round.reply)?.atMs ?: return ""
-    if (end <= 0L) return ""
-    val time = Instant.ofEpochMilli(end).atZone(ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofPattern("HH:mm:ss"))
-    val steps = round.steps.size
-    val duration = roundDurationLabel(round)
+/**
+ * 一轮的元信息（E-15）：**一屏只留这一处**时间/步数/耗时。
+ *
+ * 以前同一组数字会在三处各写一遍、格式还各不相同（回合头 `7.5s`、尾部
+ * `00:24:16 · 4 步 · 7.5s`、右栏 `耗时 7.5s`），读者得自己判断哪个是权威。
+ * 现在统一压到回合尾部这一行：`HH:mm · N 步 · X.Xs`；失败/停止的语义色仍在
+ * 回合头的状态字上表达，不在这里重复。纯函数，单测直接钉死格式。
+ */
+internal fun roundMetaLabel(endAtMs: Long, steps: Int, durationMs: Long): String {
+    if (endAtMs <= 0L) return ""
+    val time = Instant.ofEpochMilli(endAtMs).atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("HH:mm"))
     return buildString {
         append(time)
         append(" · ")
         append(steps)
         append(" 步")
+        val duration = formatChatDuration(durationMs)
         if (duration.isNotEmpty()) {
             append(" · ")
             append(duration)
         }
     }
+}
+
+/** 对话耗时的唯一格式：一位小数的秒（E-15）；0/负数不写。 */
+internal fun formatChatDuration(ms: Long): String =
+    if (ms <= 0L) "" else String.format("%.1fs", ms / 1000.0)
+
+private fun metaLabel(round: ChatBlock.Round): String {
+    val end = (round.status ?: round.reply)?.atMs ?: return ""
+    return roundMetaLabel(
+        endAtMs = end,
+        steps = visibleProcessStepCount(round.steps),
+        durationMs = roundDurationMs(round),
+    )
+}
+
+// ---------------------------------------------------------------- 桌面滚动条（E-30）
+
+/** 滚动条可点/可拖的热区宽度；视觉上的滑块比它窄，贴在右边缘。 */
+private val ScrollbarHitWidth = 12.dp
+private val ScrollbarThumbWidth = 4.dp
+
+/**
+ * 给一个滚动区挂 hover 才出现的桌面滚动条（E-30）。
+ *
+ * 项目里没有现成的滚动条组件：Compose Multiplatform 的 `VerticalScrollbar` 只在桌面
+ * artifact 里，而这个文件还要编 Android 共享源码。所以这里自绘一条，只服务
+ * **用户真会滚的地方**（会话列表、对话区、过程限高区、选项卡、差异面板）。
+ *
+ * 用法：把原来的滚动容器放进 [content]，把同一个 state 传进来。
+ * 滚动条默认透明，鼠标进入这块区域才出现；可点击/拖动跳转。
+ */
+@Composable
+private fun ScrollArea(
+    modifier: Modifier = Modifier,
+    scrollState: ScrollState? = null,
+    listState: LazyListState? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var heightPx by remember { mutableStateOf(0f) }
+    val scope = rememberCoroutineScope()
+
+    Box(modifier.onSizeChanged { heightPx = it.height.toFloat() }.hoverable(interaction)) {
+        content()
+        if (scrollState != null) {
+            if (scrollState.maxValue > 0 && heightPx > 0f) {
+                val sizeFraction = (heightPx / (heightPx + scrollState.maxValue)).coerceIn(0.08f, 1f)
+                ScrollbarThumb(
+                    // 滑块顶 = 进度 × 可移动距离；直接用 value/total 会偏半个滑块（对抗审查 P1）。
+                    startFraction = (scrollState.value.toFloat() / scrollState.maxValue) * (1f - sizeFraction),
+                    sizeFraction = sizeFraction,
+                    visible = hovered,
+                    onSeek = { progress ->
+                        scope.launch { scrollState.scrollTo((progress * scrollState.maxValue).roundToInt()) }
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
+        } else if (listState != null) {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val visible = info.visibleItemsInfo.size
+            if (total > visible && visible > 0) {
+                val sizeFraction = (visible.toFloat() / total).coerceIn(0.08f, 1f)
+                val maxIndex = (total - visible).coerceAtLeast(1)
+                ScrollbarThumb(
+                    startFraction = (listState.firstVisibleItemIndex.toFloat() / maxIndex)
+                        .coerceIn(0f, 1f) * (1f - sizeFraction),
+                    sizeFraction = sizeFraction,
+                    visible = hovered,
+                    onSeek = { progress ->
+                        scope.launch { listState.scrollToItem((progress * maxIndex).toInt().coerceIn(0, total - 1)) }
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 滚动条本体（E-30）。
+ *
+ * 只有**滑块自己**吃指针：整条 12dp 轨道都挂手势会盖住行尾的「⋯」和行点击（对抗审查 P1）。
+ * 轨道是透明的占位，鼠标悬停在滚动区任意位置时整块出现；拖滑块/点滑块跳转。
+ *
+ * [startFraction] 是滑块顶在轨道上的比例，[sizeFraction] 是滑块占轨道的比例。
+ */
+@Composable
+private fun ScrollbarThumb(
+    startFraction: Float,
+    sizeFraction: Float,
+    visible: Boolean,
+    onSeek: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalTrellisTokens.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val density = LocalDensity.current
+    val shown = visible || hovered
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(ScrollbarHitWidth),
+    ) {
+        val trackHeight = maxHeight
+        val thumbHeight = (trackHeight * sizeFraction).coerceAtLeast(24.dp)
+        val thumbOffset = (trackHeight - thumbHeight) * startFraction.coerceIn(0f, 1f)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(y = thumbOffset)
+                .width(ScrollbarThumbWidth)
+                .height(thumbHeight)
+                .hoverable(interaction)
+                .then(
+                    if (shown) {
+                        Modifier
+                            .pointerInput(sizeFraction, trackHeight) {
+                                detectTapGestures { local ->
+                                    val absY = with(density) { (thumbOffset + local.y.toDp()).toPx() }
+                                    seekScrollbar(absY, with(density) { trackHeight.toPx() }, sizeFraction, currentOnSeek)
+                                }
+                            }
+                            .pointerInput(sizeFraction, trackHeight) {
+                                detectDragGestures { change, _ ->
+                                    change.consume()
+                                    val absY = with(density) { (thumbOffset + change.position.y.toDp()).toPx() }
+                                    seekScrollbar(absY, with(density) { trackHeight.toPx() }, sizeFraction, currentOnSeek)
+                                }
+                            }
+                    } else {
+                        Modifier
+                    },
+                )
+                .background(
+                    color = tokens.colors.ink3.copy(alpha = if (hovered) 0.75f else 0.45f),
+                    shape = RoundedCornerShape(ScrollbarThumbWidth / 2),
+                ),
+        )
+    }
+}
+
+/** 指针绝对 y → 滚动进度（按滑块中心对齐，和 [ScrollbarThumb] 的摆放公式互逆）。 */
+internal fun seekScrollbar(yPx: Float, trackPx: Float, sizeFraction: Float, onSeek: (Float) -> Unit) {
+    if (trackPx <= 0f || sizeFraction >= 0.999f) return
+    val center = (yPx / trackPx).coerceIn(0f, 1f)
+    val progress = ((center - sizeFraction / 2f) / (1f - sizeFraction)).coerceIn(0f, 1f)
+    onSeek(progress)
 }
 
 private val RunningAmber = androidx.compose.ui.graphics.Color(0xFF8F5C12)

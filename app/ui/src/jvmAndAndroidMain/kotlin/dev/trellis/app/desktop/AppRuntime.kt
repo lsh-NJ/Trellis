@@ -155,6 +155,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -471,12 +472,29 @@ class AppRuntime private constructor() {
      * 具体删什么见 [DataWipe]：配置（模型 key / 界面偏好 / 学习偏好 / 管家设置 / 活动设置 / 调试模式开关）一律保留。
      * 先关掉会写文件的句柄再删，删完把内存里的视图状态复位；计划库下一次刷新会惰性重建一个空库。
      */
-    internal fun clearData(scope: WipeScope): WipeResult {
+    internal suspend fun clearData(scope: WipeScope): WipeResult {
         if (chatBusy) {
             return WipeResult(
                 deleted = emptyList(),
                 failed = listOf("正在对话/整理中，等这一轮结束再清"),
             )
+        }
+        if (scope == WipeScope.All) {
+            // 「全部清空」会连 account.json 和 sync/ 一起删：先把定时同步停掉、内存里的账号清掉。
+            // 只 cancel 不够——SyncEngine 的取消点很少，跑到一半的那轮会在删完文件后把
+            // state.json（baseline）写回来，甚至把远端笔记重新拉回空目录。所以这里等它真的退出。
+            val running = syncJob
+            syncJob = null
+            syncService = null
+            syncRunning = false
+            syncConfig = SyncConfig()
+            syncReport = null
+            syncError = null
+            account = null
+            if (running != null) {
+                running.cancel()
+                withTimeoutOrNull(5_000) { running.join() }
+            }
         }
         if (scope == WipeScope.Plans || scope == WipeScope.All) {
             runCatching { learningPlanService?.close() }
@@ -652,6 +670,24 @@ class AppRuntime private constructor() {
     internal var timerSessionId by mutableStateOf<String?>(null)
         private set
 
+    /**
+     * 关窗前的确认态。
+     *
+     * 计时器最常见的退出方式就是关窗；以前一关就静默丢掉这次投入。
+     * 有已计时时长时先把窗口留在原地，让用户选「记入 / 丢弃 / 继续」。
+     */
+    var timerClosePromptVisible by mutableStateOf(false)
+        private set
+
+    /**
+     * 打开关窗确认之前计时器是不是在跑。
+     *
+     * [requestCloseTimer] 必须先把计时暂停（否则弹窗期间秒表还在走），但用户点
+     * 「继续计时」时得恢复到他原来的状态——之前在跑就接着跑，本来就暂停着就保持暂停。
+     * 以前这里没记，cancel 之后界面停在暂停态，用户以为「继续计时」没生效。
+     */
+    private var timerRunningBeforeClosePrompt = false
+
     /** 现在计的是计划节点（不是待办任务）：小窗据此把「直接记 25 分钟」藏起来。 */
     val timerOnPlanNode: Boolean
         get() = timerNodeTarget != null
@@ -663,6 +699,8 @@ class AppRuntime private constructor() {
     /** 从任务行点 ⏱ 进来：默认番茄钟 25 分钟，等人点「开始」。 */
     fun openTimer(task: Task) {
         endNodeSession()
+        timerClosePromptVisible = false
+        timerRunningBeforeClosePrompt = false
         timerNodeTarget = null
         timerTaskId = task.id
         timerTaskTitle = task.title
@@ -675,11 +713,61 @@ class AppRuntime private constructor() {
         timerFinished = false
     }
 
+    /** 真正关掉计时窗；调用前应确认过这次投入的去向（见 [requestCloseTimer]）。 */
     fun closeTimer() {
+        timerClosePromptVisible = false
+        timerRunningBeforeClosePrompt = false
         endNodeSession()
         timerNodeTarget = null
         timerVisible = false
         timerRunning = false
+    }
+
+    /** 用户点关闭（窗口 × 或「关闭」按钮）：已经计过一段就先确认，别把投入静默丢掉。 */
+    fun requestCloseTimer() {
+        // 确认卡片已经开着：不要再重置「打开前是否在跑」的标记。
+        if (timerClosePromptVisible) return
+        if (timerElapsedSeconds > 0) {
+            timerRunningBeforeClosePrompt = timerRunning
+            timerRunning = false
+            timerClosePromptVisible = true
+        } else {
+            closeTimer()
+        }
+    }
+
+    /** 关窗确认：继续计时 —— 恢复到打开确认前的运行态（之前在跑就接着跑）。 */
+    fun cancelTimerClose() {
+        timerClosePromptVisible = false
+        val resume = timerRunningBeforeClosePrompt && !timerFinished
+        timerRunningBeforeClosePrompt = false
+        if (resume) timerRunning = true
+    }
+
+    /** 关窗确认：先记入再关。 */
+    suspend fun confirmCloseTimerAndLog() {
+        timerClosePromptVisible = false
+        timerRunningBeforeClosePrompt = false
+        stopTimerAndLog()
+    }
+
+    /**
+     * 关窗确认：丢弃这次计时并关闭。
+     *
+     * **计划节点没有「丢弃」这条路**：节点计时记的是 session，而计划侧只认「已结束的
+     * session 的起止时间」——一旦结束就一定计入实际投入，可能再触发「计时到点自动完成」。
+     * 后端也没有「标记丢弃/删除 session」的命令（契约只有 startSession/endSession）。
+     * 所以计划节点只允许「记入并关闭 / 继续计时」，这里用防御性判断挡住误调用：
+     * 不结束 session、也不关窗，把选择还给用户。
+     */
+    fun confirmCloseTimerDiscard() {
+        if (timerNodeTarget != null) {
+            planMessage = "计划节点的计时不能丢弃：结束这段计时就会计入实际投入。请选择「记入并关闭」或「继续计时」。"
+            return
+        }
+        timerClosePromptVisible = false
+        timerRunningBeforeClosePrompt = false
+        closeTimer()
     }
 
     fun chooseTimerMode(mode: FocusMode) {
@@ -985,6 +1073,8 @@ class AppRuntime private constructor() {
      */
     internal fun openOccurrenceTimer(planId: String, occurrenceId: String, title: String) {
         endNodeSession()
+        timerClosePromptVisible = false
+        timerRunningBeforeClosePrompt = false
         timerNodeTarget = TimerNodeTarget(planId, occurrenceId, title)
         timerTaskId = null
         timerTaskTitle = title
@@ -1007,6 +1097,8 @@ class AppRuntime private constructor() {
      */
     internal fun prepareTimer(label: String, minutes: Int) {
         endNodeSession()
+        timerClosePromptVisible = false
+        timerRunningBeforeClosePrompt = false
         timerNodeTarget = null
         timerTaskId = null
         timerTaskTitle = label
@@ -1201,7 +1293,7 @@ class AppRuntime private constructor() {
         practiceAttempts = practiceAttempts + attempt
     }
 
-    /** 关闭练习页：回会话页；下次接受新提议会重新打开。 */
+    /** 关闭练习页：回会话页；已接受的卡片上还有「继续练习」，会按 exerciseId 重新取题。 */
     internal fun closePractice() {
         practiceExercise = null
         practiceSelected = emptySet()
@@ -1211,26 +1303,81 @@ class AppRuntime private constructor() {
     }
 
     /**
-     * 接受一条练习提议：把卡片标成已接受、落盘，并打开练习二级页只显示这一道题。
+     * 按 exerciseId 取题；取不到就热重载一次题库再取。
      *
-     * 找不到题目（题库被换掉/删了）时只标记接受 + 写日志，不打开空页面。
+     * E-05：接受后关闭练习页、过一会儿再点「继续练习」时，题库可能还没加载完，
+     * 或者用户放的题库文件刚换过。先重载一次是最便宜的「重建取题能力」。
      */
-    internal fun acceptPracticeProposal(lineId: Long) {
-        val index = chat.indexOfFirst { it.id == lineId }
-        if (index < 0) return
-        val proposal = chat[index].practiceProposal ?: return
-        chat[index] = chat[index].copy(practiceState = PracticeProposalState.Accepted)
-        persistChat()
-        val exercise = examBank.get(proposal.exerciseId)
-        if (exercise == null) {
-            appendAppLog("练习提议：题库里找不到 " + proposal.exerciseId)
-            return
-        }
+    private fun resolvePracticeExercise(exerciseId: String): Exercise? {
+        if (exerciseId.isBlank()) return null
+        examBank.get(exerciseId)?.let { return it }
+        reloadExamBank()
+        return examBank.get(exerciseId)
+    }
+
+    /** 打开练习二级页，只显示这一道题；调用方保证 [exercise] 非空。 */
+    private fun openPracticeExercise(exercise: Exercise) {
         practiceExercise = exercise
         practiceSelected = emptySet()
         practiceAnswerVisible = false
         practiceRecorded = false
         currentTab = TAB_PRACTICE
+    }
+
+    /**
+     * 接受一条练习提议：把卡片标成已接受、落盘，并打开练习二级页只显示这一道题。
+     *
+     * E-05：取题失败时**不标已接受**（以前是标了接受却打不开页面，重启后卡片还写着
+     * 「已接受」，等于骗用户）—— 回滚成 Open 并追加一条可见回执，让用户能再试。
+     */
+    internal fun acceptPracticeProposal(lineId: Long) {
+        val index = chat.indexOfFirst { it.id == lineId }
+        if (index < 0) return
+        val proposal = chat[index].practiceProposal ?: return
+        val exercise = resolvePracticeExercise(proposal.exerciseId)
+        if (exercise == null) {
+            // 取不到题：卡片保持可再试，并给一条看得见的错误回执。
+            if (chat[index].practiceState != PracticeProposalState.Open) {
+                chat[index] = chat[index].copy(practiceState = PracticeProposalState.Open)
+            }
+            addChatLine(
+                ChatRole.Receipt,
+                "练习提议没开始：题库里找不到「" + proposal.subject + "」的这道题，" +
+                    "可能题库被换掉或还没加载。重新加载题库后再点「开始练习」。",
+            )
+            persistChat()
+            appendAppLog("练习提议：题库里找不到 " + proposal.exerciseId + "（未标已接受）")
+            return
+        }
+        chat[index] = chat[index].copy(practiceState = PracticeProposalState.Accepted)
+        persistChat()
+        openPracticeExercise(exercise)
+    }
+
+    /**
+     * 已接受练习的「继续练习」：按提案里的 exerciseId 重新取题打开练习页。
+     *
+     * 以前接受后一关练习页就再也进不去 —— 卡片只剩一行「已接受」，没有任何入口。
+     * 取题失败同样给可见回执（不改卡片状态：这道题确实接受过，只是题库暂时取不到）。
+     */
+    internal fun continuePractice(lineId: Long) {
+        val index = chat.indexOfFirst { it.id == lineId }
+        if (index < 0) return
+        val line = chat[index]
+        val proposal = line.practiceProposal ?: return
+        if (line.practiceState != PracticeProposalState.Accepted) return
+        val exercise = resolvePracticeExercise(proposal.exerciseId)
+        if (exercise == null) {
+            addChatLine(
+                ChatRole.Receipt,
+                "练习没能继续：题库里已经找不到这道题了（可能题库文件被换掉）。" +
+                    "重新加载题库后再点「继续练习」。",
+            )
+            persistChat()
+            appendAppLog("练习继续：题库里找不到 " + proposal.exerciseId)
+            return
+        }
+        openPracticeExercise(exercise)
     }
 
     /** 「先不练」：卡片记成已跳过，并把这条提议记进记忆，同一单元不再反复提。 */
@@ -1921,6 +2068,9 @@ class AppRuntime private constructor() {
         // 截断点落在轮边界上，最后一轮永远保留；更早的事实已经在 checkpoint 里。
         val restored = session.lines
             .filter { it.role == ChatRole.User || it.role == ChatRole.Assistant }
+            // E-04：旧会话里可能留着自动回合的内部指令 User 行（【代排】/【周计划】）。
+            // 它可读、也留在记录里，但**不该再喂回模型**——那会让模型以为用户说过这句。
+            .filterNot { it.role == ChatRole.User && isInternalTurnPrompt(it.text) }
             .map { line ->
                 LlmMessage(
                     if (line.role == ChatRole.User) LlmRole.User else LlmRole.Assistant,
@@ -1935,6 +2085,8 @@ class AppRuntime private constructor() {
     fun deleteChat(id: String) {
         if (chatBusy) return
         chatStore.delete(id)
+        // 旁挂的自定义名跟着会话一起清，避免 id 复用后冒出旧名字。
+        runCatching { ChatTitleStore(home).set(id, null) }
         loadChatSessions()
         if (currentChatId == id) newChat()
     }
@@ -2084,10 +2236,13 @@ class AppRuntime private constructor() {
             return false
         }
         val now = clock.nowMs()
+        // E-04：这一轮没有用户在场，`request` 是宿主写给模型的内部指令（【代排】/【周计划】…）。
+        // 它**不能**作为 User 行落进会话：会被渲染成用户气泡、抢走会话标题、还会让历史里
+        // 多出一段「用户说过的话」。只追加管家/助手的输出与界标，和主动消息一样可读。
+        // 旧会话里已经存在的这类 User 行保持原样（读得出来，不迁移、不删）。
         appendSessionLines(
             sessionId,
             listOf(
-                ChatLine(id = nextChatLineId++, role = ChatRole.User, text = request, atMs = now),
                 ChatLine(
                     id = nextChatLineId++,
                     role = ChatRole.Assistant,
@@ -2099,6 +2254,7 @@ class AppRuntime private constructor() {
                     role = ChatRole.Status,
                     text = if (result.ok) "—— 本周已排" else "—— 本周没排成，详见过程",
                     atMs = now,
+                    turnState = if (result.ok) TurnState.Ok else TurnState.Failed,
                 ),
             ),
         )
@@ -2248,22 +2404,20 @@ class AppRuntime private constructor() {
         return true
     }
 
-    /**
-     * 采纳一条管家建议：逐条走计划后端已有命令。
-     *
-     * 不让模型来执行：建议是模板生成的、改动是明确的，直接调命令比再跑一轮模型
-     * 便宜也更可预测；失败条数照实说，成功的不会因为旁边失败而回滚。
-     */
     /** 一条建议执行完的统计：挪动几件、补排几个、几条没成。 */
     private data class ProposalAdoption(val moved: Int, val placed: Int, val failed: Int) {
+        /** 成功了几条（挪动 + 补排）。用来判断「已采纳」这句话是不是真的。 */
+        val succeeded: Int get() = moved + placed
+
+        /** 人话摘要：成功条数照实说，失败条数也照实说，不拿「已采纳」盖住失败。 */
         fun summary(prefix: String): String = buildString {
             append(prefix)
-            if (moved > 0) append("挪 $moved 件")
-            if (placed > 0) {
-                if (moved > 0) append("、")
-                append("补排 $placed 个")
+            val facts = buildList {
+                if (moved > 0) add("挪 $moved 件")
+                if (placed > 0) add("补排 $placed 个")
+                if (failed > 0) add("$failed 条没成")
             }
-            if (failed > 0) append("，$failed 条没成")
+            append(facts.joinToString("、"))
             append("。")
         }
     }
@@ -2321,9 +2475,21 @@ class AppRuntime private constructor() {
         val service = learningPlan() ?: return
         val planId = planFocusId ?: service.activePlanId() ?: return
         val stats = executeProposal(service, planId, proposal)
+        // E-03：以前只写一条从不渲染的 Status 行，卡片上只剩「已采纳」，
+        // 「挪了几条、几条没成」永远看不到。现在写成可见的系统回执行
+        // （ChatRole.Receipt，界面渲染成低调一条 + 「去计划页看」）。
+        //
+        // 一条都没动成时不标「已采纳」也不记账：卡片还该让用户再点一次。
+        if (stats.succeeded == 0) {
+            val failure = stats.summary("管家建议没执行成功：")
+            addChatLine(ChatRole.Receipt, failure + "可以再试一次。", receiptPlanLink = true)
+            persistChat()
+            appendAppLog(failure)
+            return
+        }
         chat[index] = line.copy(proposalState = ProposalState.Adopted)
         val summary = stats.summary("已采纳管家建议：")
-        addChatLine(ChatRole.Status, "—— " + summary)
+        addChatLine(ChatRole.Receipt, summary, receiptPlanLink = true)
         refreshPlan()
         runCatching { stewardRuntime.rememberProposalDecision(clock.today(), adopted = true, summary = summary) }
         persistChat()
@@ -2359,10 +2525,18 @@ class AppRuntime private constructor() {
         }
         val summary = stats.summary("自动采纳管家建议：")
         val stamp = clock.nowMs()
-        val statusText = "—— " + summary + "（应用不在前台，已自动重排）"
+        val statusText = summary + "（应用不在前台，已自动重排）"
+        // 和手动采纳走同一条可见路径：系统回执行，用户回来翻管家会话就能看到动了什么。
         val updatedLines = session.lines.map { item ->
             if (item.id == line.id) item.copy(proposalState = ProposalState.Adopted) else item
-        } + ChatLine(id = nextChatLineId++, role = ChatRole.Status, text = statusText, atMs = stamp)
+        } + ChatLine(
+            id = nextChatLineId++,
+            role = ChatRole.Receipt,
+            text = statusText,
+            atMs = stamp,
+            // 自动采纳动的是计划，回执才该给「去计划页看」；练习失败等回执没有这个入口。
+            receiptPlanLink = true,
+        )
         runCatching { chatStore.save(session.copy(lines = updatedLines, updatedAt = stamp)) }
         if (currentChatId == StewardRuntime.STEWARD_SESSION_ID) {
             chat.clear()
@@ -2487,8 +2661,10 @@ class AppRuntime private constructor() {
         currentChatId = id
         val existing = chatStore.read(id)
         // 管家会话是常驻线程：标题固定，不跟着用户回的那句话改。
+        // E-04：自动回合（【代排】/【周计划】）以后不再写 User 行；旧会话里若还留着这类行，
+        // 也不让它变成标题 —— 标题应该是人真正说过的话。
         val title = existing?.title?.takeIf { it.isNotBlank() && it != "新对话" }
-            ?: chat.firstOrNull { it.role == ChatRole.User }
+            ?: chat.firstOrNull { it.role == ChatRole.User && !isInternalTurnPrompt(it.text) }
                 ?.text?.trim()?.take(24)?.takeIf { it.isNotBlank() } ?: "新对话"
         chatStore.save(
             ChatSession(
@@ -2505,28 +2681,61 @@ class AppRuntime private constructor() {
     }
 
     // ---- 一轮的撤销与差异 ----
+    //
+    // E-02 的教训：以前「看差异/撤销」都是拿**该轮开始前的快照**和**当下的宿主状态**实时求差。
+    // 用户在接下来几轮里自己换了主题、拖了布局，就会被算进旧那一轮；点撤销会把用户后来的
+    // 改动一起回滚。现在改成：
+    //   · 轮开始只记起点快照；
+    //   · 轮结束时（runTurn 的 finally）把终态快照与该轮**真正变化的键**固化下来；
+    //   · 「看差异」只读固化结果，「撤销」只回滚这些键、且要求当前值仍等于该轮终态。
+    // 固化的键存在内存里（重启即失效），不需要落盘。
 
-    /**
-     * 一轮开始时宿主的可变状态。
-     *
-     * 只快照「宿主自己管的东西」：布局、界面偏好、逐插件卡片样式。
-     * 插件的装/删不在这里 —— 那是内核的文件与数据，完整撤销要走内核快照能力；
-     * v1 只把它列进差异并明说「不可撤销」，不假装能退。
-     */
-    private data class HostSnapshot(
-        val cardLayout: Map<ExtensionPointId, List<List<SlotCell>>>,
-        val uiPrefs: UiPrefs,
-        val pluginCardStyles: Map<PluginId, PluginCardStyle>,
-        val pluginIds: Set<String>,
+    private data class RoundRecord(
+        val before: HostSnapshot,
+        val after: HostSnapshot,
+        val changes: List<HostChange>,
     )
 
-    private val roundSnapshots = mutableMapOf<Long, HostSnapshot>()
+    /** 还没结束的轮：只有起点快照；结束后换成 [RoundRecord]。 */
+    private val roundStarts = mutableMapOf<Long, HostSnapshot>()
+    private val roundRecords = mutableMapOf<Long, RoundRecord>()
     private val roundOrder = mutableListOf<Long>()
     private val undoneRounds = mutableSetOf<Long>()
+    /** 撤销记录只留最近 12 轮：被挤掉的轮次记在这里，界面才能把「淘汰」和「重启」分开说。 */
+    private val evictedRounds = mutableSetOf<Long>()
 
-    fun hasRoundActions(key: Long): Boolean = roundSnapshots.containsKey(key)
+    /**
+     * 这一轮现在能不能安全撤销：有固化记录、没撤过、记录里有可撤销的键，
+     * 并且这些键的当前值仍等于该轮终态。
+     *
+     * 界面用它决定要不要显示「撤销」；不能安全撤销时不再把按钮画成「可撤销」。
+     */
+    fun hasRoundActions(key: Long): Boolean {
+        if (key in undoneRounds) return false
+        val record = roundRecords[key] ?: return false
+        val undoable = record.changes.filter { it.undoable }
+        return undoable.isNotEmpty() && changesStillMatch(undoable, snapshotHost())
+    }
 
     fun roundIsUndone(key: Long): Boolean = key in undoneRounds
+
+    /**
+     * 不能撤销时给界面一句人话（能撤销/无需提示返回 null）。
+     *
+     * 和 [hasRoundActions] 分开：按钮显不显示看前者，解释了「为什么不能」看这里。
+     */
+    internal fun roundUndoHint(key: Long): String? {
+        if (key in undoneRounds) return null
+        val record = roundRecords[key] ?: return roundUndoMissingHint(key in evictedRounds)
+        val undoable = record.changes.filter { it.undoable }
+        if (undoable.isEmpty()) {
+            return if (record.changes.isEmpty()) null else "这一轮只动了插件，界面改动不在撤销范围里"
+        }
+        if (!changesStillMatch(undoable, snapshotHost())) {
+            return "这一轮之后你又改过界面，不能安全撤销"
+        }
+        return null
+    }
 
     private fun snapshotHost(): HostSnapshot = HostSnapshot(
         cardLayout = cardLayout.toMap(),
@@ -2535,72 +2744,103 @@ class AppRuntime private constructor() {
         pluginIds = kernel.plugins().map { it.manifest.id.value }.toSet(),
     )
 
+    /** 一轮开始：只记起点快照，差异等这一轮结束再固化。 */
     private fun rememberRound(key: Long) {
-        roundSnapshots[key] = snapshotHost()
+        roundStarts[key] = snapshotHost()
+        roundRecords.remove(key)
+        undoneRounds.remove(key)
+        evictedRounds.remove(key)
+        roundOrder.remove(key)
         roundOrder += key
         while (roundOrder.size > 12) {
             val dropped = roundOrder.removeAt(0)
-            roundSnapshots.remove(dropped)
+            roundStarts.remove(dropped)
+            roundRecords.remove(dropped)
             undoneRounds.remove(dropped)
+            // 记下来：这一轮不是「重启丢了」，而是被 12 轮窗口挤掉了 —— 提示要分开说。
+            evictedRounds += dropped
         }
     }
 
-    private fun layoutText(rows: List<List<SlotCell>>?): String =
-        rows?.joinToString(" | ") { row -> row.joinToString(" ") { it.pluginId.value + ":" + it.span } }
-            ?: "（无）"
-
-    /** 这一轮到底动了什么。没有改动返回空列表（界面据此说「这一轮没动你的东西」）。 */
-    fun diffForRound(key: Long): List<String> {
-        val before = roundSnapshots[key] ?: return emptyList()
+    /**
+     * 一轮结束：固化终态快照与该轮真正变化的键。
+     *
+     * 同一轮里改了又改回去的键，起点/终态相同，不算改动 —— 这正是「只记该轮实际变化的键」。
+     */
+    private fun finalizeRound(key: Long) {
+        val before = roundStarts.remove(key) ?: return
         val after = snapshotHost()
-        val lines = mutableListOf<String>()
-        if (before.uiPrefs != after.uiPrefs) {
-            lines += "界面偏好：" + before.uiPrefs.describe() + " → " + after.uiPrefs.describe()
-        }
-        for (point in before.cardLayout.keys + after.cardLayout.keys) {
-            val a = before.cardLayout[point]
-            val b = after.cardLayout[point]
-            if (a != b) lines += "布局 " + point.value + "：" + layoutText(a) + " → " + layoutText(b)
-        }
-        for (id in before.pluginCardStyles.keys + after.pluginCardStyles.keys) {
-            val a = before.pluginCardStyles[id]
-            val b = after.pluginCardStyles[id]
-            if (a != b) {
-                lines += "卡片样式 " + id.value + "：" +
-                    (a?.let { it.card + " · 圆角 " + it.radius } ?: "跟随全局") + " → " +
-                    (b?.let { it.card + " · 圆角 " + it.radius } ?: "跟随全局")
-            }
-        }
-        val added = after.pluginIds - before.pluginIds
-        val removed = before.pluginIds - after.pluginIds
-        if (added.isNotEmpty()) lines += "装了插件：" + added.joinToString("、") + "（不可撤销）"
-        if (removed.isNotEmpty()) lines += "移除了插件：" + removed.joinToString("、") + "（不可撤销）"
-        return lines
+        roundRecords[key] = RoundRecord(
+            before = before,
+            after = after,
+            changes = diffHostSnapshots(before, after),
+        )
     }
 
-    /** 撤销这一轮对宿主状态的改动；插件装删只说明、不假装回滚。 */
+    /**
+     * 这一轮到底动了什么。
+     *
+     * 轮已结束就返回**固化结果**（之后用户再怎么改界面也不会污染它）；
+     * 轮还在跑时临时对比起点和当前，只作过程展示用。
+     */
+    fun diffForRound(key: Long): List<String> {
+        roundRecords[key]?.let { record -> return record.changes.map { it.text } }
+        val before = roundStarts[key] ?: return emptyList()
+        return diffHostSnapshots(before, snapshotHost()).map { it.text }
+    }
+
+    /**
+     * 撤销这一轮对宿主状态的改动；插件装删只说明、不假装回滚。
+     *
+     * 只回滚该轮记录过的键，且要求这些键的当前值仍等于该轮终态 —— 否则说明用户之后
+     * 又自己改过界面，撤销会把他的改动一起带走，这时宁可拒绝也不动手。
+     */
     fun undoRound(key: Long): String {
-        val before = roundSnapshots[key] ?: return "程序重启过，这一轮没有可撤销的快照"
+        val record = roundRecords[key] ?: return roundUndoMissingHint(key in evictedRounds)
         if (key in undoneRounds) return "这一轮已经撤销过了"
-        val pluginsNow = snapshotHost().pluginIds
-        cardLayout = before.cardLayout
+        val undoable = record.changes.filter { it.undoable }
+        if (undoable.isEmpty()) return "这一轮没有可撤销的界面改动（只动过插件）"
+        if (!changesStillMatch(undoable, snapshotHost())) {
+            return "这一轮之后你又改过界面，不能安全撤销"
+        }
+        val target = undoHostChanges(record.changes, snapshotHost())
+        // 只写回记录过的键；没记录的键（用户后来的改动）原样保留。
+        cardLayout = target.cardLayout
         layoutStore.save(cardLayout)
-        uiPrefs = before.uiPrefs
+        uiPrefs = target.uiPrefs
         uiPrefsStore.save(uiPrefs)
-        pluginCardStyles = before.pluginCardStyles
+        pluginCardStyles = target.pluginCardStyles
         pluginStyleStore.save(pluginCardStyles)
         undoneRounds += key
         tick += 1
-        val pluginChange = pluginsNow != before.pluginIds
-        return if (pluginChange) {
+        val pluginChanged = record.changes.any { it is HostChange.PluginsChange }
+        return if (pluginChanged) {
             "已撤销界面与偏好的改动；插件的安装/删除不在这条撤销里，需要手动处理"
         } else {
             "已撤销这一轮对界面与偏好的改动"
         }
     }
 
-    private fun addChatLine(role: ChatRole, text: String = ""): ChatLine {
-        val line = ChatLine(nextChatLineId++, role, text, System.currentTimeMillis())
+    /**
+     * 往对话流里追加一行。
+     *
+     * [turnState] 只对 [ChatRole.Status] 有意义：**谁写的谁记状态**，界面读枚举，
+     * 不再事后从中文句子里猜「这一轮失败没有」。
+     */
+    private fun addChatLine(
+        role: ChatRole,
+        text: String = "",
+        turnState: TurnState = TurnState.None,
+        receiptPlanLink: Boolean = false,
+    ): ChatLine {
+        val line = ChatLine(
+            id = nextChatLineId++,
+            role = role,
+            text = text,
+            atMs = System.currentTimeMillis(),
+            turnState = turnState,
+            receiptPlanLink = receiptPlanLink,
+        )
         chat += line
         return line
     }
@@ -3594,7 +3834,14 @@ class AppRuntime private constructor() {
 
         val config = LlmConfigLoader.load(home)
         if (config == null) {
-            if (!hidden) addChatLine(ChatRole.Step, llmSetupHint())
+            // 界面在发送前就会拦住并给引导卡；这里是防御路径（演示脚本等直接调用）。
+            // 别再往过程区贴等宽教程，给一句人话和落点。
+            if (!hidden) {
+                addChatLine(
+                    ChatRole.Step,
+                    "还没配置模型：到「设置 → 模型 API」导入一份配置就能开始。",
+                )
+            }
             return TurnOutcome(false, "")
         }
 
@@ -3613,9 +3860,11 @@ class AppRuntime private constructor() {
         turnDocLinkId = null
         turnDocLinkLabel = null
         turnDocLinkWeek = ""
+        var roundKey: Long? = null
         if (!hidden) {
-            addChatLine(ChatRole.User, text)
-            rememberRound(chat.last().id)
+            val userLine = addChatLine(ChatRole.User, text)
+            rememberRound(userLine.id)
+            roundKey = userLine.id
         }
         val answer = addChatLine(ChatRole.Assistant, "")
         // 原始流和「给人看的文本」分开存：工具协议是给程序读的 JSON，
@@ -3836,9 +4085,9 @@ class AppRuntime private constructor() {
 
             if (!hidden) {
                 if (result.ok) {
-                    addChatLine(ChatRole.Status, "—— 本轮完成")
+                    addChatLine(ChatRole.Status, "—— 本轮完成", TurnState.Ok)
                 } else {
-                    addChatLine(ChatRole.Status, "—— 本轮没做成，原因见上")
+                    addChatLine(ChatRole.Status, "—— 本轮没做成，原因见上", TurnState.Failed)
                 }
             }
 
@@ -3870,7 +4119,9 @@ class AppRuntime private constructor() {
             // 用户点了「停止」、或程序正在退出：半截回答留在原地，补一行说明就收。
             // 不重抛 —— 重抛会让 job 以取消收场，界面反而看不出「这一轮到底停没停」。
             settlePlanAfterRound(ok = false)
-            if (!hidden) addChatLine(ChatRole.Status, "—— 已停止")
+            // 用户主动停止 ≠ 失败：状态标 Cancelled，界面渲染成中性的「已停止」，
+            // 不弹红色失败块、不追问「为什么」。
+            if (!hidden) addChatLine(ChatRole.Status, "—— 已停止", TurnState.Cancelled)
             return TurnOutcome(false, displayText)
         } catch (t: Throwable) {
             val reason = t.message ?: (t::class.simpleName ?: "未知错误")
@@ -3882,9 +4133,11 @@ class AppRuntime private constructor() {
             }
             if (hidden) appendAppLog("管家自主检查出错：" + reason)
             settlePlanAfterRound(ok = false)
-            if (!hidden) addChatLine(ChatRole.Status, "—— 本轮出错，停在上面那行")
+            if (!hidden) addChatLine(ChatRole.Status, "—— 本轮出错，停在上面那行", TurnState.Failed)
             return TurnOutcome(false, displayText)
         } finally {
+            // E-02：这一轮的终态与差异在这里固化；之后用户再改界面，也不会被算进这一轮。
+            roundKey?.let { finalizeRound(it) }
             // 进程被杀/网络断时工具可能停在 running；收尾时统一落成「没有返回结果」，
             // 否则下次打开聊天会看到永远转圈的一行。
             chat.indices.forEach { i ->
@@ -7565,4 +7818,182 @@ data class RecycleEntry(val id: PluginId, val name: String, val deadlineMs: Long
     /** 还剩几天。向上取整  剩 3 小时也该说「还有 1 天」，说 0 天像过期了。 */
     fun daysLeft(nowMs: Long): Int =
         ((deadlineMs - nowMs + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(0)
+}
+
+/**
+ * 宿主替模型写的「内部指令」文本（自动排周计划回合）。
+ *
+ * E-04：这些不是用户说的话，不该进 User 行、也不该被当成会话标题。
+ * 只用于标题选择与调试判断；旧会话里已经存在的行照常可读。
+ */
+internal fun isInternalTurnPrompt(text: String): Boolean {
+    val trimmed = text.trimStart()
+    return trimmed.startsWith("【代排】") || trimmed.startsWith("【周计划】")
+}
+
+// ---- 一轮差异/撤销的纯逻辑（E-02）----
+//
+/**
+ * 找不到某一轮的撤销记录时，给界面一句准确的话。
+ *
+ * 两种原因完全不同：撤回记录只在内存、重启就没了；也可能它已经排到第 13 轮之后，
+ * 被「只保留最近 12 轮」的窗口挤掉了。以前统说「重启后」，用户会以为程序刚重启过。
+ * 纯函数，单测直接钉住两种措辞。
+ */
+internal fun roundUndoMissingHint(evicted: Boolean): String =
+    if (evicted) "只保留最近 12 轮，这一轮已经超出撤销窗口" else "重启后旧轮次不可撤销"
+
+// 放在类外是为了能单测：轮开始/结束只是取快照的时机问题，真正「差在哪、能不能安全撤销、
+// 撤销时改哪些键」都是纯数据变换。宿主状态只快照自己管的四样：布局、界面偏好、
+// 逐插件卡片样式、插件 id 集合；插件的装/删不在宿主撤销范围里（那是内核的文件与数据）。
+
+/**
+ * 某一时刻宿主的可变状态。
+ *
+ * 只快照「宿主自己管的东西」：布局、界面偏好、逐插件卡片样式。
+ * 插件的装/删不在这里 —— 那是内核的文件与数据，完整撤销要走内核快照能力；
+ * 这里只把它列进差异并明说「不可撤销」，不假装能退。
+ */
+internal data class HostSnapshot(
+    val cardLayout: Map<ExtensionPointId, List<List<SlotCell>>>,
+    val uiPrefs: UiPrefs,
+    val pluginCardStyles: Map<PluginId, PluginCardStyle>,
+    val pluginIds: Set<String>,
+)
+
+/** 一轮里真正变化的一个「键」；撤销只回滚这里记下的键。 */
+internal sealed interface HostChange {
+    /** 展示用的一行说明。**固化时生成**，之后不随宿主状态变化。 */
+    val text: String
+
+    /** 插件装/删走内核，不在宿主撤销范围里。 */
+    val undoable: Boolean get() = true
+
+    data class UiPrefsChange(
+        val before: UiPrefs,
+        val after: UiPrefs,
+        override val text: String,
+    ) : HostChange
+
+    data class LayoutChange(
+        val point: ExtensionPointId,
+        val before: List<List<SlotCell>>?,
+        val after: List<List<SlotCell>>?,
+        override val text: String,
+    ) : HostChange
+
+    data class StyleChange(
+        val plugin: PluginId,
+        val before: PluginCardStyle?,
+        val after: PluginCardStyle?,
+        override val text: String,
+    ) : HostChange
+
+    data class PluginsChange(
+        val added: Set<String>,
+        val removed: Set<String>,
+        override val text: String,
+    ) : HostChange {
+        override val undoable: Boolean get() = false
+    }
+}
+
+/** 布局的一行说明：「空」也说得清楚，别让用户以为没这条。 */
+internal fun hostLayoutText(rows: List<List<SlotCell>>?): String =
+    rows?.joinToString(" | ") { row -> row.joinToString(" ") { it.pluginId.value + ":" + it.span } }
+        ?: "（无）"
+
+/** 单插件卡片样式的一行说明；没设过就是「跟随全局」。 */
+internal fun hostStyleText(style: PluginCardStyle?): String =
+    style?.let { it.card + " · 圆角 " + it.radius } ?: "跟随全局"
+
+/**
+ * 求两份快照之间的差异，**只记录真正变化的键**。
+ *
+ * 同一轮里改了又改回去的值在起点/终态里相同，自然不会出现在结果里。
+ */
+internal fun diffHostSnapshots(before: HostSnapshot, after: HostSnapshot): List<HostChange> {
+    val changes = mutableListOf<HostChange>()
+    if (before.uiPrefs != after.uiPrefs) {
+        changes += HostChange.UiPrefsChange(
+            before = before.uiPrefs,
+            after = after.uiPrefs,
+            text = "界面偏好：" + before.uiPrefs.describe() + " → " + after.uiPrefs.describe(),
+        )
+    }
+    for (point in before.cardLayout.keys + after.cardLayout.keys) {
+        val a = before.cardLayout[point]
+        val b = after.cardLayout[point]
+        if (a != b) {
+            changes += HostChange.LayoutChange(
+                point = point,
+                before = a,
+                after = b,
+                text = "布局 " + point.value + "：" + hostLayoutText(a) + " → " + hostLayoutText(b),
+            )
+        }
+    }
+    for (id in before.pluginCardStyles.keys + after.pluginCardStyles.keys) {
+        val a = before.pluginCardStyles[id]
+        val b = after.pluginCardStyles[id]
+        if (a != b) {
+            changes += HostChange.StyleChange(
+                plugin = id,
+                before = a,
+                after = b,
+                text = "卡片样式 " + id.value + "：" + hostStyleText(a) + " → " + hostStyleText(b),
+            )
+        }
+    }
+    val added = after.pluginIds - before.pluginIds
+    val removed = before.pluginIds - after.pluginIds
+    if (added.isNotEmpty() || removed.isNotEmpty()) {
+        val text = buildString {
+            if (added.isNotEmpty()) append("装了插件：" + added.joinToString("、") + "（不可撤销）")
+            if (removed.isNotEmpty()) {
+                if (isNotEmpty()) append("；")
+                append("移除了插件：" + removed.joinToString("、") + "（不可撤销）")
+            }
+        }
+        changes += HostChange.PluginsChange(added = added, removed = removed, text = text)
+    }
+    return changes
+}
+
+/**
+ * 这些改动现在还能不能安全撤销。
+ *
+ * 只看记录过的键：当前值必须仍等于该轮终态。用户之后改的是**别的**键时不挡撤销 ——
+ * 撤销本来也不会碰那些键。
+ */
+internal fun changesStillMatch(changes: List<HostChange>, current: HostSnapshot): Boolean =
+    changes.all { change ->
+        when (change) {
+            is HostChange.UiPrefsChange -> current.uiPrefs == change.after
+            is HostChange.LayoutChange -> current.cardLayout[change.point] == change.after
+            is HostChange.StyleChange -> current.pluginCardStyles[change.plugin] == change.after
+            is HostChange.PluginsChange -> true
+        }
+    }
+
+/**
+ * 把这一轮记录过的键写回终态之前的值，其余键原样保留。
+ *
+ * 返回的是**新的快照**，不改入参；宿主拿着它去写回自己的状态。插件装/删不回滚。
+ */
+internal fun undoHostChanges(changes: List<HostChange>, current: HostSnapshot): HostSnapshot {
+    var prefs = current.uiPrefs
+    val layout = current.cardLayout.toMutableMap()
+    val styles = current.pluginCardStyles.toMutableMap()
+    for (change in changes) {
+        when (change) {
+            is HostChange.UiPrefsChange -> prefs = change.before
+            is HostChange.LayoutChange ->
+                if (change.before == null) layout.remove(change.point) else layout[change.point] = change.before
+            is HostChange.StyleChange ->
+                if (change.before == null) styles.remove(change.plugin) else styles[change.plugin] = change.before
+            is HostChange.PluginsChange -> Unit
+        }
+    }
+    return current.copy(uiPrefs = prefs, cardLayout = layout, pluginCardStyles = styles)
 }

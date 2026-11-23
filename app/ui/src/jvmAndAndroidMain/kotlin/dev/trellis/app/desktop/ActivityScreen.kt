@@ -9,7 +9,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -146,10 +144,11 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
 
     Column(
         modifier = modifier
-            .fillMaxWidth()
-            .widthIn(max = 1120.dp)
-            .padding(horizontal = 4.dp),
+            .fillMaxWidth(),
     ) {
+        // A-08：不要在这里再套 widthIn(1120) + 4dp 内边距。活动页不是 flush 页，
+        // 外壳已经给了「1120 上限居中 + 左右各 20dp」；页面再叠一层只会让实际正文比别的页窄，
+        // 也把「贴边」的视觉线对不齐。正文宽度只由外壳定义。
         ActivityHeader(
             runtime = runtime,
             mode = mode,
@@ -275,7 +274,13 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
 
 private enum class ActivityMode { Day, Range, Rules, Task }
 
-/** 页头：标题 + 日/范围切换 + 日期导航 + 同步状态。 */
+/**
+ * 页头：页面标题 + 视图切换 + 日期导航。
+ *
+ * A-21：一级页要有自己的标题。导航高亮只回答「在哪一页」，不等于页面标题；
+ * 标题下副标题给出「现在看的是哪段时间 + 上次同步」，把原来散在日期行里的同步时间收上来，
+ * 同一句话只播报一次（日/范围两种视图的日期行不再各挂一份 syncLabel）。
+ */
 @Composable
 private fun ActivityHeader(
     runtime: AppRuntime,
@@ -293,34 +298,22 @@ private fun ActivityHeader(
 ) {
     val tokens = LocalTrellisTokens.current
     Column {
+        ChromePageHeader(
+            title = "活动",
+            subtitle = activitySubtitle(mode, selectedDay, rangeStart, rangeEnd) + " · " + syncLabel(runtime),
+            // 「同步」不是视图，是页级动作：放页头右侧，不和四个视图并列（否则等于没有主次）。
+            actions = { ChromeTextLink("同步", onClick = onSync) },
+        )
+
+        Spacer(Modifier.height(12.dp))
+
         // 四个视图是同一件事的四种看法：分段控件（单选），不是四个并列按钮。
-        // 「同步」不是视图，是动作，所以放右边当文字链接——它原来和视图同样重，等于没有主次。
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val modes = listOf(ActivityMode.Day, ActivityMode.Range, ActivityMode.Rules, ActivityMode.Task)
-            // 窄窗（手机 / 半屏）放不下一排：分段控件独占一行，同步落到右下。
-            if (maxWidth < TrellisBreakpoints.compact.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ChromeSegmented(
-                        segments = listOf("日视图", "范围总览", "分类规则", "任务时间"),
-                        selectedIndex = modes.indexOf(mode).coerceAtLeast(0),
-                        onSelect = { onMode(modes[it]) },
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        ChromeTextLink("同步", onClick = onSync)
-                    }
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ChromeSegmented(
-                        segments = listOf("日视图", "范围总览", "分类规则", "任务时间"),
-                        selectedIndex = modes.indexOf(mode).coerceAtLeast(0),
-                        onSelect = { onMode(modes[it]) },
-                    )
-                    Spacer(Modifier.weight(1f))
-                    ChromeTextLink("同步", onClick = onSync)
-                }
-            }
-        }
+        val modes = listOf(ActivityMode.Day, ActivityMode.Range, ActivityMode.Rules, ActivityMode.Task)
+        ChromeSegmented(
+            segments = listOf("日视图", "范围总览", "分类规则", "任务时间"),
+            selectedIndex = modes.indexOf(mode).coerceAtLeast(0),
+            onSelect = { onMode(modes[it]) },
+        )
 
         Spacer(Modifier.height(12.dp))
 
@@ -338,11 +331,6 @@ private fun ActivityHeader(
                     filled = false,
                     enabled = selectedDay != LocalDate.now(),
                 )
-                Text(
-                    syncLabel(runtime),
-                    style = tokens.type.meta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         } else if (mode == ActivityMode.Range) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -352,11 +340,6 @@ private fun ActivityHeader(
                 Spacer(Modifier.width(4.dp))
                 ChromeButton(label = "最近 7 天", onClick = { onQuickRange(6) }, filled = false)
                 ChromeButton(label = "最近 30 天", onClick = { onQuickRange(29) }, filled = false)
-                Text(
-                    syncLabel(runtime),
-                    style = tokens.type.meta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
 
@@ -369,6 +352,18 @@ private fun ActivityHeader(
             )
         }
     }
+}
+
+/** 页头副标题里的「现在看哪段」：日/任务视图给那天，范围视图给区间，规则视图没有日期。 */
+private fun activitySubtitle(
+    mode: ActivityMode,
+    selectedDay: LocalDate,
+    rangeStart: LocalDate,
+    rangeEnd: LocalDate,
+): String = when (mode) {
+    ActivityMode.Day, ActivityMode.Task -> dayLabel(selectedDay)
+    ActivityMode.Range -> dayShortLabel(rangeStart) + " – " + dayShortLabel(rangeEnd)
+    ActivityMode.Rules -> "分类规则"
 }
 
 /** 日视图：统计条 → 时间轴（全天概览 + 分钟网格）→ 分类占比 → 分类树 → 应用排行 → 未分类折叠块。 */
@@ -1407,7 +1402,7 @@ private fun ActivityCard(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .widthIn(max = 1120.dp)
+            // 版心宽度由外壳统一限 1120（A-08）；卡片不再叠 widthIn，否则宽屏上正文会比别的页窄。
             .clip(shape)
             .background(container)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)

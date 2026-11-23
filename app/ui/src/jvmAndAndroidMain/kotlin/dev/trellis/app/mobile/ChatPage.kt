@@ -58,7 +58,9 @@ import dev.trellis.app.desktop.ProcessRowView
 import dev.trellis.app.desktop.ProposalState
 import dev.trellis.app.desktop.SessionKind
 import dev.trellis.app.desktop.StewardChange
+import dev.trellis.app.desktop.TAB_PLAN
 import dev.trellis.app.desktop.ThinkingLabel
+import dev.trellis.app.desktop.TurnState
 import dev.trellis.app.desktop.blocksOf
 import dev.trellis.app.desktop.prettyArguments
 import dev.trellis.app.desktop.processPanelMaxHeight
@@ -214,12 +216,16 @@ fun ChatPage(runtime: AppRuntime) {
                         key = { index, block ->
                             when (block) {
                                 is ChatBlock.User -> "u" + index + "-" + block.line.id
+                                is ChatBlock.Receipt -> "s" + index + "-" + block.line.id
                                 is ChatBlock.Round -> "r" + index + "-" + block.keyId
                             }
                         },
                     ) { index, block ->
                         when (block) {
                             is ChatBlock.User -> UserBubble(block.line)
+                            // 系统回执（采纳/继续练习的结果）：手机端也只作一行低调事实，
+                            // 不给它单独的气泡或红色框 —— 它不是对话的一轮。
+                            is ChatBlock.Receipt -> ReceiptRow(runtime, block.line)
                             is ChatBlock.Round -> RoundView(
                                 runtime = runtime,
                                 round = block,
@@ -441,6 +447,57 @@ private fun UserBubble(line: ChatLine) {
 }
 
 /**
+ * 系统回执（宿主在用户点了一个动作之后记的一笔）：一行低调事实，不套气泡、不进一轮。
+ *
+ * 计划/管家动作的回执带「去计划页看」入口 —— 手机上计划页同样由 `runtime.currentTab`
+ * 驱动（PhoneApp 的导航 LaunchedEffect 会把它翻成页签），点了就切过去。
+ * 练习类回执（题库里找不到题）跟计划页无关，只显示事实本身。
+ */
+@Composable
+private fun ReceiptRow(runtime: AppRuntime, line: ChatLine) {
+    val text = line.text.removePrefix("—— ").removePrefix("——").trim()
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Gap.l),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "——",
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = PhoneMono,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        if (receiptHasPlanTarget(text)) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "去计划页看",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { runtime.currentTab = TAB_PLAN }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 这条回执值不值得给「去计划页看」。
+ *
+ * 回执目前没有类型字段（ChatLine 只带文本），只能按来源文案区分：练习回执都以「练习」
+ * 开头（题库取不到题），跟计划页无关；其余是管家采纳/自动重排的结果。
+ * 换成结构化字段前这是唯一的分支依据 —— 它只决定「给不给跳转入口」，不参与成败判定。
+ */
+private fun receiptHasPlanTarget(text: String): Boolean = !text.startsWith("练习")
+
+/**
  * 一轮：用户那句话 + 过程 + 回答 + 状态。
  *
  * 回合头整行就是过程的折叠把手：状态字后面紧跟 ▾/▴，默认折起来，运行中也不自动展开。
@@ -468,9 +525,11 @@ private fun RoundView(
     val undone = runtime.roundIsUndone(key)
     val running = isLast && runtime.chatBusy
     val steps = round.steps
-    val failed = round.status?.text?.let {
-        it.contains("没做成") || it.contains("出错") || it.contains("已停止")
-    } ?: false
+    // E-01 手机端对齐桌面：成败读宿主写这一行时记下的 TurnState，不再对中文句子做
+    // contains 匹配。用户点「停止」= Cancelled，是中性事实不是失败 —— 以前的字符串
+    // 判定会把主动停止也判成「没做成」，弹一个红色失败块，既不是真的也像在怪用户。
+    val cancelled = round.status?.turnState == TurnState.Cancelled
+    val failed = round.status?.turnState == TurnState.Failed
     // 清单没结清但这一轮已经不在跑：只能是被打断/崩溃恢复，说「完成」是撒谎。
     val planUnfinished = round.plan?.plan?.any {
         it.state == PlanStepState.Running || it.state == PlanStepState.Pending
@@ -480,10 +539,13 @@ private fun RoundView(
     val dotColor = when {
         running -> MaterialTheme.colorScheme.primary
         failed -> MaterialTheme.colorScheme.error
+        // 已停止是中性事实：弱化正常色，不借红色表达「出事了」。
+        cancelled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val statusText = when {
         running -> "运行中"
+        cancelled -> "已停止"
         planUnfinished -> "中断"
         failed -> "没做成"
         else -> "完成"
@@ -694,7 +756,7 @@ private fun RoundView(
 
         if (failed) {
             Spacer(Modifier.height(Gap.s))
-            FailureBlock(round, steps, diff)
+            FailureBlock(round, diff)
         }
 
         if (!running && !undone && (runtime.hasRoundActions(key) || diff.isNotEmpty())) {
@@ -821,6 +883,9 @@ private fun ProcessRows(
 private fun ProcessTextRow(view: ProcessRowView, open: Boolean, active: Boolean, onClick: () -> Unit) {
     val label = if (active && view.label == ThinkingLabel) "思考中" else view.label
     val detail = view.detail
+    // 只是给「出错了：…」这行上色，和桌面 ChatScreen 同一口径；成败由回合的
+    // TurnState 判定（见 RoundView），这里不参与。
+    val error = view.label.startsWith("出错了")
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -833,7 +898,7 @@ private fun ProcessTextRow(view: ProcessRowView, open: Boolean, active: Boolean,
                 label,
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = PhoneMono,
-                color = if (label.contains("出错")) {
+                color = if (error) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
@@ -1015,15 +1080,26 @@ private fun AskCard(ask: ChatAsk, onPick: (ChatChoice) -> Unit) {
 /**
  * 失败块：这一轮没做成时把四件事说清楚，别让用户只看到「原因见上」。
  *
- * 失败原因在 `status` 行里（AppRuntime 写入），过程最后一条通常就是卡住的那一步；
- * 差异由「看差异」按钮展开，和撤销共用同一份快照数据。
+ * 只在 [TurnState.Failed] 时渲染（调用方判定）；「卡在哪一步」优先找真报错的那行
+ * （工具 `isError` 或宿主的「出错了：…」），找不到才退到最后一条过程 ——
+ * 这里只为人指路，不参与成败判定。差异由「看差异」按钮展开，和撤销共用同一份快照数据。
  */
 @Composable
-private fun FailureBlock(round: ChatBlock.Round, steps: List<ChatLine>, diff: List<String>) {
-    val lastStep = steps.lastOrNull { it.text.contains("出错") }?.text
-        ?: steps.lastOrNull()?.text
-        ?: "（没有留下过程）"
-    val reason = round.status?.text?.takeIf { it.isNotBlank() } ?: "没有说明"
+private fun FailureBlock(round: ChatBlock.Round, diff: List<String>) {
+    val steps = round.steps
+    val errorLine = steps.lastOrNull {
+        it.tool?.isError == true || it.text.startsWith("出错了")
+    }
+    val lastStep = errorLine?.let { step ->
+        step.tool?.tool?.takeIf { it.isNotBlank() } ?: step.text
+    } ?: steps.lastOrNull()?.text?.takeIf { it.isNotBlank() } ?: "（没有留下过程）"
+    // 原因取异常正文（「出错了：…」那行/那条结论）；「本轮没做成」只是界标，不是原因。
+    val reason = listOfNotNull(
+        steps.lastOrNull { it.text.startsWith("出错了") }?.text?.removePrefix("出错了："),
+        round.reply?.text?.takeIf { it.startsWith("出错了") }?.removePrefix("出错了："),
+        round.status?.text?.removePrefix("—— ")
+            ?.takeIf { it.isNotBlank() && !it.startsWith("本轮没做成") },
+    ).firstOrNull { it.isNotBlank() }?.trim() ?: "没有拿到具体原因"
     val data = if (diff.isEmpty()) "没有改动宿主数据" else "改动了 ${diff.size} 处（点「看差异」查看）"
     Column(
         Modifier
@@ -1092,15 +1168,27 @@ private fun PracticeProposalCard(runtime: AppRuntime, line: ChatLine, proposal: 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (decided) {
-            Text(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Gap.s),
+            ) {
                 if (line.practiceState == PracticeProposalState.Accepted) {
-                    "已接受，练习页里只有这一道"
+                    // E-05：接受后练习页一关就再也进不去 —— 卡片上必须留入口。
+                    // 取题失败由 runtime 追加一条可见回执（ChatRole.Receipt），卡片状态不变。
+                    PhoneButton("继续练习", { runtime.continuePractice(line.id) })
+                    Text(
+                        "已接受，练习页里只有这一道",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
-                    "这次先不练"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                    Text(
+                        "这次先不练",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                 PhoneButton("开始练习", { runtime.acceptPracticeProposal(line.id) })

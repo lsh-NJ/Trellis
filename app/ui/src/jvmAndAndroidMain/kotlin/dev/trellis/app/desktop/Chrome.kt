@@ -84,7 +84,8 @@ internal fun ChromeSegmented(
                     )
                     .hoverable(interaction)
                     .clickable(interactionSource = interaction, indication = null) { onSelect(index) }
-                    .defaultMinSize(minHeight = (tokens.rows.active - 8.dp).coerceAtLeast(28.dp))
+                    // A-17：分段也是单选命中区，原来 compact 密度下只有 28dp；统一到 ≥40dp。
+                    .defaultMinSize(minHeight = tokens.rows.active.coerceAtLeast(MinHitTarget))
                     .padding(horizontal = tokens.space.l, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -115,6 +116,16 @@ internal fun ChromeSegmented(
 
 /** 控件统一高度：低于 44 的点击目标在触摸屏上会漏点。 */
 internal val ControlHeight: Dp = 44.dp
+
+/**
+ * 交互元素的命中区下限（40dp，A-17）。
+ *
+ * 视觉尺寸可以更小（选择片视觉 28dp、文字按钮只有一行字），但**可点区域**不能低于
+ * 40dp：评审实测 28/32/40/44 四档并存，最小的那几档正好是任务行尾图标和选择片。
+ * 组件做法是「视觉元素居中 + 上下补命中垫片」，补出来的高度只影响可点范围，
+ * 不改字形也不改描边。
+ */
+internal val MinHitTarget: Dp = 40.dp
 
 /** 控件统一圆角：和卡片区分开一档，又不至于变成胶囊。 */
 internal val ControlShape =
@@ -247,7 +258,7 @@ internal fun ChromeCheckbox(
 ) {
     val tokens = LocalTrellisTokens.current
     val shape = RoundedCornerShape(tokens.radius.control)
-    val hit = tokens.rows.active.coerceAtLeast(40.dp)
+    val hit = tokens.rows.active.coerceAtLeast(MinHitTarget)
     Box(
         modifier = modifier.size(hit).clickable(enabled = enabled, onClick = onCheckedChange),
         contentAlignment = Alignment.Center,
@@ -283,6 +294,7 @@ internal fun ChromeTextField(
 ) {
     // 聚焦时描边换成主色：BasicTextField 默认没有焦点提示，
     // 多开几个窗口之后，用户会不知道键盘现在打在哪个框里。
+    val tokens = LocalTrellisTokens.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val borderColor = if (focused) MaterialTheme.colorScheme.primary else controlBorder()
@@ -308,7 +320,8 @@ internal fun ChromeTextField(
                     Text(
                         placeholder,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        // A-05：占位符是「文字」，不用 alpha 压暗，走 ink3 角色（对表面 ≥4.5:1）。
+                        color = tokens.colors.ink3,
                     )
                 }
                 inner()
@@ -323,6 +336,10 @@ internal fun ChromeTextField(
  * 之前是「标题 → 副标题 → 一行小小的『← 返回设置』」，返回按钮在正文流里、字号和说明文字一样大，
  * 看着像脚注而不是出口；现在统一成标题左侧的方形按钮（44dp 命中区，箭头跟标题同档字级）。
  * 右侧留 [trailing]，给「打开插件目录」这类页级动作。
+ *
+ * A-25：箭头原来是 headlineMedium（28sp），比标题（titleLarge 22sp）还大 —— 一个返回符号
+ * 成了页面上最重的元素。现在标题统一用 `tokens.type.page`（一级/二级页同一档），
+ * 箭头取它的 0.9 倍（约 18sp），永远小于标题。
  */
 @Composable
 internal fun ChromeSecondaryHeader(
@@ -332,6 +349,7 @@ internal fun ChromeSecondaryHeader(
     subtitle: String? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
+    val tokens = LocalTrellisTokens.current
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -345,19 +363,19 @@ internal fun ChromeSecondaryHeader(
         ) {
             Text(
                 text = "←",
-                style = MaterialTheme.typography.headlineMedium,
+                style = tokens.type.page.copy(fontSize = tokens.type.page.fontSize * 0.9f),
                 color = MaterialTheme.colorScheme.primary,
             )
         }
         Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
+            Text(title, style = tokens.type.page, color = tokens.colors.ink)
             if (subtitle != null) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
-                    style = LocalTrellisTokens.current.type.meta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
                 )
             }
         }
@@ -409,7 +427,9 @@ internal fun ChromeTextLink(
     val focused by interaction.collectIsFocusedAsState()
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = tokens.rows.active)
+            // A-17：文字按钮原来只承 32dp（compact 密度下的 rows.active）命中区，
+            // 统一垫到 40dp；视觉仍然只有一行字，不改变行高观感。
+            .defaultMinSize(minHeight = tokens.rows.active.coerceAtLeast(MinHitTarget))
             .clip(RoundedCornerShape(tokens.radius.control))
             .clickable(
                 interactionSource = interaction,
@@ -438,7 +458,10 @@ internal fun ChromeTextLink(
  * 选择片：单选/多选项、过滤器。选中用强调色浅底，未选中只留描边。
  *
  * 之前全应用有 10 种手写 chip（Pill / Tag / FilterChip / 自绘方框…），高度 22–32dp 不等。
- * 这一个是它们的目标形态：胶囊形、28dp 高、文字用 control 字级。
+ * 这一个是它们的目标形态：胶囊形、28dp **视觉**高度、文字用 control 字级。
+ *
+ * A-17：视觉高度仍是 28dp（不重排版式），但可点区域用上下命中垫片补到 ≥40dp ——
+ * 评审里「chip 看着有 28、实际只有 28」是同一屏里最难点的控件之一。
  */
 @Composable
 internal fun ChromeChip(
@@ -458,12 +481,13 @@ internal fun ChromeChip(
         hovered && enabled -> tokens.colors.sunken
         else -> Color.Transparent
     }
+    // 视觉 28dp 居中，上下各补 (命中区-28)/2 的透明垫片。
+    val visualHeight = 28.dp
+    val hit = tokens.rows.active.coerceAtLeast(MinHitTarget)
+    val pad = ((hit - visualHeight) * 0.5f).coerceAtLeast(0.dp)
     Box(
         modifier = modifier
-            .height(28.dp)
-            .clip(shape)
-            .background(background)
-            .border(1.dp, if (selected) tokens.colors.accentSoft else tokens.colors.rule, shape)
+            .defaultMinSize(minHeight = hit)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -471,6 +495,11 @@ internal fun ChromeChip(
                 onClick = onClick,
             )
             .chromeFocusRing(focused, tokens.radius.pill)
+            .padding(vertical = pad)
+            .height(visualHeight)
+            .clip(shape)
+            .background(background)
+            .border(1.dp, if (selected) tokens.colors.accentSoft else tokens.colors.rule, shape)
             .padding(horizontal = tokens.space.m),
         contentAlignment = Alignment.Center,
     ) {

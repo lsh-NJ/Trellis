@@ -1,10 +1,12 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -51,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -156,12 +160,14 @@ fun AppScreen(runtime: AppRuntime) {
 /** 小圆角硬边小牌：倒计时、状态、delta 都用它。 */
 @Composable
 private fun Pill(text: String, background: Color, foreground: Color) {
+    // A-19：圆角不再写字面量，走 token（默认主题 4dp，主题包可覆盖）。
+    val tokens = LocalTrellisTokens.current
     Box(
-        modifier = Modifier.clip(RoundedCornerShape(3.dp))
+        modifier = Modifier.clip(RoundedCornerShape(tokens.radius.control))
             .background(background)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        Text(text, style = LocalTrellisTokens.current.type.meta, color = foreground)
+        Text(text, style = tokens.type.meta, color = foreground)
     }
 }
 
@@ -251,7 +257,10 @@ private fun TabBar(runtime: AppRuntime) {
 private fun NavRail(runtime: AppRuntime) {
     val background = navContainerColor(runtime)
     val foreground = navContentColor(runtime)
-    val divider = MaterialTheme.colorScheme.outlineVariant
+    val tokens = LocalTrellisTokens.current
+    // 导航与内容之间是一条装饰竖线，不承担边界职责：读发丝线 rule（≈1.4–1.5:1），
+    // 不要读已经抬到 ≥3:1 的 outlineVariant，否则整条导航栏会变成一道硬边。
+    val divider = LocalTrellisTokens.current.colors.rule
     Column(
         modifier = Modifier.fillMaxHeight().width(88.dp)
             .background(background)
@@ -270,7 +279,8 @@ private fun NavRail(runtime: AppRuntime) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(5.dp))
+            // A-19：品牌块圆角走 token，不再单写 5dp（和控件 4dp 混在一起）。
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(tokens.radius.control))
                 .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center,
         ) {
@@ -292,6 +302,7 @@ private fun NavRail(runtime: AppRuntime) {
 
 @Composable
 private fun NavRailItem(runtime: AppRuntime, icon: ChromeIcon, label: String, tab: Int, foreground: Color) {
+    val tokens = LocalTrellisTokens.current
     // 插件页、诊断页不在导航里：停在那里时点亮「设置」，因为用户是从设置进来的。
     val selected = navIndexOf(runtime.currentTab) == navIndexOf(tab)
     // 导航底色是主色时，选中项再刷主色就看不见了 —— 换成 primary 打底、onPrimary 出字。
@@ -310,7 +321,8 @@ private fun NavRailItem(runtime: AppRuntime, icon: ChromeIcon, label: String, ta
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
-            .clip(RoundedCornerShape(4.dp))
+            // A-19：导航项圆角走 token（原来写死 4dp）。
+            .clip(RoundedCornerShape(tokens.radius.control))
             .background(container)
             .clickable { runtime.currentTab = tab }
             .padding(vertical = 7.dp),
@@ -360,43 +372,61 @@ private fun TasksTab(runtime: AppRuntime, modifier: Modifier) {
             false
         }
     }
-    // 两栏：左边是「今天要做的事」（一整列可滚），右边是「本周的样子」（进度 + 盘点 + 报表）。
-    // 原来一列 LazyColumn 把两种东西上下叠着，下半屏一大片空白；窗口不够宽就退回单列，
-    // 断点先给一个够用的值（< 900dp 单列），精细的三档断点留批 6。
-    BoxWithConstraints(keyModifier.fillMaxSize()) {
-        // 门槛按「对话正文列最大宽度」算：760 已经是正常阅读宽度，再往上才分栏太苛刻。
-        val twoColumn = maxWidth >= TrellisBreakpoints.twoColumn.dp
-        // 刚过门槛时右栏收窄一点，别把左边清单挤成 300 多 dp。
-        val railWidth = if (maxWidth < 900.dp) 300.dp else 340.dp
-        if (!twoColumn) {
-            Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                TaskHeaderSlot(runtime)
-                TaskBoardSlot(runtime)
-                ReportChartSlot(runtime)
-            }
-        } else {
-            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    // A-21（任务页）：一级页统一页头，任务页此前连一行标题都没有，和设置/计划页不像同一套框架。
+    // 页头只报真实统计，两栏/单栏都固定在滚动容器之外——它不会跟着内容滚走。
+    val openTasks = runtime.tasks.count { !it.isDone }
+    val planNodes = runtime.todoPlanNodes.sumOf { it.nodes.size }
+    Column(keyModifier.fillMaxSize()) {
+        ChromePageHeader(title = "任务", subtitle = taskPageSubtitle(openTasks, planNodes))
+        Spacer(Modifier.height(16.dp))
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // A-22：门槛只留一个来源（TrellisBreakpoints.twoColumn = 900dp）。
+            // 原来这里读 760 的分栏、下一行又用 900 判断右栏宽度，和注释三者互相矛盾。
+            val twoColumn = maxWidth >= TrellisBreakpoints.twoColumn.dp
+            if (!twoColumn) {
+                // 单列顺序：清单 → KPI → 报表。清单是这一页的主任务，KPI 是结果，先结果后任务
+                // 会让人以为「看数据」才是这页要做的事（A-22）。
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     TaskBoardSlot(runtime)
-                }
-                Column(
-                    modifier = Modifier.width(railWidth).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
                     TaskHeaderSlot(runtime)
-                    WeekProgressCard(runtime)
                     ReportChartSlot(runtime)
+                }
+            } else {
+                // 两栏共用**一层**滚动：原来左右两列各挂一根 verticalScroll，滚轮要看指针
+                // 落在哪一列（A-22）。合并后整页只有一根滚动轴，右栏也不再单独出现滚动条。
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            TaskBoardSlot(runtime)
+                        }
+                        // 右栏固定 340dp：刚过分栏门槛时别把左边清单挤成 300 多 dp。
+                        Column(Modifier.width(340.dp)) {
+                            TaskHeaderSlot(runtime)
+                            Spacer(Modifier.height(16.dp))
+                            WeekProgressCard(runtime)
+                            Spacer(Modifier.height(16.dp))
+                            ReportChartSlot(runtime)
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+/**
+ * 任务页页头副标题：只报真实统计（未完成条数 / 学习计划待办节点数）。
+ *
+ * 抽成纯函数是为了能被 jvmTest 钉住 —— A-21 要的不是一句好看的装饰文案，
+ * 而是能和页内数字对上的上下文；写成拼接后，谁能写错、谁能测得到。
+ */
+internal fun taskPageSubtitle(openTasks: Int, planNodes: Int): String =
+    openTasks.toString() + " 条未完成 · 学习计划 " + planNodes + " 个节点"
 
 /** 今日盘点（插件贡献到 HomeHeader 的卡）。 */
 @Composable
@@ -651,7 +681,7 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                 firstGroup = false
                 GroupLabel(label, groupTasks.size)
                 groupTasks.forEach { task ->
-                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    HorizontalDivider(thickness = 1.dp, color = LocalTrellisTokens.current.colors.rule)
                     TaskRow(
                         task = task,
                         nowMs = now,
@@ -670,7 +700,7 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                 }
                 if (doneOpen) {
                     done.forEach { task ->
-                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(thickness = 1.dp, color = LocalTrellisTokens.current.colors.rule)
                         TaskRow(
                             task = task,
                             nowMs = now,
@@ -717,14 +747,18 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
 private fun TaskBoardPlanNodes(runtime: AppRuntime) {
     val groups = runtime.todoPlanNodes
     if (groups.isEmpty()) return
+    val tokens = LocalTrellisTokens.current
 
     GroupLabel("学习计划", groups.sumOf { it.nodes.size })
     groups.forEach { group ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
+                // A-19：整行可点的圆角走 token。
+                .clip(RoundedCornerShape(tokens.radius.control))
                 .clickable { runtime.openPlanNode(group.planId) }
+                // A-17：整行可点，命中区不能只有文字那一行（约 26dp）。
+                .defaultMinSize(minHeight = MinHitTarget)
                 .padding(top = 6.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -736,8 +770,9 @@ private fun TaskBoardPlanNodes(runtime: AppRuntime) {
             Spacer(Modifier.width(8.dp))
             Text(
                 group.nodes.size.toString() + " 个节点 · 约 " + group.minutes + " 分钟",
-                style = LocalTrellisTokens.current.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                style = tokens.type.meta,
+                // A-05：次级文字不再 copy(alpha=0.8)（0.8 在浅色只有 4.87:1），走 ink3 角色。
+                color = tokens.colors.ink3,
             )
         }
         group.nodes.forEach { node ->
@@ -751,8 +786,9 @@ private fun TaskBoardPlanNodes(runtime: AppRuntime) {
         if (group.hidden > 0) {
             Text(
                 "还有 " + group.hidden + " 个节点，去计划页看",
-                style = LocalTrellisTokens.current.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                style = tokens.type.meta,
+                // A-05：原来 0.6 alpha 只有 3.00:1，低于 AA；ink3 是保证 ≥4.5 的文本角色。
+                color = tokens.colors.ink3,
                 modifier = Modifier.padding(start = 18.dp, bottom = 4.dp),
             )
         }
@@ -775,10 +811,13 @@ private fun TaskBoardTodayDone(runtime: AppRuntime) {
     done.forEach { node ->
         Row(
             modifier = Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
+                // A-19：行圆角走 token。
+                .clip(RoundedCornerShape(tokens.radius.control))
                 .clickable {
                     runtime.currentTab = TAB_PLAN
                 }
+                // A-17：整行可点，hit 区补到 ≥40dp。
+                .defaultMinSize(minHeight = MinHitTarget)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -797,7 +836,8 @@ private fun TaskBoardTodayDone(runtime: AppRuntime) {
                 Text(
                     node.planTitle + if (node.minutes > 0) " · " + node.minutes + " 分钟" else "",
                     style = tokens.type.meta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    // A-05：次级文字走 ink3 角色，不用 alpha。
+                    color = tokens.colors.ink3,
                 )
             }
         }
@@ -818,11 +858,12 @@ private fun PlanNodeRowView(
     onTimer: () -> Unit,
     onClick: () -> Unit,
 ) {
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val tokens = LocalTrellisTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(3.dp))
+            // A-19：行圆角走 token。
+            .clip(RoundedCornerShape(tokens.radius.control))
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -839,27 +880,31 @@ private fun PlanNodeRowView(
                 if (node.chapter.isNotBlank()) {
                     Text(
                         node.chapter,
-                        style = LocalTrellisTokens.current.type.meta,
-                        color = muted.copy(alpha = 0.8f),
+                        style = tokens.type.meta,
+                        // A-05：次级文字用 ink3 角色，不用 alpha。
+                        color = tokens.colors.ink3,
                     )
                 }
                 Text(
                     node.minutes.toString() + " 分钟",
-                    style = LocalTrellisTokens.current.type.meta,
-                    color = muted.copy(alpha = 0.8f),
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
                 )
             }
         }
         Text(
             if (node.today) "今天" else "逾期 " + node.daysLate + " 天",
-            style = LocalTrellisTokens.current.type.meta,
+            style = tokens.type.meta,
             color = if (node.today) {
-                MaterialTheme.colorScheme.onSurfaceVariant
+                tokens.colors.ink3
             } else {
-                MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+                // A-05：逾期是「文字」，原来 error.copy(alpha=0.8) 只有 4.09:1（浅色）/4.69（暗色）；
+                // 走 danger 文本角色是 5.83:1 / 6.59:1。
+                tokens.colors.danger
             },
         )
         Spacer(Modifier.width(2.dp))
+        // A-06 / A-17：行尾图标常显 ink2、命中区 40dp（IconAction 内部统一）。
         IconAction("⏱", "对这个节点开计时器") { onTimer() }
     }
 }
@@ -884,7 +929,8 @@ private fun GroupLabel(text: String, count: Int?, onClick: (() -> Unit)? = null)
             Text(
                 count.toString(),
                 style = LocalTrellisTokens.current.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                // A-05：计数是文字，原来 0.7 alpha 只有 3.80:1；走 ink3（≥4.5）。
+                color = LocalTrellisTokens.current.colors.ink3,
             )
         }
     }
@@ -952,11 +998,12 @@ internal fun Header(runtime: AppRuntime, framed: Boolean = true) {
 
 @Composable
 private fun QuadDivider() {
+    // KPI 竖分隔是装饰线：读发丝线 rule，不用 ≥3:1 的卡片边界色。
     Box(
         Modifier.padding(horizontal = 16.dp)
             .width(1.dp)
             .height(42.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant),
+            .background(LocalTrellisTokens.current.colors.rule),
     )
 }
 
@@ -971,8 +1018,10 @@ private fun QuadCell(cell: Quad, modifier: Modifier) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 cell.value,
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Bold,
+                // A-10：KPI 大数字统一 stat 角色（28/34、SemiBold、tnum），
+                // 不再用 M3 displaySmall 的 36sp —— 同页右栏「完成情况」本来就是 28sp，
+                // 两处同类读数一样大才是同一套层级。
+                style = LocalTrellisTokens.current.type.stat,
                 color = cell.color,
             )
             Spacer(Modifier.width(4.dp))
@@ -1003,6 +1052,7 @@ private fun TaskRow(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val tokens = LocalTrellisTokens.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val extra = LocalExtraColors.current
     val dueAt = task.dueAt
@@ -1012,7 +1062,8 @@ private fun TaskRow(
     Row(
         modifier = Modifier.fillMaxWidth().hoverable(interaction)
             // 完成用「面」表示（青柠淡底），比给整行字上色更轻；逾期不用面，只给红点红字。
-            .clip(RoundedCornerShape(3.dp))
+            // A-19：行圆角走 token。
+            .clip(RoundedCornerShape(tokens.radius.control))
             .background(
                 if (task.isDone) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.30f)
                 else Color.Transparent,
@@ -1044,8 +1095,9 @@ private fun TaskRow(
             if (task.spentMinutes > 0) {
                 Text(
                     "已投入 " + task.spentMinutes + " 分钟",
-                    style = LocalTrellisTokens.current.type.meta,
-                    color = muted.copy(alpha = 0.8f),
+                    style = tokens.type.meta,
+                    // A-05：次级文字走 ink3 角色。
+                    color = tokens.colors.ink3,
                 )
             }
         }
@@ -1059,32 +1111,76 @@ private fun TaskRow(
             }
             Text(
                 due,
-                style = LocalTrellisTokens.current.type.meta,
-                color = if (overdue) extra.danger else muted.copy(alpha = 0.8f),
+                style = tokens.type.meta,
+                // A-05：日期是元信息，走 ink3；逾期用 danger 文本角色（不用 error+alpha）。
+                color = if (overdue) tokens.colors.danger else tokens.colors.ink3,
             )
             Spacer(Modifier.width(4.dp))
         }
         if (!task.isDone) {
-            IconAction("⏱", "开计时器", alpha = if (hovered) 1f else 0.45f) { onTimer(task) }
+            // A-06：⏱ 常显 ink2（对表面 8.32:1），不再用 45% 透明压到 2.19:1；
+            // 悬停反馈改成浅底（IconAction 内部），字形对比度不再随指针变化。
+            IconAction("⏱", "开计时器") { onTimer(task) }
         }
-        // 删除只在悬停时出现：不悬停时那一整行都是「任务」，不是「按钮条」。
-        if (hovered) IconAction("⌫", "删除", tint = extra.danger) { onDelete(task) }
+        // A-24：删除键固定占位、只在行内淡入（alpha 0→1），不再用 `if (hovered)` 插入 ——
+        // 以前鼠标一进整行，删除键突然插进来，日期和 ⏱ 会被向左顶 28dp，行尾左右跳。
+        // 它常驻在语义树里，键盘 Tab 到它时同样淡入，所以键盘也可达。
+        IconAction(
+            glyph = "⌫",
+            label = "删除",
+            tint = extra.danger,
+            idleAlpha = if (hovered) 1f else 0f,
+        ) { onDelete(task) }
     }
 }
 
+/**
+ * 行内小图标动作（⏱ / ⌫）。
+ *
+ * A-17：命中区统一到 [MinHitTarget]（40dp）——原来是 28dp，任务行里最难点的地方；
+ * A-06：不再用「透明度」表达可点/不可点，图标常显 ink2；悬停/聚焦时给一块浅底。
+ * 【删除键】把 [idleAlpha] 传 0 来「占位但不显示」：位置永远留着（行尾不跳），
+ * 指针进入行内或键盘聚焦时淡入到 1。
+ */
 @Composable
-private fun IconAction(glyph: String, label: String, tint: Color? = null, alpha: Float = 1f, onClick: () -> Unit) {
+private fun IconAction(
+    glyph: String,
+    label: String,
+    tint: Color? = null,
+    /** 闲置时的不透明度。默认 1（常显）；删除键传 0，让出位置但淡出。 */
+    idleAlpha: Float = 1f,
+    onClick: () -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    // 只动透明度、不动尺寸：这是 A-24「行尾元素不左右跳」的关键。
+    val iconAlpha by animateFloatAsState(
+        targetValue = if (hovered || focused) 1f else idleAlpha,
+        label = "iconActionAlpha",
+    )
     Box(
         modifier = Modifier
-            .size(28.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .clickable(onClick = onClick, onClickLabel = label),
+            .size(MinHitTarget)
+            .alpha(iconAlpha)
+            .clip(RoundedCornerShape(tokens.radius.control))
+            .background(if (hovered || focused) tokens.colors.sunken else Color.Transparent)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                // 删除键闲置时 alpha=0：不可见也不该可点，否则鼠标扫过去的瞬间会误删任务。
+                enabled = iconAlpha > 0.01f,
+                onClick = onClick,
+                onClickLabel = label,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             glyph,
             style = MaterialTheme.typography.bodyMedium,
-            color = (tint ?: MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = alpha),
+            // 文本色用角色（ink2），不用 alpha —— 对比度不随交互态变化。
+            color = tint ?: tokens.colors.ink2,
         )
     }
 }
@@ -1133,7 +1229,8 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
                 },
                 style = LocalTrellisTokens.current.type.meta,
                 fontFamily = AppFonts.mono,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                // A-05：提示文字走 ink3 角色，不再 copy(alpha=0.8)。
+                color = LocalTrellisTokens.current.colors.ink3,
             )
         }
         Spacer(Modifier.height(6.dp))

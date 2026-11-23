@@ -67,6 +67,16 @@ expect object HostPlatform {
     fun chooseImportFiles(): List<File>
 
     /**
+     * 让用户选一个**插件压缩包**（`.zip`）。
+     *
+     * 为什么不复用 [chooseImportFiles]：那个选择器只收 Markdown，插件安装收的是 zip，
+     * 共用一个面板会让两边的文件名过滤互相打架（用户在笔记导入里看见压缩包、
+     * 或在插件安装里看不见压缩包）。桌面弹系统打开面板；手机走 SAF 的壳回调
+     * （见 `PhoneApp.onPickPluginArchive`），共享层这里返回 null。
+     */
+    fun choosePluginArchive(): File?
+
+    /**
      * 「这里可以拖动」的指针图标。
      *
      * 桌面是左右箭头，手机没有 hover 这回事（返回默认图标）。

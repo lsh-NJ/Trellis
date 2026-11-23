@@ -794,7 +794,8 @@ private fun MarkdownBody(
                             Modifier
                                 .width(2.dp)
                                 .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.outlineVariant),
+                                // 引用块左条是装饰线：读发丝线 rule，别用 ≥3:1 的卡片边界色。
+                                .background(LocalTrellisTokens.current.colors.rule),
                         )
                         Spacer(Modifier.width(8.dp))
                         MarkdownInlineText(
@@ -820,7 +821,8 @@ private fun MarkdownBody(
                     )
                     MdBlock.Rule -> androidx.compose.material3.HorizontalDivider(
                         modifier = Modifier.padding(vertical = 6.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
+                        // Markdown 分割线是装饰：读发丝线 rule。
+                        color = LocalTrellisTokens.current.colors.rule,
                         thickness = 1.dp,
                     )
                 }
@@ -973,7 +975,8 @@ private fun MarkdownTableRow(cells: List<String>, header: Boolean, conceptNames:
         }
     }
     androidx.compose.material3.HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        // 表格行分隔线是装饰：读发丝线 rule（以前是 outlineVariant.copy(0.55)，等于手搓了一条发丝线）。
+        color = LocalTrellisTokens.current.colors.rule,
         thickness = 1.dp,
     )
 }

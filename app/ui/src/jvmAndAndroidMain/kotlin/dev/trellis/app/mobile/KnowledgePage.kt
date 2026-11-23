@@ -508,7 +508,7 @@ private fun NoteDetail(
             containerColor = MaterialTheme.colorScheme.background,
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = Gap.xl).padding(bottom = Gap.xxl)) {
-                SheetHeading("删除这篇笔记", "文件会立刻从磁盘删掉，不能撤销")
+                SheetHeading("删除这篇笔记", "会移到本机回收站，7 天后自动清理；桌面端可撤销")
                 Spacer(Modifier.height(Gap.l))
                 Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                     PhoneButton("删除", {

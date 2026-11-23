@@ -6,6 +6,28 @@ import java.time.format.DateTimeFormatter
 import kotlin.random.Random
 
 /**
+ * 回收站目录名：`knowledge/.trash/`。
+ *
+ * 删除笔记不再是 `rm`：文件连同「什么时候删的」一起挪进来，保留 7 天；
+ * 页面上的 5 秒撤销条直接把文件挪回去。和恢复草稿 `notes/.recovery/` 一样，
+ * 它在 `notes/` 之外，不会被 [KnowledgeStore.list] / 搜索 / 概念索引扫到（评审 D-15）。
+ */
+internal const val KNOWLEDGE_TRASH_DIR_NAME: String = ".trash"
+
+/** 回收站保留时长：超过 7 天的删除项在启动/列表刷新时清掉。 */
+internal const val KNOWLEDGE_TRASH_TTL_MS: Long = 7L * 24 * 60 * 60 * 1000
+
+/** 列表刷新时最多多久扫一次回收站：每敲一下字都扫目录没必要，按小时节流。 */
+private const val KNOWLEDGE_TRASH_SWEEP_INTERVAL_MS: Long = 60L * 60 * 1000
+
+/**
+ * 一次删除动作的凭据：撤销条拿它把文件移回 `notes/<id>.md`。
+ *
+ * [deletedAtMs] 既是文件名里记的删除时刻，也是回收站清理（>7 天）的判据。
+ */
+internal data class KnowledgeTrashedNote(val noteId: String, val file: File, val deletedAtMs: Long)
+
+/**
  * 知识库笔记的文件读写。
  *
  * 只碰文件，不碰数据库：笔记是用户资产，放成普通 Markdown 文件才能备份、能导出、
@@ -19,12 +41,22 @@ internal class KnowledgeStore(internal val home: File, private val clock: Trelli
     /** `<home>/knowledge/notes/`；目录在构造时就建好。 */
     val notesDir: File = File(File(home, "knowledge"), "notes")
 
+    /** `<home>/knowledge/.trash/`：软删除的笔记暂存到这里（评审 D-15）。 */
+    val trashDir: File = File(File(home, "knowledge"), KNOWLEDGE_TRASH_DIR_NAME)
+
+    /** 上次扫回收站的应用内时刻；`list()` 太频繁，按小时节流。 */
+    private var lastTrashSweepMs: Long = 0L
+
     init {
         notesDir.mkdirs()
+        // 启动时清一次：上次退出前删的、已经放了 7 天以上的笔记不再占磁盘。
+        cleanupTrash()
+        lastTrashSweepMs = clock.nowMs()
     }
 
     /** 列表按「最近改过」排序；标题为空时显示占位名。 */
     fun list(): List<NoteSummary> {
+        sweepTrashIfDue()
         val summaries = noteFiles().mapNotNull { file ->
             val note = readFile(file) ?: return@mapNotNull null
             NoteSummary(note.id, note.title, note.updatedAt, note.body.length)
@@ -79,7 +111,79 @@ internal class KnowledgeStore(internal val home: File, private val clock: Trelli
 
     private fun titleKey(title: String): String = title.trim().ifBlank { "无标题笔记" }
 
-    fun delete(id: String): Boolean = fileOf(id)?.delete() == true
+    /**
+     * 删除笔记 = 软删除到 `knowledge/.trash/<noteId>@<删除时刻>.md`，返回可撤销的凭据。
+     *
+     * 文件真的挪走了（列表/搜索/概念索引立刻看不到），但内容和标题都还在回收站里，
+     * 5 秒内点「撤销」或 7 天内手动移回都能恢复；文件不存在、回收站建不起来返回 null。
+     */
+    fun trashNote(id: String, atMs: Long = clock.nowMs()): KnowledgeTrashedNote? {
+        val source = fileOf(id)?.takeIf { it.isFile } ?: return null
+        if (!trashDir.isDirectory && !trashDir.mkdirs() && !trashDir.isDirectory) return null
+        val target = File(trashDir, knowledgeTrashFileName(id, atMs))
+        // 同一毫秒删同一篇（理论上不可能）时加序号，别覆盖上一份回收站副本。
+        var unique = target
+        var suffix = 2
+        while (unique.exists() && suffix < 100) {
+            unique = File(trashDir, target.name.removeSuffix(noteFileExtension) + "-" + suffix + noteFileExtension)
+            suffix++
+        }
+        val moved = runCatching { source.renameTo(unique) }.getOrDefault(false) ||
+            runCatching {
+                // Windows 上跨目录改名偶尔失败：退化成复制后删源文件。
+                source.copyTo(unique, overwrite = true)
+                source.delete()
+            }.getOrDefault(false)
+        if (!moved) return null
+        return KnowledgeTrashedNote(id, unique, atMs)
+    }
+
+    /** 撤销删除：把回收站里的文件移回 `notes/<id>.md`。文件不在了 / 原位置已有同名文件返回 false。 */
+    fun restoreFromTrash(trashed: KnowledgeTrashedNote): Boolean {
+        val target = fileOf(trashed.noteId) ?: return false
+        if (!trashed.file.isFile || target.exists()) return false
+        notesDir.mkdirs()
+        return runCatching { trashed.file.renameTo(target) }.getOrDefault(false)
+    }
+
+    /** 旧签名（手机端/测试在用）：软删除成功即 true。 */
+    fun delete(id: String): Boolean = trashNote(id) != null
+
+    /**
+     * 清理超过 [maxTtlMs] 的回收站条目，返回删掉的个数。
+     *
+     * 删除时刻取自文件名（不是文件 mtime：复制/同步会改 mtime），所以移动端同步过来的
+     * 回收站文件也能按真实删除时间过期。启动时与列表刷新（按小时节流）各跑一次。
+     */
+    fun cleanupTrash(nowMs: Long = clock.nowMs(), maxTtlMs: Long = KNOWLEDGE_TRASH_TTL_MS): Int {
+        if (!trashDir.isDirectory) return 0
+        return runCatching {
+            trashDir.listFiles { file -> file.isFile && file.name.endsWith(noteFileExtension) }
+                ?.count { file ->
+                    val deletedAt = parseTrashTimestamp(file)
+                    deletedAt != null && nowMs - deletedAt > maxTtlMs &&
+                        runCatching { file.delete() }.getOrDefault(false)
+                } ?: 0
+        }.getOrDefault(0)
+    }
+
+    /** 快照：当前回收站里的删除项（按删除时间新→旧），给测试/诊断用。 */
+    fun trashEntries(): List<KnowledgeTrashedNote> =
+        runCatching {
+            trashDir.listFiles { file -> file.isFile && file.name.endsWith(noteFileExtension) }
+                ?.mapNotNull { file ->
+                    val deletedAt = parseTrashTimestamp(file) ?: return@mapNotNull null
+                    KnowledgeTrashedNote(file.nameWithoutExtension.substringBefore('@'), file, deletedAt)
+                }
+                ?.sortedByDescending { it.deletedAtMs }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+
+    private fun sweepTrashIfDue(nowMs: Long = clock.nowMs()) {
+        if (nowMs - lastTrashSweepMs < KNOWLEDGE_TRASH_SWEEP_INTERVAL_MS) return
+        lastTrashSweepMs = nowMs
+        cleanupTrash(nowMs)
+    }
 
     /**
      * 全部笔记（含正文）。概念索引、概念详情、搜索都从文件现算——
@@ -340,6 +444,19 @@ internal class KnowledgeStore(internal val home: File, private val clock: Trelli
         return "n_" + stamp + "_" + suffix
     }
 }
+
+/**
+ * 回收站文件名：`<安全 noteId>@<删除时刻 ms>.md`。
+ *
+ * 时间直接编码进文件名，比单开一份 `trash.json` 少一个会跟文件不同步的状态；
+ * 恢复时只认第一个 `@` 之前的部分，所以 noteId 里的 `_`/`-` 不受影响。
+ */
+private fun knowledgeTrashFileName(noteId: String, atMs: Long): String =
+    noteId.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "note" } + "@" + atMs + noteFileExtension
+
+/** 从回收站文件名里读回删除时刻；不是本模块写的文件返回 null（不误删）。 */
+private fun parseTrashTimestamp(file: File): Long? =
+    file.nameWithoutExtension.substringAfterLast('@', "").toLongOrNull()
 
 /** 命中处所在的那一行（太长就截命中附近），给概念详情里的「来源片段」用。 */
 private fun snippetAround(body: String, start: Int, end: Int): String {

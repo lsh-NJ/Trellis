@@ -62,6 +62,26 @@ internal fun timerProgress(elapsedSeconds: Int, totalSeconds: Int, mode: FocusMo
 internal fun remainingSeconds(elapsedSeconds: Int, totalSeconds: Int): Int =
     (totalSeconds - elapsedSeconds).coerceAtLeast(0)
 
+/**
+ * 小窗那个 64sp 大数字显示什么。
+ *
+ * 关键一条：**还没开始的倒计时显示总时长**，不是 00:00 —— 否则用户在下面改
+ * 「番茄钟 N 分钟」，主显示一动不动，会以为设置没生效。
+ */
+internal fun timerDisplaySeconds(
+    mode: FocusMode,
+    started: Boolean,
+    finished: Boolean,
+    minutes: Int,
+    elapsedSeconds: Int,
+    totalSeconds: Int,
+): Int = when {
+    finished -> 0
+    mode == FocusMode.Countdown && !started -> clampTimerMinutes(minutes) * 60
+    mode == FocusMode.Countdown -> remainingSeconds(elapsedSeconds, totalSeconds)
+    else -> elapsedSeconds
+}
+
 /** 番茄钟可设 5–180 分钟（步进 5）。 */
 internal fun clampTimerMinutes(minutes: Int): Int = minutes.coerceIn(5, 180)
 
@@ -81,6 +101,31 @@ internal fun advanceTimer(elapsedSeconds: Int, seconds: Int, totalSeconds: Int, 
 internal fun minutesToLog(elapsedSeconds: Int): Int =
     if (elapsedSeconds <= 0) 0 else ((elapsedSeconds + 59) / 60).coerceAtLeast(1)
 
+/**
+ * 关窗确认里能选哪几条路。
+ *
+ * 待办任务记的是「分钟数」，丢弃就是少记一条，没问题；计划节点记的是 session，
+ * 而计划侧只认「已结束 session 的起止时间」——结束就一定计入实际投入，还可能触发
+ * 「计时到点自动完成」。后端没有「标记丢弃/删除 session」的命令，所以计划节点
+ * **不提供「不记入」**：只给「记入并关闭 / 继续计时」，并说明原因。
+ * 纯逻辑，单测直接钉住。
+ */
+internal data class TimerCloseChoices(
+    val canDiscard: Boolean,
+    /** 不能丢弃时给用户的一句原因；能丢弃时为 null。 */
+    val discardBlockedReason: String?,
+)
+
+internal fun timerCloseChoices(onPlanNode: Boolean): TimerCloseChoices =
+    if (onPlanNode) {
+        TimerCloseChoices(
+            canDiscard = false,
+            discardBlockedReason = "计划节点的计时不能丢弃：一结束就会计入实际投入，可能触发自动完成。只能选「记入并关闭」或「继续计时」。",
+        )
+    } else {
+        TimerCloseChoices(canDiscard = true, discardBlockedReason = null)
+    }
+
 @Composable
 internal fun FocusTimerWindow(runtime: AppRuntime) {
     val mode = runtime.timerMode
@@ -88,16 +133,21 @@ internal fun FocusTimerWindow(runtime: AppRuntime) {
     val finished = runtime.timerFinished
     val total = runtime.timerTotalSeconds
     val elapsed = runtime.timerElapsedSeconds
-    val shown = when {
-        finished -> 0
-        mode == FocusMode.Countdown && started -> remainingSeconds(elapsed, total)
-        else -> elapsed
-    }
+    val shown = timerDisplaySeconds(
+        mode = mode,
+        started = started,
+        finished = finished,
+        minutes = runtime.timerMinutes,
+        elapsedSeconds = elapsed,
+        totalSeconds = total,
+    )
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val scope = rememberCoroutineScope()
 
     Surface(color = MaterialTheme.colorScheme.background) {
-        Column(
+        if (runtime.timerClosePromptVisible) {
+            TimerClosePrompt(runtime)
+        } else Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -183,9 +233,73 @@ internal fun FocusTimerWindow(runtime: AppRuntime) {
                         modifier = Modifier.weight(1f),
                         filled = true,
                     )
-                    ChromeButton("关闭", onClick = { runtime.closeTimer() }, modifier = Modifier.weight(1f), filled = false)
+                    // 关窗前先确认：已经计过的时长不能静默丢掉（待办记分钟、计划节点落 session）。
+                    ChromeButton("关闭", onClick = { runtime.requestCloseTimer() }, modifier = Modifier.weight(1f), filled = false)
                 }
             }
+        }
+    }
+}
+
+/**
+ * 关窗前的确认。
+ *
+ * 计时器最常见的退出方式就是关窗；以前直接 closeTimer()，普通任务这段投入一条记录都不剩。
+ * 现在先问一句：记入（走 stopTimerAndLog）还是丢弃，第三条路是继续计时。
+ */
+@Composable
+private fun TimerClosePrompt(runtime: AppRuntime) {
+    val minutes = minutesToLog(runtime.timerElapsedSeconds)
+    val choices = timerCloseChoices(runtime.timerOnPlanNode)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val scope = rememberCoroutineScope()
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            "这次计时还没记入",
+            style = LocalTrellisTokens.current.type.title,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            if (choices.canDiscard) {
+                "已经计了 $minutes 分钟。关闭窗口前先决定：记进去，还是丢掉。"
+            } else {
+                "已经计了 $minutes 分钟。这段是计划节点的计时：结束就会计入计划投入，不能丢弃。"
+            },
+            style = LocalTrellisTokens.current.type.meta,
+            color = muted,
+        )
+        if (choices.discardBlockedReason != null) {
+            Text(
+                choices.discardBlockedReason,
+                style = LocalTrellisTokens.current.type.meta,
+                color = muted,
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        ChromeButton(
+            "记入 $minutes 分钟并关闭",
+            onClick = { scope.launch { runtime.confirmCloseTimerAndLog() } },
+            modifier = Modifier.fillMaxWidth(),
+            filled = true,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (choices.canDiscard) {
+                ChromeButton(
+                    "不记入，关闭",
+                    onClick = { runtime.confirmCloseTimerDiscard() },
+                    modifier = Modifier.weight(1f),
+                    filled = false,
+                )
+            }
+            ChromeButton(
+                "继续计时",
+                onClick = { runtime.cancelTimerClose() },
+                modifier = Modifier.weight(1f),
+                filled = false,
+            )
         }
     }
 }

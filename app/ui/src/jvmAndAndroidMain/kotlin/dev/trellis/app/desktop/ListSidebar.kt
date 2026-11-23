@@ -3,6 +3,7 @@ package dev.trellis.app.desktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -76,44 +77,54 @@ internal fun ListSidebar(
             .fillMaxHeight()
             .padding(start = 14.dp, end = 10.dp),
     ) {
+        // 表头拆两行：第一行「标题 + 计数 + 尾部动作（收起等）」，第二行放轻量动作。
+        // 以前 5 个控件挤一行，220dp 最小宽度下「标题 / 新建 / 导入 / 收起」互相压（评审 D-22）。
+        // 标题不再用等宽字体：中文会回退系统字体，和数字混排时字宽/字重不一致（评审 A-11）。
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 title,
                 style = MaterialTheme.typography.labelLarge,
-                fontFamily = AppFonts.mono,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             Spacer(Modifier.width(6.dp))
             Text(
                 count.toString(),
                 style = LocalTrellisTokens.current.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                color = LocalTrellisTokens.current.colors.ink3,
             )
             Spacer(Modifier.weight(1f))
-            if (onAction != null) {
+            if (trailing != null) {
+                trailing()
+            }
+        }
+        if (onAction != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     actionLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (actionEnabled) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        LocalTrellisTokens.current.colors.ink3
                     },
                     modifier = Modifier
                         .clip(ControlShape)
                         .clickable(enabled = actionEnabled, onClick = onAction)
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
-            if (trailing != null) {
-                Spacer(Modifier.width(2.dp))
-                trailing()
-            }
+        } else {
+            Spacer(Modifier.height(6.dp))
         }
         content()
     }

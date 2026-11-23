@@ -68,6 +68,22 @@ class FocusTimerTest {
     }
 
     @Test
+    fun countdownShowsTheChosenLengthBeforeItStarts() {
+        // 没点开始时不能显示 00:00：改分钟数要有即时反馈。
+        assertEquals(25 * 60, timerDisplaySeconds(FocusMode.Countdown, started = false, finished = false, minutes = 25, elapsedSeconds = 0, totalSeconds = 0))
+        assertEquals(45 * 60, timerDisplaySeconds(FocusMode.Countdown, started = false, finished = false, minutes = 45, elapsedSeconds = 0, totalSeconds = 0))
+        // 非法分钟数也按同一个夹取规则显示，别把 999 分钟画到屏幕上。
+        assertEquals(180 * 60, timerDisplaySeconds(FocusMode.Countdown, started = false, finished = false, minutes = 999, elapsedSeconds = 0, totalSeconds = 0))
+    }
+
+    @Test
+    fun countdownCountsDownAndStopwatchCountsUp() {
+        assertEquals(18 * 60, timerDisplaySeconds(FocusMode.Countdown, started = true, finished = false, minutes = 25, elapsedSeconds = 7 * 60, totalSeconds = 25 * 60))
+        assertEquals(0, timerDisplaySeconds(FocusMode.Countdown, started = true, finished = true, minutes = 25, elapsedSeconds = 25 * 60, totalSeconds = 25 * 60))
+        assertEquals(90, timerDisplaySeconds(FocusMode.Stopwatch, started = true, finished = false, minutes = 25, elapsedSeconds = 90, totalSeconds = 0))
+    }
+
+    @Test
     fun pomodoroLengthStaysInAReasonableRange() {
         assertEquals(5, clampTimerMinutes(1))
         assertEquals(5, clampTimerMinutes(0))

@@ -141,6 +141,19 @@ actual object HostPlatform {
         return dialog.files.orEmpty().map { File(dir, it.name) }
     }
 
+    actual fun choosePluginArchive(): File? {
+        // 原生 FileDialog 的 FilenameFilter 在 macOS/Windows 上不生效（只在 Motif 生效），
+        // 所以过滤只能靠注释 + 选择后自行校验；headless 下直接返回 null，别抛 HeadlessException。
+        if (java.awt.GraphicsEnvironment.isHeadless()) return null
+        val dialog = java.awt.FileDialog(null as java.awt.Frame?, "安装插件（选 .zip 压缩包）", java.awt.FileDialog.LOAD)
+        dialog.setFilenameFilter { _, name -> name.lowercase().endsWith(".zip") }
+        dialog.isVisible = true
+        val dir = dialog.directory ?: return null
+        val name = dialog.file ?: return null
+        val picked = File(dir, name)
+        return picked.takeIf { it.isFile && it.name.lowercase().endsWith(".zip") }
+    }
+
     private fun appWindowBounds(): java.awt.Rectangle {
         val window = java.awt.Window.getWindows()
             .firstOrNull { it.isVisible && it.width > 300 && it.height > 200 }

@@ -72,6 +72,12 @@ private val THEME_BODY_PAIRS: Set<Pair<String, String>> = setOf(
  * 以前只校验文字对，于是 Bento 的浅色 outline 对纸白只有 2.06:1、卡片发丝线 1.32:1
  * 都能过审 —— 而这两个恰好是「卡片到底在哪」的唯一线索（WCAG 1.4.11 要求 ≥3:1）。
  * 只校验 surface：发丝线落在卡片里，不落在页面底上。
+ *
+ * `outlineVariant` 是**宿主卡片实际读的那条边界线**（`SlotArea` / `AppScreen` /
+ * `PlanScreen` / `ActivityScreen` 都写死取它），但它不在这里当拒绝条件：主题包写了
+ * 一条浅色发丝线，不该让整页配色被整份拒掉（它的正文、品牌色可能都是好的）；
+ * 而且「把一条线抬到 3:1」有确定解 —— 装配 [colorSchemeFrom] 时 [liftLineFor]
+ * 会做掉，卡片可辨性由 [CARD_LINE_CONTRAST_MIN] 兜底，测试在 ThemePacksTest 里钉住。
  */
 private val THEME_LINE_PAIRS: List<Triple<String, String, Double>> = listOf(
     Triple("outline", "surface", 3.0),
@@ -193,7 +199,9 @@ internal fun extraColorsOf(theme: ThemeContribution?, dark: Boolean, scheme: Col
     val base = ExtraColors(
         data = scheme.primary,
         dataMuted = scheme.onSurfaceVariant,
-        dataTrack = scheme.outlineVariant,
+        // 轨道是装饰：outlineVariant 现在被抬成 3:1 的卡片边界，这里要压回发丝线重量，
+        // 否则没有岗位色的第三方主题会拿到「一条条硬边」当图表轨道。
+        dataTrack = hairlineFor(scheme.outlineVariant, scheme.surface),
         accentText = scheme.onPrimaryContainer,
         danger = scheme.error,
         dangerContainer = scheme.errorContainer,
@@ -374,7 +382,13 @@ internal fun colorSchemeFrom(tokens: Map<String, String>, dark: Boolean): ColorS
     val errorContainer = color("errorContainer", if (dark) Color(0xFF93000A) else Color(0xFFF9DEDC))
     val onErrorContainer = color("onErrorContainer", if (dark) Color(0xFFFFDAD6) else Color(0xFF410E0B))
     val outline = color("outline", if (dark) Color(0xFF938F99) else Color(0xFF79747E))
-    val outlineVariant = color("outlineVariant", if (dark) Color(0xFF49454F) else Color(0xFFCAC4D0))
+    // 卡片边界（A-01）：不管主题包声明得多浅，装配出来的 outlineVariant 都要对
+    // 卡片面与页面底 ≥3:1 —— 宿主卡片拿它当描边，这是「卡片在哪」的唯一线索。
+    val outlineVariant = liftLineFor(
+        color("outlineVariant", if (dark) Color(0xFF49454F) else Color(0xFFCAC4D0)),
+        CARD_LINE_CONTRAST_MIN,
+        listOf(surface, background),
+    )
     val inverseSurface = color("inverseSurface", onSurface)
     val inverseOnSurface = color("inverseOnSurface", surface)
     val inversePrimary = color("inversePrimary", primary)

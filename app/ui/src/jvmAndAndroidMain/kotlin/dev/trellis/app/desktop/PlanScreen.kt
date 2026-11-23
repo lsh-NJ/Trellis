@@ -15,7 +15,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +32,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -60,6 +62,19 @@ import dev.trellis.domain.plan.LearningPlanInfo
 import dev.trellis.feature.learning.PlanUnitBand
 import dev.trellis.ui.LocalCardStyle
 import kotlinx.coroutines.launch
+
+/**
+ * 页面版心的两档宽度（A-08）。
+ *
+ * 一级页（任务 / 活动 / 设置等）吃外壳的 [PrimaryPageContentMaxWidthDp] 居中列；
+ * 计划页是 flush 页（左栏贴导航栏、正文贴右边界），外壳不再套居中列，所以由本页自己按同一档限宽。
+ * 二级页（目标 / 练习）收窄一档到 [SecondaryPageContentMaxWidthDp]：从一级页进来要有层级差，
+ * 长行也更好读。页内卡片不再各自 widthIn，避免「1120 里再套 1120」的叠罗汉。
+ */
+internal const val PrimaryPageContentMaxWidthDp = 1120
+
+/** 二级页（目标 / 练习）正文上限，见 [PrimaryPageContentMaxWidthDp]。 */
+internal const val SecondaryPageContentMaxWidthDp = 980
 
 /** 单元类型的界面后缀：学习 / 实践 / 复习。 */
 internal fun unitKindLabel(kind: String): String = when (kind) {
@@ -104,16 +119,17 @@ internal fun PlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     )
 
     var rootOrigin by remember { mutableStateOf(Offset.Zero) }
-    BoxWithConstraints(
+    Box(
         modifier = modifier.onGloballyPositioned { coordinates -> rootOrigin = coordinates.positionInRoot() },
     ) {
-        // 右栏的显示条件看**窗口**宽度：本页被外壳限宽成 1120dp（还得减左右各 20dp 内边距），
+        // 右栏 / 抽屉的显示条件看**窗口**宽度：本页被外壳限宽成 1120dp（还得减左右各 20dp 内边距），
         // 1440pt 的窗口里 maxWidth 最多 1080dp，拿页面宽度判永远够不到 medium 断点。
         val windowWidthDp = currentWindowWidth().value
         // 抽屉打开时内容永远让开 296dp：盖在日期格上会让「拖到某天」的落点被遮住（现场复现过）。
         // 窄窗让不开（296 抽屉 + 232 列表 + 日卡会把中间列压成一列字），就在抽屉打开期间先把
         // 左侧计划列表收起来，把宽度让给日卡；收起抽屉后列表原样回来。
-        val drawerOverlays = windowWidthDp < 1280f
+        // A-07：这里原来写死 1280f，是全站第五个断点；统一回 TrellisBreakpoints 三档之一。
+        val drawerOverlays = windowWidthDp < TrellisBreakpoints.medium
         val hideListForDrawer = drawerOverlays && runtime.planRearrangeOpen
         Row(Modifier.fillMaxSize().padding(end = panelWidth)) {
             if (!hideListForDrawer) {
@@ -122,11 +138,12 @@ internal fun PlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
             }
             // 正文列自己限宽 1120 居中：本页现在是 flush 页（外壳不再套 1120 居中列），
             // 不设上限的话 2K/4K 窗口会把周卡拉成一整屏长条。窄窗下它照旧吃满剩余宽度。
+            // 宽度取 [PrimaryPageContentMaxWidthDp]（与外壳同一档），页内卡片不再重复 widthIn。
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 LazyColumn(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .widthIn(max = 1120.dp)
+                        .widthIn(max = PrimaryPageContentMaxWidthDp.dp)
                         .fillMaxWidth()
                         .fillMaxHeight()
                         .padding(horizontal = 20.dp),
@@ -764,14 +781,25 @@ private fun PlanSettingsDialog(runtime: AppRuntime) {
     }
 }
 
-/** 计划页页头：标题 + 当前计划名 + 计划级动作。 */
+/**
+ * 计划页页头：标题 + 当前计划名 + 计划级动作。
+ *
+ * C-11：这里原来并排四条同权重文本链（目标 / 计划文档 / 重排 / 计划设置），
+ * 看不出「下一步该点哪个」。现在只留两条常显动作——「目标」是页面导航、计划页的主操作
+ * 是「计划文档」（描边按钮，带文档图标）；低频的「重排」「计划设置」收进 `⋯` 菜单，
+ * 用分隔线把「打开面板」和「改计划属性」分开。没有新增 Chrome 组件，复用现有
+ * ChromeTextLink / ChromeButton / DropdownMenu。
+ */
 @Composable
 private fun PlanHeader(runtime: AppRuntime) {
     val tokens = LocalTrellisTokens.current
     val focusedAbandoned = runtime.planAll
         .firstOrNull { it.id == runtime.planFocusId }
         ?.status == "abandoned"
+    var moreOpen by remember { mutableStateOf(false) }
     ChromePageHeader(
+        // A-21：一级页保留「计划」标题；副标题就是当前计划名（原来标题下另起一行的 planTitle 已并入这里，
+        // 不再重复一遍）。没有计划时副标题说明空态。
         title = "计划",
         subtitle = (runtime.planTitle ?: "还没有计划") + if (focusedAbandoned) " · 已放弃" else "",
         actions = {
@@ -782,18 +810,43 @@ private fun PlanHeader(runtime: AppRuntime) {
                     onClick = { runtime.openGoalScreen() },
                 )
                 Spacer(Modifier.width(tokens.space.s))
-                ChromeTextLink("计划文档", onClick = { runtime.openPlanDocs(runtime.planFocusId) })
-                Spacer(Modifier.width(tokens.space.s))
-                ChromeTextLink(
-                    label = when {
-                        runtime.planRearrangeOpen -> "收起重排"
-                        runtime.planRearrangeCount > 0 -> "重排 · " + runtime.planRearrangeCount
-                        else -> "重排"
-                    },
-                    onClick = { runtime.togglePlanRearrange() },
+                // 主操作：唯一带边框的动作，和两条文字链区分开；▤ 是「文档」的旧式符号，不引入图标依赖。
+                ChromeButton(
+                    label = "▤ 计划文档",
+                    filled = false,
+                    onClick = { runtime.openPlanDocs(runtime.planFocusId) },
                 )
                 Spacer(Modifier.width(tokens.space.s))
-                ChromeTextLink("计划设置", onClick = { runtime.openPlanSettings() })
+                Box {
+                    ChromeTextLink("⋯ 更多", onClick = { moreOpen = true })
+                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        // 重排是「打开/收起抽屉」的开关，计数放在菜单项里，页头不再挂数字。
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    when {
+                                        runtime.planRearrangeOpen -> "⇄ 收起重排面板"
+                                        runtime.planRearrangeCount > 0 -> "⇄ 重排 · " + runtime.planRearrangeCount
+                                        else -> "⇄ 重排"
+                                    },
+                                )
+                            },
+                            onClick = {
+                                moreOpen = false
+                                runtime.togglePlanRearrange()
+                            },
+                        )
+                        HorizontalDivider(color = tokens.colors.rule)
+                        // 计划设置改的是「这个计划自己的属性」，和上面的面板开关不是一类事。
+                        DropdownMenuItem(
+                            text = { Text("计划设置") },
+                            onClick = {
+                                moreOpen = false
+                                runtime.openPlanSettings()
+                            },
+                        )
+                    }
+                }
             }
         },
     )
@@ -1066,7 +1119,7 @@ private fun PlanCard(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .widthIn(max = 1120.dp)
+            // 版心宽度由外层 LazyColumn 的 PrimaryPageContentMaxWidthDp 统一限，卡片不再叠加 widthIn（A-08）。
             .clip(shape)
             .background(container)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)

@@ -31,6 +31,9 @@ import kotlinx.serialization.json.putJsonArray
  *
  * 读失败一律当「没有这段会话」：聊天记录坏一个文件，不能把程序带崩。
  */
+/** 自定义会话名旁挂文件；放在 `chat/` 下但**不是会话文件**，list/read 必须跳过它。 */
+internal const val CHAT_TITLE_FILE = "titles.json"
+
 internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
     private val dir = File(home, "chat")
 
@@ -39,12 +42,17 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
     }
 
     fun list(): List<ChatSession> {
-        val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return emptyList()
+        // titles.json 与今后的旁挂元数据不是会话；以前没跳过它，会被 parse 判坏后 quarantine 掉，
+        // 于是「改过名的会话」在下一轮/重启后静默回到默认标题（对抗审查 P1）。
+        val files = dir.listFiles { file ->
+            file.isFile && file.name.endsWith(".json") && file.name != CHAT_TITLE_FILE
+        } ?: return emptyList()
         return files.mapNotNull { file -> read(file.nameWithoutExtension) }
             .sortedByDescending { it.updatedAt }
     }
 
     fun read(id: String): ChatSession? {
+        if (id == CHAT_TITLE_FILE.removeSuffix(".json")) return null
         val file = File(dir, "$id.json")
         if (!file.isFile) return null
         val raw = runCatching { file.readText(Charsets.UTF_8).removePrefix("\uFEFF") }.getOrElse { error ->
@@ -106,12 +114,23 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
         val root = Json.parseToJsonElement(raw).jsonObject
         val lines = root["lines"]?.jsonArray?.mapNotNull { element ->
             val line = element.jsonObject
-            val role = ChatRole.entries.firstOrNull { it.name == line["role"]?.jsonPrimitive?.content }
+            val parsedRole = ChatRole.entries.firstOrNull { it.name == line["role"]?.jsonPrimitive?.content }
                 ?: return@mapNotNull null
+            val text = line["text"]?.jsonPrimitive?.content ?: ""
+            // 旧版本把「采纳结果」写成一条 Status 行，而 Status 只在失败时被渲染 ——
+            // 那些记录一直存在但用户从来看不见。读出来时升成 Receipt（一次性的数据迁移），
+            // 老会话里的采纳摘要也能正常显示；新数据直接就是 Receipt。
+            val role = if (parsedRole == ChatRole.Status &&
+                (text.contains("已采纳管家建议") || text.contains("自动采纳管家建议"))
+            ) {
+                ChatRole.Receipt
+            } else {
+                parsedRole
+            }
             ChatLine(
                 id = line["id"]?.jsonPrimitive?.long ?: 0L,
                 role = role,
-                text = line["text"]?.jsonPrimitive?.content ?: "",
+                text = text,
                 atMs = line["atMs"]?.jsonPrimitive?.long ?: 0L,
                 plan = line["plan"]?.jsonArray?.mapNotNull { element ->
                     val step = element.jsonObject
@@ -158,6 +177,18 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
                 docLinkLabel = line["docLinkLabel"]?.jsonPrimitive?.content ?: "",
                 docLinkWeek = line["docLinkWeek"]?.jsonPrimitive?.content ?: "",
                 workflowJobId = line["workflowJobId"]?.jsonPrimitive?.content ?: "",
+                // 旧会话没有 turnState：先按旧界标文案反推一次（读出即迁移），
+                // 之后界面只读枚举，不再判断中文字符串。新记录直接写枚举名。
+                turnState = line["turnState"]?.jsonPrimitive?.content?.let { name ->
+                    TurnState.entries.firstOrNull { it.name == name }
+                } ?: if (role == ChatRole.Status) {
+                    legacyTurnStateOf(text)
+                } else {
+                    TurnState.None
+                },
+                // 旧文件没有这个字段；从 Status 升上来的采纳摘要属于计划类回执，补上入口。
+                receiptPlanLink = line["receiptPlanLink"]?.jsonPrimitive?.booleanOrNull
+                    ?: (role == ChatRole.Receipt && parsedRole == ChatRole.Status),
             )
         } ?: emptyList()
         ChatSession(
@@ -289,6 +320,10 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
                             if (line.docLinkWeek.isNotBlank()) put("docLinkWeek", line.docLinkWeek)
                         }
                         if (line.workflowJobId.isNotBlank()) put("workflowJobId", line.workflowJobId)
+                        // 只写 true：默认是没有入口，不往每份会话里塞 false。
+                        if (line.receiptPlanLink) put("receiptPlanLink", true)
+                        // 只写非默认值：绝大多数过程行/旧角色都不带状态，不该每个文件多一行。
+                        if (line.turnState != TurnState.None) put("turnState", line.turnState.name)
                         line.tool?.let { trace ->
                             put(
                                 "tool",
@@ -336,6 +371,52 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
         }
     }
 }
+
+/**
+ * 会话自定义名称（E-21）。
+ *
+ * 会话标题本身是「第一句用户发言」（见 `AppRuntime.persistChat`），不能拿它当改名载体：
+ * 每一轮结束都会重新落盘标题，直接改 `ChatSession.title` 会在下一轮被写回原句。
+ * 所以自定义名独立存 `<home>/chat/titles.json`（id → 名称），原会话文件一个字节都不动；
+ * 读取时优先用它，没改过名的会话（含全部旧数据）回退 [ChatSession.title]。
+ *
+ * 这是纯附加数据：文件缺失/读坏一律当「没有改过名」，不影响会话本身能不能打开。
+ */
+internal class ChatTitleStore(home: File) {
+    private val file = File(File(home, "chat"), CHAT_TITLE_FILE)
+
+    fun load(): Map<String, String> {
+        if (!file.isFile) return emptyMap()
+        val raw = runCatching { file.readText(Charsets.UTF_8).removePrefix("\uFEFF") }.getOrNull()
+            ?: return emptyMap()
+        return runCatching {
+            Json.parseToJsonElement(raw).jsonObject.mapNotNull { (id, value) ->
+                val name = value.jsonPrimitive.content.trim()
+                if (id.isBlank() || name.isEmpty()) null else id to name
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    /** 传空串/空白 = 恢复默认标题（删掉这条自定义名）。 */
+    fun set(id: String, name: String?) {
+        if (id.isBlank()) return
+        val cleaned = name?.trim().orEmpty()
+        val current = load().toMutableMap()
+        if (cleaned.isEmpty()) current.remove(id) else current[id] = cleaned
+        file.parentFile?.mkdirs()
+        runCatching {
+            file.writeText(
+                buildJsonObject { current.forEach { (key, value) -> put(key, value) } }.toString(),
+                Charsets.UTF_8,
+            )
+        }
+    }
+}
+
+/** 会话显示名：自定义名优先，否则回退现有标题逻辑（首句用户发言）；空标题给「新对话」。 */
+internal fun chatDisplayTitle(session: ChatSession, customName: String?): String =
+    customName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: session.title.trim().ifBlank { "新对话" }
 
 /** 给会话列表显示「今天 14:03 / 昨天 / 10-22」。 */
 internal fun chatTimeLabel(ms: Long, now: Long = System.currentTimeMillis()): String {

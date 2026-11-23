@@ -3,6 +3,7 @@ package dev.trellis.app.desktop
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,43 +53,52 @@ internal fun GoalScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     var showCreate by remember { mutableStateOf(false) }
     var milestoneFor by remember { mutableStateOf<GoalView?>(null) }
 
-    Column(
-        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(tokens.space.m),
-    ) {
-        ChromeSecondaryHeader(
-            title = "目标",
-            subtitle = "先想清楚要什么，再让计划按这个目标排。",
-            onBack = { runtime.closeGoalScreen() },
-            trailing = {
-                ChromeTextLink("新建目标", onClick = { showCreate = true })
-            },
-        )
-        runtime.goalMessage?.let { message ->
-            Text(message, style = tokens.type.caption, color = colors.ink2)
-        }
-        if (goals.isEmpty()) {
-            Text(
-                "还没有目标。目标是「为什么要学、做完算什么样」；计划和周表挂在目标下面。",
-                style = tokens.type.body,
-                color = colors.ink2,
+    // A-08：二级页正文统一 980dp 居中（一级页是 1120）。外壳已经给了 1120 + 20dp 内边距，
+    // 这里只把「二级页」再收窄一档并居中；卡片不再各自 widthIn，避免叠罗汉。
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            modifier = Modifier
+                // 先 widthIn 再 fillMaxWidth：反过来的话 fillMaxWidth 会先把宽度钉死，
+                // widthIn 的 max 会被压回外层上限，980 根本不生效（Compose 的 modifier 顺序坑）。
+                .widthIn(max = SecondaryPageContentMaxWidthDp.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(tokens.space.m),
+        ) {
+            ChromeSecondaryHeader(
+                title = "目标",
+                subtitle = "先想清楚要什么，再让计划按这个目标排。",
+                onBack = { runtime.closeGoalScreen() },
+                trailing = {
+                    ChromeTextLink("新建目标", onClick = { showCreate = true })
+                },
             )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(tokens.space.m)) {
-                Text("进行中 · ${active.size}", style = tokens.type.meta, color = colors.ink2)
-                active.forEach { goal ->
-                    GoalCard(goal, runtime, onAddMilestone = { milestoneFor = goal })
-                }
+            runtime.goalMessage?.let { message ->
+                Text(message, style = tokens.type.caption, color = colors.ink2)
             }
-            if (archived.isNotEmpty()) {
-                Spacer(Modifier.height(tokens.space.s))
+            if (goals.isEmpty()) {
+                Text(
+                    "还没有目标。目标是「为什么要学、做完算什么样」；计划和周表挂在目标下面。",
+                    style = tokens.type.body,
+                    color = colors.ink2,
+                )
+            } else {
                 Column(verticalArrangement = Arrangement.spacedBy(tokens.space.m)) {
-                    Text("已归档 · ${archived.size}", style = tokens.type.meta, color = colors.ink3)
-                    archived.forEach { goal -> GoalCard(goal, runtime, onAddMilestone = null) }
+                    Text("进行中 · ${active.size}", style = tokens.type.meta, color = colors.ink2)
+                    active.forEach { goal ->
+                        GoalCard(goal, runtime, onAddMilestone = { milestoneFor = goal })
+                    }
+                }
+                if (archived.isNotEmpty()) {
+                    Spacer(Modifier.height(tokens.space.s))
+                    Column(verticalArrangement = Arrangement.spacedBy(tokens.space.m)) {
+                        Text("已归档 · ${archived.size}", style = tokens.type.meta, color = colors.ink3)
+                        archived.forEach { goal -> GoalCard(goal, runtime, onAddMilestone = null) }
+                    }
                 }
             }
+            Spacer(Modifier.height(tokens.space.l))
         }
-        Spacer(Modifier.height(tokens.space.l))
     }
 
     if (showCreate) {
@@ -124,9 +134,11 @@ private fun GoalCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .widthIn(max = 980.dp)
+            // 版心宽度由页面统一限 SecondaryPageContentMaxWidthDp（A-08）；卡片不再叠 widthIn。
             .clip(RoundedCornerShape(tokens.radius.card))
-            .border(1.dp, colors.rule, RoundedCornerShape(tokens.radius.card))
+            // 卡片边界读配色方案的 outlineVariant（装配层保证对 surface 与页面底 ≥3:1）；
+            // 发丝线 rule 只给分隔线用，拿它描卡片边会让卡片重新溶进背景（A-01 余量）。
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(tokens.radius.card))
             .padding(tokens.space.l),
         verticalArrangement = Arrangement.spacedBy(tokens.space.s),
     ) {

@@ -39,30 +39,34 @@ internal fun PracticeScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
     val tokens = LocalTrellisTokens.current
     val colors = tokens.colors
 
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ChromeSecondaryHeader(
-            title = "练习",
-            subtitle = exercise?.let { it.kind.displayName + " · " + it.subjectLabel }
-                ?: "只显示刚接受的那一道题",
-            onBack = { runtime.closePractice() },
-        )
-        Spacer(Modifier.height(tokens.space.l))
-
-        if (exercise == null) {
-            Text(
-                "现在没有在练的题。学完一个单元后，管家会在会话里提议一道。",
-                style = tokens.type.body,
-                color = colors.ink2,
-            )
-            return@Column
-        }
-
+    // A-08：二级页（目标 / 练习）正文统一 980dp 上限居中。原来这里套 760dp，
+    // 和「目标」页的 980 不是一档，同一层级的两个页面宽度来回跳；现在统一用
+    // SecondaryPageContentMaxWidthDp，页头和题卡都在同一条版心上。
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
+                // 先 widthIn 再 fillMaxWidth：反过来 fillMaxWidth 会把宽度先钉死，980 不生效。
+                .widthIn(max = SecondaryPageContentMaxWidthDp.dp)
                 .fillMaxWidth()
-                .widthIn(max = 760.dp)
-                .align(Alignment.CenterHorizontally),
+                .verticalScroll(rememberScrollState()),
         ) {
+            ChromeSecondaryHeader(
+                title = "练习",
+                subtitle = exercise?.let { it.kind.displayName + " · " + it.subjectLabel }
+                    ?: "只显示刚接受的那一道题",
+                onBack = { runtime.closePractice() },
+            )
+            Spacer(Modifier.height(tokens.space.l))
+
+            if (exercise == null) {
+                Text(
+                    "现在没有在练的题。学完一个单元后，管家会在会话里提议一道。",
+                    style = tokens.type.body,
+                    color = colors.ink2,
+                )
+                return@Column
+            }
+
             ExerciseCard(runtime, exercise)
             runtime.practiceMastery?.let { mastery ->
                 Spacer(Modifier.height(tokens.space.s))
@@ -95,7 +99,8 @@ private fun ExerciseCard(runtime: AppRuntime, exercise: Exercise) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(tokens.radius.card))
             .background(colors.surface)
-            .border(1.dp, colors.rule, RoundedCornerShape(tokens.radius.card))
+            // 卡片边界读 outlineVariant（≥3:1）；装饰发丝线 rule 不承担「卡片在哪」的职责。
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(tokens.radius.card))
             .padding(tokens.space.l),
         verticalArrangement = Arrangement.spacedBy(tokens.space.m),
     ) {

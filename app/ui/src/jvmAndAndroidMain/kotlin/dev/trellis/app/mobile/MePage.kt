@@ -594,12 +594,14 @@ private fun DevDataCard(runtime: AppRuntime) {
     val scope = rememberCoroutineScope()
 
     fun wipe(target: WipeScope) {
-        val result = runtime.clearData(target)
-        note = wipeSummary(result)
-        pending = null
-        typed = ""
-        // clearData 会把内存视图复位；再刷一次让上层页面立即读到空状态。
-        scope.launch { runtime.refresh() }
+        scope.launch {
+            val result = runtime.clearData(target)
+            note = wipeSummary(result)
+            pending = null
+            typed = ""
+            // clearData 会把内存视图复位；再刷一次让上层页面立即读到空状态。
+            runtime.refresh()
+        }
     }
 
     CardBox {

@@ -26,6 +26,25 @@ class ChatStoreTest {
     )
 
     @Test
+    fun aCustomTitleFileIsNotTreatedAsABrokenConversation() {
+        // 回归：titles.json 放在 chat/ 里，以前会被 list() 当成坏会话 quarantine 掉，
+        // 于是「改过名」在下一轮/重启后静默回到默认标题（R1 对抗审查 P1）。
+        val home = tempHome()
+        ChatStore(home).save(session("chat-1", "第一句发言", 1_000L))
+        ChatTitleStore(home).set("chat-1", "我改过的名字")
+
+        val store = ChatStore(home)
+        val listed = store.list()
+        assertEquals(listOf("chat-1"), listed.map { it.id })
+        assertNull(store.read("titles"), "titles.json 不是会话，read 应直接跳过")
+        val bad = File(home, "chat").listFiles { f -> f.name.contains(".bad-") } ?: emptyArray()
+        assertEquals(0, bad.size, "titles.json 被当成坏会话留档了：${bad.map { it.name }}")
+
+        val name = ChatTitleStore(home).load()[listed.single().id]
+        assertEquals("我改过的名字", chatDisplayTitle(listed.single(), name))
+    }
+
+    @Test
     fun aConversationSurvivesASaveAndReload() {
         val home = tempHome()
         ChatStore(home).save(session("chat-1", "把首页排成三列", 1_000L))

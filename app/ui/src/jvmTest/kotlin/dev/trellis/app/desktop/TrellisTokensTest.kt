@@ -110,9 +110,29 @@ class TrellisTokensTest {
                 val strong = contrastRatio(colors.ruleStrong, colors.surface)
                 assertTrue(strong >= 3.0, "$name dark=$dark 强线只有 $strong:1")
                 // 发丝线是装饰，但至少不能和表面同色
+                val hairline = contrastRatio(colors.rule, colors.surface)
+                assertTrue(hairline > 1.1, "$name dark=$dark 发丝线几乎看不见")
+                // A-01 之后卡片边界被抬到 3:1；发丝线必须仍然停在装饰重量上，
+                // 否则整页每条分隔线都会跟着变成硬边（那是另一个回归）。
                 assertTrue(
-                    contrastRatio(colors.rule, colors.surface) > 1.1,
-                    "$name dark=$dark 发丝线几乎看不见",
+                    hairline <= 2.0,
+                    "$name dark=$dark 发丝线被抬成了边界线（$hairline:1），分隔线会变成硬边",
+                )
+                // 两者语义相反（A-01 余量）：卡片边界读 outlineVariant、装饰读 rule。
+                // 边界必须明显重于发丝线；如果只差不到 1:1，说明两条线又混成一条，
+                // 「卡片看得见 + 分隔线安静」的约定就失效了。
+                val scheme = themeSchemeOf(theme) ?: error("$name 解析不出配色方案")
+                val boundary = contrastRatio(
+                    (if (dark) scheme.dark else scheme.light).outlineVariant,
+                    colors.surface,
+                )
+                assertTrue(
+                    boundary - hairline >= 1.0,
+                    "$name dark=$dark 卡片边界（$boundary:1）与发丝线（$hairline:1）拉不开距离",
+                )
+                assertTrue(
+                    boundary >= CARD_LINE_CONTRAST_MIN,
+                    "$name dark=$dark 卡片边界只有 $boundary:1，低于 $CARD_LINE_CONTRAST_MIN:1",
                 )
             }
         }

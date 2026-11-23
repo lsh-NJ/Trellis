@@ -111,10 +111,9 @@ class UiRenderTest {
     }
 
     /**
-     * 2026-11 批 6：任务页两栏的门槛从 1100 降到「对话正文列最大宽度」760 之后，
-     * 900px 的窗口应该已经是两栏（左清单 + 右 340 盘点/进度）。
-     * 只断言「不是空白」不牢靠，所以顺手钉一下右栏存在：右栏背景卡片会在右侧
-     * 1/3 区域留下一块比左侧清单更亮的像素。
+     * R1-A（A-22）：任务页两栏阈值统一成 900dp，而且是**内容区宽度**，不是窗口宽度：
+     * 默认左侧导航占 88dp，页面内边距左右各 20dp，所以窗口要 ~1050dp 以上内容区才够 900。
+     * 这里用 1100 的窗口拍两栏；同时补一张 850 的单列，确认窄窗也没被页头/清单挤坏。
      */
     @Test
     fun rendersTheTwoColumnTasksAtChatColumnWidth() {
@@ -122,9 +121,14 @@ class UiRenderTest {
         val runtime = runBlocking { AppRuntime.create(home) }
         runtime.currentTab = TAB_TASKS
 
-        val shot = render(runtime, dark = false, width = 900, height = 700)
+        val shot = render(runtime, dark = false, width = 1100, height = 700)
         write("ui-shot-tasks-two-column.png", shot)
         assertTrue(shot.size > 5_000, "两栏截图太小了，八成是空白画面：" + shot.size)
+
+        // A-22 的另一半：阈值抬到 900 之后，850 的窗口必须退回单列（清单 → KPI）。
+        val narrow = render(runtime, dark = false, width = 850, height = 700)
+        write("ui-shot-tasks-single-column.png", narrow)
+        assertTrue(narrow.size > 5_000, "单列截图太小了，八成是空白画面：" + narrow.size)
 
         runBlocking { runtime.shutdown() }
     }

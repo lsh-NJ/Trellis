@@ -73,7 +73,10 @@ internal class BentoThemePlugin : Plugin {
             // 原来是 #B9B3A2：对纸白表面只有 2.06:1，卡片边界和输入框在浅色下几乎看不见。
             // 加深到 3.43:1（对页面底 3.2:1），ThemePacks 现在把「强线 ≥3:1」当硬门槛。
             "outline" to "#8E897C",
-            "outlineVariant" to "#E2DED2",
+            // 卡片边界（A-01）：对纸白 #FFFDF7 3.40:1、对页面底 #F7F5EE 3.17:1。
+            // 原来 #E2DED2 只有 1.32:1 —— 卡片面和页面底还只差 1.07:1，边界完全失效。
+            // 装饰发丝线不再取这个值，由 TokenColors.rule 往表面压回（约 1.44:1）。
+            "outlineVariant" to "#8C8A82",
             "error" to "#B3261E",
             "onError" to "#FFFFFF",
         ),
@@ -95,7 +98,8 @@ internal class BentoThemePlugin : Plugin {
             "surfaceVariant" to "#262521",
             "onSurfaceVariant" to "#C9C4B4",
             "outline" to "#6C685D",
-            "outlineVariant" to "#3A3832",
+            // 暗色同理：对卡片面 #1C1B19 3.18:1、对页面底 #141414 3.40:1（原来 #3A3832 只到 1.47:1）。
+            "outlineVariant" to "#6B6A65",
             "error" to "#F2B8B5",
             "onError" to "#2A1110",
         ),

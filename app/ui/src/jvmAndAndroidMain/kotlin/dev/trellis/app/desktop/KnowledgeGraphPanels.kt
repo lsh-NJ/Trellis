@@ -262,11 +262,14 @@ internal fun KnowledgeGraphEmptyState(hasNotes: Boolean, hasConcepts: Boolean, m
 
 @Composable
 internal fun GraphSectionLabel(text: String) {
+    // 区段标题是 12sp 的小字，必须按**文字**的门槛取色：岗位色 dataMuted 是给图表用的
+    // （书桌浅色只有约 3:1，A-04 实测 2.99:1），ink3 才是 4.5:1 兜底的文字角色。
+    // 设置页复用这个组件，也一起受益。
     Text(
         text,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.SemiBold,
-        color = LocalExtraColors.current.dataMuted,
+        color = LocalTrellisTokens.current.colors.ink3,
     )
 }
 
