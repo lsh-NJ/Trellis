@@ -81,6 +81,14 @@ fun ChatPage(runtime: AppRuntime) {
     val listState = rememberLazyListState()
     var draft by remember { mutableStateOf("") }
     var sessionsOpen by remember { mutableStateOf(false) }
+
+    // 从插件页/管家建议卡带过来的草稿：和桌面 ChatScreen 同一个契约。
+    // 以前手机没消费这个字段，“调整一下”只会把 currentTab 改掉，输入框永远是空的。
+    LaunchedEffect(runtime.pendingChatPrompt) {
+        val prompt = runtime.pendingChatPrompt ?: return@LaunchedEffect
+        draft = prompt
+        runtime.takePendingChatPrompt()
+    }
     var note by remember { mutableStateOf<String?>(null) }
 
     // 过程区两种展开状态都提在这一层：

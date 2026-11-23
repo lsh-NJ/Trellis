@@ -9,63 +9,47 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.addJsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 
 /**
  * 安卓上的 `/chat/completions` 客户端。
  *
- * 和桌面版 `HttpLlmClient` **协议一致、文案一致**，差别只在传输：
- * 安卓的 `android.jar` 里没有 `java.net.http`（JDK 11+ 的模块），所以走
- * `HttpURLConnection`。
+ * 和桌面版**协议一致**：请求体拼装、SSE 分片、完整回复解析都走 [LlmProtocol]，
+ * 这里只负责 `HttpURLConnection` 传输。
  *
- * ### 为什么把实现整份拷过来，而不是抽一个公共的 JSON 层
+ * 之前这里是一份完整拷贝，结果漏了 `completeText` / `thinking` / `JsonNull`，
+ * 桌面上正常的会话摘要和 `plan_week` 周文档到了手机上就会被 JSON mode 或截断影响。
+ * 现在线路格式只有一份，两份实现只允许在“怎么发字节”上不同。
  *
- * 桌面版把请求体拼装、SSE 切分、错误文案都写在类内部（`requestBody` /
- * `extractDelta` / `extractReply`）。抽公共层意味着改动桌面端已经在跑的代码；
- * 而这份实现只在安卓上跑，拷一份的代价是 300 行，收益是**桌面端零风险**。
- * 两边的分歧由 `HttpLlmClientProtocolTest` 之外的“同一份 JSON 形状”约束：
- * 字段名、`response_format`、图片数组的格式都逐字对齐。
- *
- * ### 超时与断流
- *
- * 桌面版要自己养一个看门狗线程，因为 `HttpRequest.timeout` 只管到响应头。
- * `HttpURLConnection` 反而更好办：`readTimeout` 天生是「两次读之间的最大间隔」，
- * 正好就是这里要的语义。
+ * `HttpURLConnection` 的 `readTimeout` 天生是「两次读之间的最大间隔」，
+ * 正好就是桌面版用看门狗线程要防的断流语义，所以不需要再养一个线程。
  */
 class HttpLlmClient(
     private val config: LlmConfig,
     private val timeoutSeconds: Long = 90,
     private val temperature: Double = 0.2,
-    private val maxTokens: Int = 2048,
+    private val maxTokens: Int = 8192,
     private val streamIdleSeconds: Long = 60,
     private val completeIdleSeconds: Long = 120,
 ) : LlmClient {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val thinkingEnabled: Boolean = LlmProtocol.thinkingFor(config)
 
     override suspend fun complete(messages: List<LlmMessage>): String =
         completeWithReasoning(messages).content
 
-    override suspend fun completeWithReasoning(messages: List<LlmMessage>): LlmReply {
-        val body = requestBody(messages, stream = false, jsonMode = true)
+    override suspend fun completeText(messages: List<LlmMessage>): String =
+        completeReply(messages, jsonMode = false).content
+
+    override suspend fun completeWithReasoning(messages: List<LlmMessage>): LlmReply =
+        completeReply(messages, jsonMode = true)
+
+    private suspend fun completeReply(messages: List<LlmMessage>, jsonMode: Boolean): LlmReply {
+        val body = requestBody(messages, stream = false, jsonMode = jsonMode)
         val (status, text) = withContext(Dispatchers.IO) { post(body, stream = false) }
         if (status !in 200..299) {
             throw LlmException("模型接口返回 " + status + "：" + text.take(500))
         }
-        return extractReply(text)
+        return LlmProtocol.extractReply(text)
     }
 
     override suspend fun stream(
@@ -105,7 +89,7 @@ class HttpLlmClient(
                             val data = line.removePrefix("data:").trim()
                             if (data.isEmpty()) continue
                             if (data == "[DONE]") break
-                            val delta = runCatching { extractDelta(data) }.getOrNull() ?: continue
+                            val delta = runCatching { LlmProtocol.extractDelta(data) }.getOrNull() ?: continue
                             // 思考内容单独走 onReasoning；空白分片不送。
                             delta.reasoning?.takeIf { it.isNotBlank() }?.let { onReasoning(it) }
                             val chunk = delta.content
@@ -167,84 +151,18 @@ class HttpLlmClient(
         return connection
     }
 
-    /** 请求体。字段与桌面版逐字对齐，见类注释。 */
+    /** 请求体；字段与桌面版逐字对齐，见 [LlmProtocol]。 */
     internal fun requestBody(
         messages: List<LlmMessage>,
         stream: Boolean,
         jsonMode: Boolean,
-    ): String = buildJsonObject {
-        put("model", config.model)
-        put("temperature", temperature)
-        put("stream", stream)
-        if (jsonMode) {
-            put("response_format", buildJsonObject { put("type", "json_object") })
-        }
-        put("max_tokens", maxTokens)
-        putJsonArray("messages") {
-            for (message in messages) {
-                addJsonObject {
-                    put("role", message.role.name.lowercase())
-                    if (message.images.isEmpty()) {
-                        put("content", message.content)
-                    } else {
-                        putJsonArray("content") {
-                            if (message.content.isNotBlank()) {
-                                addJsonObject {
-                                    put("type", "text")
-                                    put("text", message.content)
-                                }
-                            }
-                            for (url in message.images) {
-                                addJsonObject {
-                                    put("type", "image_url")
-                                    putJsonObject("image_url") { put("url", url) }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }.toString()
-
-    /** 从 `choices[0].message` 取正文与思考（DeepSeek 的 `reasoning_content`）。 */
-    private fun extractReply(raw: String): LlmReply {
-        val root = json.parseToJsonElement(raw).jsonObject
-        val choices = root["choices"] as? JsonArray
-        if (choices.isNullOrEmpty()) {
-            throw LlmException("模型返回里没有 choices：" + raw.take(300))
-        }
-        val message = choices[0].jsonObject["message"] as? JsonObject
-            ?: throw LlmException("模型返回里没有 message：" + raw.take(300))
-        val contentElement = message["content"]
-            ?: throw LlmException("模型返回里没有 content：" + raw.take(300))
-        // 视觉模型有时把 content 回成 [{type:"text", text:"..."}]，这里摊平。
-        val content = flattenText(contentElement) ?: ""
-        val reasoning = message["reasoning_content"]?.jsonPrimitive?.contentOrNull
-            ?.takeIf { it.isNotBlank() }
-        return LlmReply(content = content, reasoning = reasoning)
-    }
-
-    /** SSE 分片：正文 `choices[0].delta.content` 与思考 `delta.reasoning_content`。 */
-    private data class SseDelta(val content: String?, val reasoning: String?)
-
-    private fun extractDelta(raw: String): SseDelta? {
-        val root = json.parseToJsonElement(raw).jsonObject
-        val choices = root["choices"] as? JsonArray ?: return null
-        val first = choices.firstOrNull()?.jsonObject ?: return null
-        val delta = first["delta"] as? JsonObject ?: return null
-        return SseDelta(
-            content = flattenText(delta["content"]),
-            reasoning = flattenText(delta["reasoning_content"]),
-        )
-    }
-
-    /** content 可能是字符串，也可能是 `[{type:"text", text:"..."}]` 数组；空数组算没有。 */
-    private fun flattenText(element: JsonElement?): String? = when (element) {
-        null -> null
-        is JsonArray -> element.mapNotNull { part ->
-            (part as? JsonObject)?.get("text")?.jsonPrimitive?.content
-        }.joinToString("").ifEmpty { null }
-        else -> element.jsonPrimitive.content
-    }
+    ): String = LlmProtocol.requestBody(
+        config = config,
+        messages = messages,
+        stream = stream,
+        jsonMode = jsonMode,
+        temperature = temperature,
+        maxTokens = maxTokens,
+        thinkingEnabled = thinkingEnabled,
+    )
 }

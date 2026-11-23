@@ -622,19 +622,19 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                 layout = runtime.layoutFor(Slots.EmptyState.id),
             )
         } else {
-            val now = System.currentTimeMillis()
-            val startOfToday = run {
-                val zone = java.time.ZoneId.systemDefault()
-                java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-                    .atStartOfDay(zone).toInstant().toEpochMilli()
-            }
-            val endOfToday = startOfToday + 86_400_000L
+            // 业务时间走注入时钟：模拟时间下要和手机、计划后端看到同一个“现在”。
+            val now = runtime.clock.nowMs()
+            val zone = runtime.clock.zone
+            val endOfToday = endOfDayMs(runtime.clock.today(), zone)
             // dueAt 是跨模块的 public 属性，Kotlin 不给智能转换；先读成本地值再比。
             fun due(task: Task): Long? = task.dueAt
+            // 逾期口径与 PlanSummary.overdue / 手机首页一致：dueAt < now。
+            // 以前按“今天 00:00”切分，会把今天 10:00 到期的任务留在“今天”组，
+            // 同一行却又因为 dueAt < now 标红——分组和行状态自相矛盾。
             val groups = listOf(
-                "逾期" to tasks.filter { !it.isDone && due(it)?.let { d -> d < startOfToday } == true },
+                "逾期" to tasks.filter { !it.isDone && due(it)?.let { d -> d < now } == true },
                 "今天" to tasks.filter {
-                    !it.isDone && due(it)?.let { d -> d >= startOfToday && d < endOfToday } == true
+                    !it.isDone && due(it)?.let { d -> d >= now && d < endOfToday } == true
                 },
                 "以后" to tasks.filter { !it.isDone && due(it)?.let { d -> d >= endOfToday } == true },
                 "没有日期" to tasks.filter { !it.isDone && due(it) == null },
@@ -654,6 +654,8 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                     HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     TaskRow(
                         task = task,
+                        nowMs = now,
+                        zone = zone,
                         onToggle = { scope.launch { runtime.toggle(it) } },
                         onTimer = { runtime.openTimer(it) },
                         onDelete = { scope.launch { runtime.delete(it) } },
@@ -671,6 +673,8 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         TaskRow(
                             task = task,
+                            nowMs = now,
+                            zone = zone,
                             onToggle = { scope.launch { runtime.toggle(it) } },
                             onTimer = { runtime.openTimer(it) },
                             onDelete = { scope.launch { runtime.delete(it) } },
@@ -991,6 +995,8 @@ private data class Quad(
 @Composable
 private fun TaskRow(
     task: Task,
+    nowMs: Long,
+    zone: java.time.ZoneId,
     onToggle: (Task) -> Unit,
     onTimer: (Task) -> Unit,
     onDelete: (Task) -> Unit,
@@ -1000,8 +1006,8 @@ private fun TaskRow(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val extra = LocalExtraColors.current
     val dueAt = task.dueAt
-    val due = dueLabel(dueAt, done = task.isDone)
-    val overdue = !task.isDone && dueAt != null && dueAt < System.currentTimeMillis()
+    val due = dueLabel(dueAt, done = task.isDone, nowMs = nowMs, zone = zone)
+    val overdue = !task.isDone && dueAt != null && dueAt < nowMs
 
     Row(
         modifier = Modifier.fillMaxWidth().hoverable(interaction)
@@ -1091,7 +1097,8 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
     var dueDate by remember { mutableStateOf<LocalDate?>(null) }
     var pickerOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    val today = LocalDate.now()
+    // 模拟时间下“今天/明天”要跟着应用内日期走，不能用真实墙钟。
+    val today = runtime.clock.today()
     val tomorrow = today.plusDays(1)
     // 输入里带了日期（今天/周三/3 天后/9月30日）就先认出来：
     // 认出来的日期变成 chip，标题里那几个字被剪掉；手动选的日期优先。
@@ -1105,7 +1112,7 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
         val title = parsed.title.ifBlank { text }
         text = ""
         dueDate = null
-        scope.launch { runtime.addTask(title, date?.let { endOfDayMs(it) }) }
+        scope.launch { runtime.addTask(title, date?.let { endOfDayMs(it, runtime.clock.zone) }) }
         runCatching { focus.requestFocus() }
     }
 
@@ -1120,7 +1127,7 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
             Spacer(Modifier.weight(1f))
             Text(
                 if (dueDate == null && parsed.date != null) {
-                    "写到的日期：" + shortDateLabel(parsed.date) + " · ENTER 添加 · ESC 清空"
+                    "写到的日期：" + shortDateLabel(parsed.date, today) + " · ENTER 添加 · ESC 清空"
                 } else {
                     "ENTER 添加 · ESC 清空"
                 },
@@ -1151,7 +1158,7 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
             // 日期只有一个入口：一个 chip + 菜单。三个并排按钮会被读成「提交」。
             Box {
                 ChromeButton(
-                    label = (dueDate ?: parsed.date)?.let { shortDateLabel(it) } ?: "日期",
+                    label = (dueDate ?: parsed.date)?.let { shortDateLabel(it, today) } ?: "日期",
                     filled = dueDate != null || parsed.date != null,
                     onClick = { menuOpen = true },
                 )
@@ -1218,8 +1225,7 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
 }
 
 /** chip 上的短日期：今天/明天说人话，其余用「5月14日」。 */
-private fun shortDateLabel(date: LocalDate): String {
-    val today = LocalDate.now()
+private fun shortDateLabel(date: LocalDate, today: LocalDate): String {
     return when (date) {
         today -> "今天"
         today.plusDays(1) -> "明天"

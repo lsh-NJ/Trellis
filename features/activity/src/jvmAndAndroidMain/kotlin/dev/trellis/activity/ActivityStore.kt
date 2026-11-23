@@ -21,21 +21,36 @@ import java.sql.Statement
 class ActivityStore private constructor(val connection: Connection) : AutoCloseable {
 
     fun upsertBucket(bucket: AwBucket) {
-        connection.prepareStatement(
-            """
-            INSERT INTO aw_bucket(bucket, type, hostname, created_at, last_synced_ms)
-            VALUES(?,?,?,?,0)
-            ON CONFLICT(bucket) DO UPDATE SET
-                type = excluded.type,
-                hostname = excluded.hostname,
-                created_at = excluded.created_at
-            """.trimIndent(),
-        ).use { ps ->
-            ps.setString(1, bucket.id)
-            ps.setString(2, bucket.type)
-            ps.setString(3, bucket.hostname)
-            ps.setString(4, bucket.createdAt)
-            ps.executeUpdate()
+        // 不用 `INSERT ... ON CONFLICT DO UPDATE`：那是 SQLite 3.24+ 的语法，
+        // 而 minSdk 26 的 Android 8/9 自带 3.18/3.19/3.22，会直接报语法错误。
+        // 桌面 sqlite-jdbc 是最新版，所以这个问题只在手机上出现。
+        val previous = connection.autoCommit
+        connection.autoCommit = false
+        try {
+            connection.prepareStatement(
+                "INSERT OR IGNORE INTO aw_bucket(bucket, type, hostname, created_at, last_synced_ms) VALUES(?,?,?,?,0)",
+            ).use { ps ->
+                ps.setString(1, bucket.id)
+                ps.setString(2, bucket.type)
+                ps.setString(3, bucket.hostname)
+                ps.setString(4, bucket.createdAt)
+                ps.executeUpdate()
+            }
+            connection.prepareStatement(
+                "UPDATE aw_bucket SET type = ?, hostname = ?, created_at = ? WHERE bucket = ?",
+            ).use { ps ->
+                ps.setString(1, bucket.type)
+                ps.setString(2, bucket.hostname)
+                ps.setString(3, bucket.createdAt)
+                ps.setString(4, bucket.id)
+                ps.executeUpdate()
+            }
+            connection.commit()
+        } catch (t: Throwable) {
+            connection.rollback()
+            throw t
+        } finally {
+            connection.autoCommit = previous
         }
     }
 
@@ -58,19 +73,15 @@ class ActivityStore private constructor(val connection: Connection) : AutoClosea
         val previous = connection.autoCommit
         connection.autoCommit = false
         try {
-            val touched = connection.prepareStatement(
-                """
-                INSERT INTO raw_event(bucket, aw_id, ts_ms, dur_ms, app, title, url, status)
-                VALUES(?,?,?,?,?,?,?,?)
-                ON CONFLICT(bucket, aw_id) DO UPDATE SET
-                    ts_ms = MIN(raw_event.ts_ms, excluded.ts_ms),
-                    dur_ms = MAX(raw_event.dur_ms, excluded.dur_ms),
-                    app = excluded.app,
-                    title = excluded.title,
-                    -- url 只在浏览器 bucket 里有；window bucket 的同一行不该把已有的 url 抹成 null。
-                    url = COALESCE(excluded.url, raw_event.url),
-                    status = excluded.status
-                """.trimIndent(),
+            // 先 INSERT OR IGNORE，再统一 UPDATE。语义和原来的 UPSERT 一样：
+            //  - 新事件插入；
+            //  - 已存在的事件取更早的 ts_ms、更长的 dur_ms；
+            //  - url 只在这次带了才覆盖，window bucket 不会把浏览器行的 url 抹掉。
+            // 不用 `ON CONFLICT ... DO UPDATE` 是因为 SQLite 3.24+ 才支持，而 minSdk 26
+            // 的 Android 8/9 自带 SQLite 3.18/3.19/3.22。
+            connection.prepareStatement(
+                "INSERT OR IGNORE INTO raw_event(bucket, aw_id, ts_ms, dur_ms, app, title, url, status) " +
+                    "VALUES(?,?,?,?,?,?,?,?)",
             ).use { ps ->
                 for (e in events) {
                     ps.setString(1, e.bucket)
@@ -83,10 +94,37 @@ class ActivityStore private constructor(val connection: Connection) : AutoClosea
                     ps.setString(8, e.status)
                     ps.addBatch()
                 }
-                ps.executeBatch().count { it != Statement.EXECUTE_FAILED }
+                ps.executeBatch()
+            }
+            connection.prepareStatement(
+                """
+                UPDATE raw_event SET
+                    ts_ms = MIN(ts_ms, ?),
+                    dur_ms = MAX(dur_ms, ?),
+                    app = ?,
+                    title = ?,
+                    -- url 只在浏览器 bucket 里有；window bucket 的同一行不该把已有的 url 抹成 null。
+                    url = COALESCE(?, url),
+                    status = ?
+                WHERE bucket = ? AND aw_id = ?
+                """.trimIndent(),
+            ).use { ps ->
+                for (e in events) {
+                    ps.setLong(1, e.tsMs)
+                    ps.setLong(2, e.durMs)
+                    ps.setString(3, e.app)
+                    ps.setString(4, e.title)
+                    ps.setString(5, e.url)
+                    ps.setString(6, e.status)
+                    ps.setString(7, e.bucket)
+                    ps.setLong(8, e.awId)
+                    ps.addBatch()
+                }
+                ps.executeBatch()
             }
             connection.commit()
-            return touched
+            // 返回本轮写入/更新的事件数（不是 SQL 执行条数）：调用方拿它做同步统计。
+            return events.size
         } catch (t: Throwable) {
             connection.rollback()
             throw t

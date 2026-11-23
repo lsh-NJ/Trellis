@@ -30,6 +30,10 @@ class HttpTextTest {
         server.createContext("/echo") { ex ->
             respond(ex, 200, ex.requestHeaders.getFirst("X-Test").orEmpty())
         }
+        server.createContext("/post-echo") { ex ->
+            val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+            respond(ex, 200, ex.requestHeaders.getFirst("X-Test").orEmpty() + ":" + body)
+        }
         server.start()
         base = "http://127.0.0.1:" + server.address.port
     }
@@ -61,6 +65,17 @@ class HttpTextTest {
     fun `请求头原样传给服务端`() = runTest {
         val result = httpGetText("$base/echo", mapOf("X-Test" to "abc"))
         assertEquals("abc", result.body)
+    }
+
+    @Test
+    fun `POST JSON 带请求体和请求头`() = runTest {
+        val result = httpPostJson(
+            url = "$base/post-echo",
+            body = """{"query":"kotlin"}""",
+            headers = mapOf("X-Test" to "abc", "Content-Type" to "application/json"),
+        )
+        assertEquals(200, result.status)
+        assertEquals("""abc:{"query":"kotlin"}""", result.body)
     }
 
     private fun respond(exchange: HttpExchange, status: Int, body: String) {

@@ -33,3 +33,21 @@ actual suspend fun httpGetText(
     )
     HttpTextResult(response.statusCode(), response.body())
 }
+
+actual suspend fun httpPostJson(
+    url: String,
+    body: String,
+    headers: Map<String, String>,
+    timeoutSeconds: Int,
+): HttpTextResult = withContext(Dispatchers.IO) {
+    val request = HttpRequest.newBuilder(URI.create(url))
+        .timeout(Duration.ofSeconds(timeoutSeconds.toLong()))
+        .apply { headers.forEach { (name, value) -> header(name, value) } }
+        .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+        .build()
+    val response = sharedClient.send(
+        request,
+        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8),
+    )
+    HttpTextResult(response.statusCode(), response.body())
+}

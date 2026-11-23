@@ -30,3 +30,16 @@ expect suspend fun httpGetText(
     /** 读超时（秒）。连接超时另算，统一 8 秒 —— 连不上要快速失败，不要让人干等。 */
     timeoutSeconds: Int = 20,
 ): HttpTextResult
+
+/**
+ * POST 一段文本（JSON）。
+ *
+ * 调研网关（DeepSeek Search/Fetch）与任何需要往服务端写一段 JSON 的客户端走这里；
+ * 和 [httpGetText] 一样，判定“成不成功”留给调用方，模块只负责把状态码/正文带回来。
+ */
+expect suspend fun httpPostJson(
+    url: String,
+    body: String,
+    headers: Map<String, String> = emptyMap(),
+    timeoutSeconds: Int = 20,
+): HttpTextResult

@@ -35,3 +35,34 @@ actual suspend fun httpGetText(
         connection.disconnect()
     }
 }
+
+/**
+ * 安卓的 POST：和 GET 同一个 `HttpURLConnection`，只是写了请求体。
+ *
+ * 调研网关需要往 DeepSeek 的 `/v1/tools/search` / `/v1/tools/fetch` POST JSON；
+ * 安卓没有 `java.net.http`，所以这一层必须由 `:net` 提供，不能让共享层直接 import。
+ */
+actual suspend fun httpPostJson(
+    url: String,
+    body: String,
+    headers: Map<String, String>,
+    timeoutSeconds: Int,
+): HttpTextResult = withContext(Dispatchers.IO) {
+    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 8_000
+        readTimeout = timeoutSeconds * 1_000
+        instanceFollowRedirects = true
+        doOutput = true
+        headers.forEach { (name, value) -> setRequestProperty(name, value) }
+    }
+    try {
+        connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        val status = connection.responseCode
+        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        HttpTextResult(status, text)
+    } finally {
+        connection.disconnect()
+    }
+}

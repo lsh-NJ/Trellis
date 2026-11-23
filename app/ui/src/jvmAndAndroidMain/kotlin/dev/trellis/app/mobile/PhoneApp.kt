@@ -46,8 +46,16 @@ import dev.trellis.app.desktop.FocusMode
 import dev.trellis.app.desktop.GoalScreen
 import dev.trellis.app.desktop.PlanDocPage
 import dev.trellis.app.desktop.PracticeScreen
+import dev.trellis.app.desktop.TAB_ACTIVITY
+import dev.trellis.app.desktop.TAB_CHAT
+import dev.trellis.app.desktop.TAB_DIAG
 import dev.trellis.app.desktop.TAB_GOALS
+import dev.trellis.app.desktop.TAB_KNOWLEDGE
+import dev.trellis.app.desktop.TAB_PLAN
+import dev.trellis.app.desktop.TAB_PLUGINS
 import dev.trellis.app.desktop.TAB_PRACTICE
+import dev.trellis.app.desktop.TAB_SETTINGS
+import dev.trellis.app.desktop.TAB_TASKS
 import dev.trellis.kernel.audit.Actor
 import dev.trellis.kernel.capability.Capabilities
 import kotlinx.coroutines.launch
@@ -71,6 +79,47 @@ enum class PhoneTab(val label: String) {
  * 手机靠下面的导航 LaunchedEffect 把 currentTab / planDocBrowseId 翻译成 sub。
  */
 enum class PhoneSubPage { Plugins, Activity, Diagnostics, Goals, Practice, PlanDoc }
+
+/** 手机页签 -> 运行时页签。 */
+internal fun runtimeTabFor(tab: PhoneTab): Int = when (tab) {
+    PhoneTab.Today -> TAB_TASKS
+    PhoneTab.Plan -> TAB_PLAN
+    PhoneTab.Chat -> TAB_CHAT
+    PhoneTab.Knowledge -> TAB_KNOWLEDGE
+    PhoneTab.Me -> TAB_SETTINGS
+}
+
+/** 运行时页签 -> 手机页签；二级页（目标/练习/活动等）不在这里处理。 */
+internal fun phoneTabFor(runtimeTab: Int): PhoneTab? = when (runtimeTab) {
+    TAB_TASKS -> PhoneTab.Today
+    TAB_PLAN -> PhoneTab.Plan
+    TAB_CHAT -> PhoneTab.Chat
+    TAB_KNOWLEDGE -> PhoneTab.Knowledge
+    TAB_SETTINGS -> PhoneTab.Me
+    else -> null
+}
+
+/** 运行时页签 -> 手机二级页。 */
+internal fun runtimeTabForSubPage(page: PhoneSubPage): Int = when (page) {
+    PhoneSubPage.Plugins -> TAB_PLUGINS
+    PhoneSubPage.Activity -> TAB_ACTIVITY
+    PhoneSubPage.Diagnostics -> TAB_DIAG
+    PhoneSubPage.Goals -> TAB_GOALS
+    PhoneSubPage.Practice -> TAB_PRACTICE
+    PhoneSubPage.PlanDoc -> TAB_KNOWLEDGE
+}
+
+/**
+ * 首次组合时 runtime.currentTab 应该是什么。
+ *
+ * 产品路径 startSubPage 为 null；预览器可能直接停在某个二级页，不能让它被
+ * “默认任务页”覆盖。
+ */
+private fun initialRuntimeTab(startTab: Int, startSubPage: PhoneSubPage?): Int {
+    if (startSubPage != null) return runtimeTabForSubPage(startSubPage)
+    val safe = startTab.coerceIn(0, PhoneTab.entries.size - 1)
+    return runtimeTabFor(PhoneTab.entries[safe])
+}
 
 /**
  * 手机端根界面。
@@ -115,10 +164,7 @@ fun PhoneApp(
     PhoneTheme(runtime.uiPrefs.appearance, runtime.uiPrefs.fontScale) {
         var tab by remember { mutableIntStateOf(startTab.coerceIn(0, PhoneTab.entries.size - 1)) }
         var sub by remember { mutableStateOf(startSubPage) }
-        // 这个二级页是不是运行时顶起来的（目标 / 练习 / 计划文档）。
-        // 预览器可以用 startSubPage 直接停在某一页，那种不算「运行时驱动」，
-        // 不能被下面「运行时已经关了 → 收掉 sub」的分支误清。
-        var subFromRuntime by remember { mutableStateOf(false) }
+        var runtimeTabSynced by remember { mutableStateOf(false) }
 
         // 二级页的「返回」有两层：桌面二级页自己的返回键只复位运行时
         // （closeGoalScreen / closePractice / closePlanDocs），不会碰手机本地的 sub。
@@ -129,27 +175,48 @@ fun PhoneApp(
             when (sub) {
                 PhoneSubPage.Goals -> runtime.closeGoalScreen()
                 PhoneSubPage.Practice -> runtime.closePractice()
-                PhoneSubPage.PlanDoc -> runtime.closePlanDocs()
-                else -> Unit
+                PhoneSubPage.PlanDoc -> {
+                    runtime.closePlanDocs()
+                    runtime.currentTab = TAB_KNOWLEDGE
+                }
+                PhoneSubPage.Activity,
+                PhoneSubPage.Plugins,
+                PhoneSubPage.Diagnostics,
+                -> runtime.currentTab = TAB_SETTINGS
+                null -> Unit
             }
             sub = null
-            subFromRuntime = false
         }
 
-        // 通知点开：落到对应页签。用 token 而不是拿 tab 本身做 key ——
+        /** 切到某个运行时页签，并顺手收掉不相关的二级页。 */
+        fun switchToRuntimeTab(target: Int) {
+            if (sub != null) closeSubPage()
+            runtime.currentTab = target
+        }
+
+        // 初始化运行时状态：手机页签是本地状态，但 AI、插件动作、未读判断都读
+        // runtime.currentTab，所以两者必须从第一帧就对齐。
+        LaunchedEffect(Unit) {
+            runtime.currentTab = initialRuntimeTab(startTab, startSubPage)
+            runtimeTabSynced = true
+        }
+
+        // 通知点开：落到对应页签，同时更新运行时。用 token 而不是拿 tab 本身做 key ——
         // 「点同一条通知两次」也要重新跳一次，否则第二次什么都不会发生。
         LaunchedEffect(openTabToken) {
             if (openTabToken > 0 && openTab != null) {
                 closeSubPage()
-                tab = openTab.coerceIn(0, PhoneTab.entries.size - 1)
+                val next = openTab.coerceIn(0, PhoneTab.entries.size - 1)
+                tab = next
+                runtime.currentTab = runtimeTabFor(PhoneTab.entries[next])
             }
         }
 
         // 跨页跳转统一在这里消费。
         //
-        // 桌面靠 currentTab 一个字段切页；手机页签是局部状态，所以要把「运行时想去哪」
-        // 翻译成 tab/sub。优先级：知识定位 > 计划文档 > 练习 > 目标 > 活动归因
-        // （正常不会同时挂起；真撞上时只取一个，剩下的下一帧继续消费）。
+        // 桌面和手机共用 runtime.currentTab：AI 的 open_tab、插件的 openPage、
+        // 管家“打开会话”、计划页“目标/计划文档”都只改运行时，由这里翻译成
+        // 手机页签或二级页。反过来，底部页签切换也会写回 runtime.currentTab。
         //
         // pendingActivityDay 是普通 var，不是 Compose 状态，不会触发重组；这里跟 tick
         // 一起轮询（根组合每秒 refresh 一次 tick），最多晚一秒切页，代价只有一次空判。
@@ -159,62 +226,66 @@ fun PhoneApp(
             runtime.pendingActivityDay,
             runtime.planDocBrowseId,
             runtime.tick,
+            runtimeTabSynced,
         ) {
-            // 用布尔快照而不是可空 id：Kotlin 会在后续 when 分支里把 docPlanId
-            // 智能转成非空，导致「运行时已关」分支的判空被编译器当成恒假。
+            if (!runtimeTabSynced) return@LaunchedEffect
+            val target = runtime.currentTab
             val planDocOpen = runtime.planDocBrowseId != null
             when {
                 // 「去知识里看」：计划页点「打开来源笔记」写 pendingKnowledgeReveal。
-                // 先把可能占着整页的运行时二级页复位（否则知识页会被 sub 挡住，
-                // 而且 currentTab 不改的话下一帧又会被下面几条分支拽回去）。
+                // 先收掉可能占着整页的二级页，再把运行时钉回知识页。
                 runtime.pendingKnowledgeReveal != null -> {
-                    if (runtime.currentTab == TAB_GOALS) runtime.closeGoalScreen()
-                    if (runtime.currentTab == TAB_PRACTICE) runtime.closePractice()
-                    if (planDocOpen) runtime.closePlanDocs()
+                    switchToRuntimeTab(TAB_KNOWLEDGE)
                     tab = PhoneTab.Knowledge.ordinal
                     sub = null
-                    subFromRuntime = false
                 }
-                // 计划文档：桌面是在知识库里让出整页（desktop/KnowledgeScreen.kt:77-80），
-                // 手机照样落到「知识」页签，由二级页自带页头/返回。
+                // 计划文档：桌面是在知识库里让出整页，手机落到「知识」页签 + 二级页。
                 planDocOpen -> {
+                    if (sub != PhoneSubPage.PlanDoc && sub != null) closeSubPage()
+                    runtime.currentTab = TAB_KNOWLEDGE
                     tab = PhoneTab.Knowledge.ordinal
                     sub = PhoneSubPage.PlanDoc
-                    subFromRuntime = true
                 }
                 // 练习：对话页接受提议后运行时把 currentTab 拨到 TAB_PRACTICE。
-                runtime.currentTab == TAB_PRACTICE -> {
+                target == TAB_PRACTICE -> {
+                    if (sub != PhoneSubPage.Practice && sub != null) closeSubPage()
+                    runtime.currentTab = TAB_PRACTICE
                     tab = PhoneTab.Chat.ordinal
                     sub = PhoneSubPage.Practice
-                    subFromRuntime = true
                 }
                 // 目标：计划页「目标 · N」或 AI 工具把 currentTab 拨到 TAB_GOALS。
-                runtime.currentTab == TAB_GOALS -> {
+                target == TAB_GOALS -> {
+                    if (sub != PhoneSubPage.Goals && sub != null) closeSubPage()
+                    runtime.currentTab = TAB_GOALS
                     tab = PhoneTab.Plan.ordinal
                     sub = PhoneSubPage.Goals
-                    subFromRuntime = true
                 }
-                // 活动归因详情：计划页自动完成卡点「学习 · 网页标题」写 pendingActivityDay。
-                // 日期不在这里清 —— ActivityScreen 首次组合时拿它当初始日期再自行清空。
-                runtime.pendingActivityDay != null -> {
+                // 活动：openActivityDay 写 pendingActivityDay；普通 open_tab("活动") 只写 currentTab。
+                target == TAB_ACTIVITY || runtime.pendingActivityDay != null -> {
+                    if (sub != PhoneSubPage.Activity && sub != null) closeSubPage()
+                    runtime.currentTab = TAB_ACTIVITY
                     tab = PhoneTab.Me.ordinal
                     sub = PhoneSubPage.Activity
                 }
-                // 反过来：桌面页自己的返回键只复位了运行时，没碰 sub。看到运行时
-                // 已经不在那一页，就把二级页收掉。closePlanDocs 只清 id、不改
-                // currentTab，所以计划文档看 id、目标/练习看 currentTab。
-                // 只对「运行时顶起来的」生效：预览器的 startSubPage 不能被误清。
-                subFromRuntime && sub == PhoneSubPage.Goals && runtime.currentTab != TAB_GOALS -> {
-                    sub = null
-                    subFromRuntime = false
+                target == TAB_PLUGINS -> {
+                    if (sub != PhoneSubPage.Plugins && sub != null) closeSubPage()
+                    runtime.currentTab = TAB_PLUGINS
+                    tab = PhoneTab.Me.ordinal
+                    sub = PhoneSubPage.Plugins
                 }
-                subFromRuntime && sub == PhoneSubPage.Practice && runtime.currentTab != TAB_PRACTICE -> {
-                    sub = null
-                    subFromRuntime = false
+                target == TAB_DIAG -> {
+                    if (sub != PhoneSubPage.Diagnostics && sub != null) closeSubPage()
+                    runtime.currentTab = TAB_DIAG
+                    tab = PhoneTab.Me.ordinal
+                    sub = PhoneSubPage.Diagnostics
                 }
-                subFromRuntime && sub == PhoneSubPage.PlanDoc && !planDocOpen -> {
+                else -> {
+                    val targetTab = phoneTabFor(target) ?: PhoneTab.Me
+                    if (sub != null) closeSubPage()
+                    // closeSubPage 可能把 currentTab 复位到别的页签；这里以 target 为准。
+                    runtime.currentTab = target
+                    tab = targetTab.ordinal
                     sub = null
-                    subFromRuntime = false
                 }
             }
         }
@@ -242,7 +313,12 @@ fun PhoneApp(
 
         if (backHandler != null) {
             backHandler(sub != null || tab != PhoneTab.Today.ordinal) {
-                if (sub != null) closeSubPage() else tab = PhoneTab.Today.ordinal
+                if (sub != null) {
+                    closeSubPage()
+                } else {
+                    tab = PhoneTab.Today.ordinal
+                    runtime.currentTab = TAB_TASKS
+                }
             }
         }
 
@@ -256,7 +332,11 @@ fun PhoneApp(
                     PhoneBottomBar(
                         current = tab,
                         hasUnreadChat = runtime.hasUnreadChat,
-                        onSelect = { next -> closeSubPage(); tab = next },
+                        onSelect = { next ->
+                            closeSubPage()
+                            tab = next
+                            runtime.currentTab = runtimeTabFor(PhoneTab.entries[next])
+                        },
                     )
                 },
             ) { inner ->
@@ -292,7 +372,13 @@ fun PhoneApp(
                                 PhoneTab.Plan -> PlanPage(runtime)
                                 PhoneTab.Chat -> ChatPage(runtime)
                                 PhoneTab.Knowledge -> KnowledgePage(runtime, startTab = startKnowledgeTab, startGraphMode = startGraphMode, startNoteId = startNoteId)
-                                PhoneTab.Me -> MePage(runtime, onOpen = { sub = it })
+                                PhoneTab.Me -> MePage(
+                                    runtime,
+                                    onOpen = { page ->
+                                        sub = page
+                                        runtime.currentTab = runtimeTabForSubPage(page)
+                                    },
+                                )
                             }
                         }
                     }

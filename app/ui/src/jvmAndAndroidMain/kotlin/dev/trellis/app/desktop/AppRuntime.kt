@@ -3428,17 +3428,18 @@ class AppRuntime private constructor() {
                 proposePractice = { exerciseId, title, detail -> autonomyProposePractice(exerciseId, title, detail) },
                 rest = { autonomyRested = true },
             )
-            // 手机上「看」可以，「动手」不行：截屏/点击/按键/打字在安卓沙箱里没有对应能力，
-            // 四条工具留在清单里只会让模型挑一个注定失败的动作，然后空跑一轮。
-            // 所以按平台裁剪工具清单与说明 —— 不是改文案，是不给它做不到的选项。
+            // 手机上「看」和「切页」可以，「动手」不行：截屏/点击/按键/打字在安卓沙箱里
+            // 没有对应能力，留在清单里只会让模型挑一个注定失败的动作，然后空跑一轮。
+            // open_tab 只是改宿主页签，不需要任何安卓权限，必须保留 —— 否则 AI 连
+            // “切到计划页看看”都做不到。
             val mobile = !HostPlatform.isDesktop
             val screenToolList = if (mobile) {
-                screenTools.all.filter { it.name == "describe_screen" }
+                screenTools.all.filter { it.name == "describe_screen" || it.name == "open_tab" }
             } else {
                 screenTools.all
             }
             val screenGuidance = if (mobile) {
-                "<how_to_see>\n手机上只能看，不能点：describe_screen 可用；截屏/点击/按键/打字在这台设备上不存在，" +
+                "<how_to_see>\n手机上只能看和切页：describe_screen、open_tab 可用；截屏/点击/按键/打字在这台设备上不存在，" +
                     "不要调用，也不要承诺「我帮你点了」。需要用户动手时，把动作写成一句话让他自己做。\n</how_to_see>"
             } else {
                 screenTools.guidance

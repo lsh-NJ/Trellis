@@ -101,8 +101,6 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     val tokens = LocalTrellisTokens.current
     val store = runtime.knowledgeStore
     val metaStore = remember(runtime) { ConceptMetaStore(runtime.home) }
-    // 图建议（G1）与网络视图共用同一个缓存文件；整理完一篇顺手写进去，图那边下次打开就能看到「建议」。
-    val graphStore = remember(runtime) { KnowledgeGraphStore(store.home, runtime.clock) }
     val clock = runtime.clock
     // 页面根保持一个兜底焦点，键盘事件才有接收者；编辑器组成后再把焦点交给它。
     val pageFocus = remember { FocusRequester() }
@@ -231,65 +229,10 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     }
 
     /**
-     * 抽取/补全结果写回它所属的那篇笔记。
-     *
-     * 抽取在后台跑（2.5s 防抖 + 一次模型调用），期间用户可能已经切到别的笔记——
-     * 所以不能拿「当前 loaded」当目标，否则会把 A 的概念写到 B 上。当前仍停在这篇才同步界面状态。
-     */
-    fun applyExtracted(
-        id: String,
-        base: KnowledgeNote,
-        nextBody: String = base.body,
-    ): Boolean {
-        val updated = synchronizeConceptMembership(
-            base.copy(body = nextBody, updatedAt = clock.nowMs()),
-            currentIdentities(),
-        )
-        if (!store.save(updated)) {
-            message = "保存失败：写不进 " + store.notesDir.absolutePath
-            return false
-        }
-        notes = store.list()
-        if (selectedId == id && loaded?.id == id) {
-            loaded = updated
-            savedAtMs = updated.updatedAt
-            // 正文补全只在用户没接着改的时候同步回编辑缓冲，避免盖掉刚打的字。
-            if (nextBody != base.body && body == base.body) {
-                body = nextBody
-                revision++
-            }
-        }
-        if (selectedId == id) runtime.knowledgeNoteId = id
-        return true
-    }
-
-    /**
-     * 把「整理这篇笔记」顺带得到的图建议写进 `graph.cache.json`（G1，设计 §6.1）。
-     *
-     * 建议不是事实：不建分类、不改归属；用户在网络视图里确认后才写 `graph.user.json`。
-     * 写失败也不影响笔记整理结果——图那边最多看不见这条建议。
-     */
-    fun persistGraphSuggestions(noteId: String, bodyHash: String, suggestions: NoteGraphSuggestions) {
-        val cache = graphStore.loadCache()
-        val next = cache.noteSuggestions + (noteId to AiNoteSuggestions(
-            bodyHash = bodyHash,
-            categories = suggestions.categories,
-            relations = suggestions.relations,
-        ))
-        graphStore.saveCache(
-            cache.copy(
-                noteSuggestions = next,
-                promptVersion = GRAPH_PROMPT_VERSION,
-                updatedAt = clock.nowMs(),
-            ),
-        )
-    }
-
-    /**
      * 用户点页头「AI 整理」时整理这一篇：抽概念 + 补空位（保存仍然自动，互不触发）。
      *
-     * 只在「人写的内容真的变了」时才调模型——比较基准见 [bodyForAiComparison]：
-     * AI 补全、删/加 `[[概念]]` 标记都不算正文变化，所以不会反复解析。
+     * 真正的业务副作用在共享的 [organizeKnowledgeNote] 里；这里只负责页面状态：
+     * 取消上一轮、同步编辑缓冲、把结果消息显示出来。
      */
     fun organizeNote(id: String, force: Boolean = false) {
         val note = store.read(id) ?: return
@@ -313,192 +256,31 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         aiJob?.cancel()
         aiJob = scope.launch {
             extracting = true
-            // 长笔记按标题结构切段（标题 1 > 标题 2 > 本段正文），每段带上自己的章节路径。
-            val chunks = extractionChunks(note.body)
-            if (chunks.isEmpty()) {
-                extracting = false
-                message = "没有可整理的正文（表格不计入）"
-                return@launch
-            }
-            // 整篇标题树（缩进）一起给模型：建图建议优先沿用作者自己的章节名。
-            val headings = outlinePromptLines(parseOutline(note.body))
-            // 前缀一致性：按概念 mention 所在行找章节，盖到候选上；同一节的多段（甚至普通分段）
-            // 都得到同一份 sectionPath，合并按「路径 + 名字」去重。
-            val bodyLines = note.body.split('\n')
-            val anchors = sectionAnchors(scanHeadingLines(note.body))
-            fun sectionPathFor(candidate: ConceptCandidate, chunk: ExtractionChunk): List<String> {
-                val mention = candidate.mention.ifBlank { candidate.name }
-                if (mention.isNotBlank()) {
-                    for (line in chunk.startLine..minOf(chunk.endLine, bodyLines.lastIndex)) {
-                        if (bodyLines[line].contains(mention)) return sectionAt(anchors, line)
-                    }
-                }
-                return chunk.sectionPath
-            }
-            val raws = ArrayList<String>()
-            val parsedResults = ArrayList<ExtractionResult>()
-            for ((index, chunk) in chunks.withIndex()) {
-                // 空位只送这一段里的：否则模型会凭标签猜后面几段的空位。
-                val chunkSlots = slots.filter { it.lineIndex in chunk.startLine..chunk.endLine }
-                val raw = try {
-                    client.complete(
-                        buildKnowledgeExtractionMessages(
-                            note.title,
-                            chunk.text,
-                            note.concepts,
-                            chunkSlots,
-                            headings = headings,
-                            chunkIndex = index,
-                            chunkCount = chunks.size,
-                            contextPath = chunk.contextPath,
-                            continued = chunk.continued,
-                            truncated = chunk.truncated,
-                            headingPrefix = chunk.headingPrefix,
-                        ),
-                    )
-                } catch (cancelled: CancellationException) {
-                    extracting = false
-                    throw cancelled
-                } catch (failed: Exception) {
-                    null
-                }
-                if (raw != null) {
-                    raws += raw
-                    val parsed = parseExtractionResult(raw)
-                    parsedResults += parsed.copy(
-                        candidates = parsed.candidates.map {
-                            it.copy(sectionPath = sectionPathFor(it, chunk))
-                        },
-                    )
-                }
-            }
-            if (raws.isEmpty()) {
-                extracting = false
-                message = if (slots.isEmpty()) {
-                    "AI 整理失败，不影响笔记保存；可以稍后重试或在笔记里手动添加概念"
-                } else {
-                    "AI 补全失败，空位原样保留；可以稍后重试"
-                }
-                return@launch
-            }
-            val merged = mergeExtractionResults(parsedResults)
-            // 统一分析只在同一节内跑：跨节同名概念（两处「去重」）不该被合成一条。
-            // 段落模式不跑：每段已经很短，且段落数可能上百，逐节再调一次不划算。
-            suspend fun consolidate(group: List<ConceptCandidate>): List<ConceptCandidate> {
-                if (group.size <= 1) return group
-                val consolidatedRaw = try {
-                    client.complete(buildConceptConsolidationMessages(note.title, group))
-                } catch (cancelled: CancellationException) {
-                    extracting = false
-                    throw cancelled
-                } catch (failed: Exception) {
-                    null
-                }
-                return applyConsolidatedCandidates(
-                    group,
-                    consolidatedRaw?.let(::parseConceptCandidates).orEmpty(),
-                )
-            }
-            val paragraphMode = chunks.any { it.paragraph }
-            val candidates = if (!paragraphMode && merged.candidates.size > 1) {
-                val consolidated = ArrayList<ConceptCandidate>()
-                for (group in merged.candidates.groupBy { it.sectionPath }.values) {
-                    consolidated += consolidate(group)
-                }
-                consolidated
-            } else {
-                merged.candidates
-            }
-            extracting = false
-            val result = merged.copy(candidates = candidates)
-            val current = store.read(id) ?: return@launch
-            // 调模型期间人又改了：这轮结果作废，等下次点「AI 整理」再跑（不覆盖新内容）。
-            if (bodyForAiComparison(current.body) != bodyForAiComparison(note.body)) return@launch
-            val filled = applyAiFills(current.body, alignAiFills(slots, result.fills))
-            // 抽到的概念在正文第一次出现处包成 [[概念]]：标记才是「本文概念」的唯一来源，
-            // frontmatter 的 concepts 只是按标注重算出来的缓存（见 synchronizeConceptMembership）。
-            val markedBody = markConceptAnnotations(filled.body, result.candidates)
-            aiBaselines[id] = bodyForAiComparison(markedBody)
-            val next = synchronizeConceptMembership(
-                current.copy(body = markedBody),
-                currentIdentities(),
-            )
-            // 概念/正文有没有真的变：没变就不写盘、不发消息；但「笔记能不能完成计划节点」照样判一次
-            // （常见情形：这篇已经有概念了，这次只是又补了几句正文）。
-            val extractedChanged = next.concepts != current.concepts || markedBody != current.body
-            if (extractedChanged) {
-                // mention 在正文里找不到的候选已经被丢掉了，别在概念库里留下没有出处的定义。
-                val keptCandidates = retainedCandidates(markedBody, result.candidates, currentIdentities())
-                metaStore.fillMissing(
-                    candidateDefinitions(keptCandidates) + fillDefinitions(result.fills),
-                )
-                candidateAliases(keptCandidates).forEach { (name, aliases) ->
-                    metaStore.mergeAliases(name, aliases)
-                }
-            }
-            // 笔记整理完，顺手判断能不能完成本周的计划节点：失败不影响笔记，没有候选或正文太短就跳过。
             try {
-                extracting = true
-                val planCandidates = runtime.planLinkWeekCandidates()
-                if (shouldAttemptPlanLink(markedBody, planCandidates)) {
-                    val judgments = parsePlanLinkJudgments(
-                        client.complete(
-                            buildPlanLinkMessages(
-                                noteTitle = note.title,
-                                body = markedBody,
-                                candidates = selectPlanLinkCandidates(markedBody, planCandidates),
-                            ),
-                        ),
-                    )
-                    val completions = validatePlanLinkJudgments(
-                        body = markedBody,
-                        candidates = planCandidates,
-                        judgments = judgments,
-                        blocked = runtime.autoCompletionBlocked(),
-                    )
-                    if (completions.isNotEmpty()) {
-                        runtime.autoCompletePlanNodes(id, note.title, completions)
+                val result = organizeKnowledgeNote(
+                    runtime = runtime,
+                    store = store,
+                    metaStore = metaStore,
+                    id = id,
+                    client = client,
+                )
+                if (result.message.isNotBlank()) message = result.message
+                val latest = result.note ?: store.read(id) ?: return@launch
+                aiBaselines[id] = bodyForAiComparison(latest.body)
+                if (!result.changed) return@launch
+                notes = store.list()
+                if (selectedId == id) {
+                    loaded = latest
+                    savedAtMs = latest.updatedAt
+                    runtime.knowledgeNoteId = id
+                    // 正文补全只在用户没接着改的时候同步回编辑缓冲，避免盖掉刚打的字。
+                    if (body == note.body) {
+                        body = latest.body
+                        revision++
                     }
                 }
-            } catch (cancelled: CancellationException) {
-                extracting = false
-                throw cancelled
-            } catch (failed: Exception) {
-                // 联动失败不写消息：笔记自身的整理结果照常提示。
             } finally {
                 extracting = false
-            }
-            if (!extractedChanged) return@launch
-            if (!applyExtracted(id, current, markedBody)) return@launch
-            // 顺手解析图建议（与概念/补全同一次调用，不额外花钱）；分段时逐段解析再合并。
-            val graphSuggestions = mergeNoteGraphSuggestions(
-                raws.map { chunkRaw ->
-                    parseNoteGraphSuggestions(
-                        raw = chunkRaw,
-                        noteConceptNames = next.concepts,
-                        body = markedBody,
-                        now = clock.nowMs(),
-                    )
-                },
-            )
-            persistGraphSuggestions(
-                noteId = id,
-                bodyHash = noteBodyHash(current.copy(body = markedBody)),
-                suggestions = graphSuggestions,
-            )
-            val conceptsAdded = next.concepts.size - current.concepts.size
-            val chunkNote = if (chunks.size > 1) "（长笔记分 " + chunks.size + " 段整理）" else ""
-            val graphNote = if (graphSuggestions.categories.isEmpty() && graphSuggestions.relations.isEmpty()) {
-                ""
-            } else {
-                "；生成了 " + (graphSuggestions.categories.size + graphSuggestions.relations.size) +
-                    " 条建图建议，去「网络」页确认"
-            }
-            message = if (filled.applied.isNotEmpty()) {
-                "AI 补全 " + filled.applied.size + " 处（绿引号标记，点 × 可删），整理了 " +
-                    conceptsAdded + " 个概念" + chunkNote + graphNote
-            } else {
-                "AI 整理了 " + conceptsAdded + " 个概念（点 × 可删除）" + chunkNote + graphNote
             }
         }
     }

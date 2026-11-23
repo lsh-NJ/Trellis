@@ -23,6 +23,15 @@ fun dayOf(ms: Long): LocalDate = Instant.ofEpochMilli(ms).atZone(zone).toLocalDa
 
 fun startOfDayMs(date: LocalDate): Long = date.atStartOfDay(zone).toInstant().toEpochMilli()
 
+/**
+ * 某一天的截止时刻：23:59:59.999。
+ *
+ * 任务 dueAt 表示“这一天结束前”，不是“这一天开始”；用 00:00 写入的话，
+ * 用户刚选完「今天」就会在对账时被当成逾期。和桌面 `DueDates.endOfDayMs` 同一口径。
+ */
+fun endOfDayMs(date: LocalDate): Long =
+    date.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
+
 fun parseDay(raw: String?): LocalDate? =
     raw?.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
 

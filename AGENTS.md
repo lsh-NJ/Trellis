@@ -12,7 +12,7 @@
 三种插件轨道并存（内置 Kotlin / JSON 声明式 / JS 脚本）；一个 **AI 插件管理员**常驻对话页，替用户创建、修改、编排插件与界面。
 
 - 真实运行形态：**桌面端（Compose Multiplatform, JVM）**，`:app:desktop`。
-- Android 只在设计文档里有位置，代码还没落地——看到 `androidJvm`/KMP 配置不代表能跑。
+- Android 壳在 `:app:mobile`（共享运行时 + 手机界面，见 `docs/mobile.md`）；本机没有 Android SDK，日常仍以桌面开发为主，手机改动必须显式标注“未真机验证”。
 - 移动端合规、跨平台热插拔的完整调研见 `docs/plugin-hotplug-path.md`。
 
 ---
@@ -117,7 +117,7 @@ Set-Location C:\Users\breakM\Desktop\work\Trellis
 | 给 AI 的工具：排版/看卡片 | `app/desktop/.../LayoutTools.kt` |
 | 给 AI 的工具：颜色/密度/主题/单卡样式 | `app/desktop/.../UiStyleTools.kt` |
 | 给 AI 的工具：截图/描述界面/点击/打字/按键 | `app/desktop/.../ScreenTools.kt` |
-| 网络调研（DeepSeek 官方 Search/Fetch，用于 `research_plan`） | `app/ui/.../WebResearch.kt`（`DeepSeekWebResearch` 实现 `ResearchGateway`：`/v1/tools/search` 搜 3 组 query、`/v1/tools/fetch` 读前 2 篇正文；失败降级为空；`AppRuntime.sendChat` 用 `llm.json` 的 key 构造，测试用假网关） |
+| 网络调研（DeepSeek 官方 Search/Fetch，用于 `research_plan`） | `app/ui/.../WebResearch.kt` + `DeepSeekWebResearch.kt`（共享实现 `ResearchGateway`：`/v1/tools/search` 搜 3 组 query、`/v1/tools/fetch` 读前 2 篇正文；桌面走 `java.net.http`、Android 走 `HttpURLConnection`，都经 `:net` 的 `httpPostJson`；失败降级为空；`AppRuntime.sendChat` 用 `llm.json` 的 key 构造，测试用假网关） |
 | 给 AI 的工具：搜 B 站学习资源、拿分集目录、把分集建成待办 | `app/desktop/.../BilibiliTools.kt`；HTTP/WBI 签名在 `BilibiliClient.kt`（只读元数据，不下载不播放） |
 | 模型 API 的「一键导入」（设置页一行 + 对话框） | `app/desktop/.../LlmImportDialog.kt`；解析与落盘 `ai/.../LlmImport.kt`、`ai/.../LlmConfigLoader.kt`（`save`/`fromFile`/`source`）；配置在 `<home>/llm.json`，**导入后立即生效**（客户端每次发消息按配置新建） |
 | 给 AI 的工具：读/维护学习计划（排下周、勾节点、顺延、复盘） | `app/desktop/.../PlanAdminTools.kt`（6 只，写操作要 confirmed）；系统周节奏在 `features/learning-process/.../PlanAdvance.kt` |

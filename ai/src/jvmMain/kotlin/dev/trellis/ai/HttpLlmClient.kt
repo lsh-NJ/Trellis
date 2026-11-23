@@ -13,22 +13,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.addJsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
-import kotlinx.serialization.json.putJsonObject
 
 /**
  * OpenAI 兼容的 `/chat/completions` 客户端。
@@ -84,8 +69,6 @@ class HttpLlmClient(
         .connectTimeout(Duration.ofSeconds(20))
         .build(),
 ) : LlmClient {
-
-    private val json = Json { ignoreUnknownKeys = true }
 
     /**
      * 要不要在请求体里带 `thinking={"type":"enabled"}`。
@@ -286,101 +269,23 @@ class HttpLlmClient(
         messages: List<LlmMessage>,
         stream: Boolean,
         jsonMode: Boolean,
-    ): String {
-        return buildJsonObject {
-            put("model", config.model)
-            put("temperature", temperature)
-            put("stream", stream)
-            if (jsonMode) {
-                // 让接口保证输出是合法 JSON。
-                // 注意：开了它还必须 (a) prompt 里出现 json 这个词，
-                // (b) 给足 max_tokens，否则会被截断成半截 JSON。
-                put("response_format", buildJsonObject { put("type", "json_object") })
-            }
-            put("max_tokens", maxTokens)
-            if (thinkingEnabled) {
-                put("thinking", buildJsonObject { put("type", "enabled") })
-            }
-            putJsonArray("messages") {
-                for (message in messages) {
-                    addJsonObject {
-                        put("role", message.role.name.lowercase())
-                        if (message.images.isEmpty()) {
-                            // 没有图片时保持老样子（纯字符串），别为视觉把文本链路也改了。
-                            put("content", message.content)
-                        } else {
-                            putJsonArray("content") {
-                                if (message.content.isNotBlank()) {
-                                    addJsonObject {
-                                        put("type", "text")
-                                        put("text", message.content)
-                                    }
-                                }
-                                for (url in message.images) {
-                                    addJsonObject {
-                                        put("type", "image_url")
-                                        putJsonObject("image_url") { put("url", url) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }.toString()
-    }
+    ): String = LlmProtocol.requestBody(
+        config = config,
+        messages = messages,
+        stream = stream,
+        jsonMode = jsonMode,
+        temperature = temperature,
+        maxTokens = maxTokens,
+        thinkingEnabled = thinkingEnabled,
+    )
 
-    /**
-     * 从 `choices[0].message` 里取正文与思考。
-     *
-     * 正文在 `content`；开了思考的模型（DeepSeek）另给 `reasoning_content`。
-     * 有些服务会在 content 里再套一层 JSON（比如强制 JSON 模式），
-     * 那也不影响这里 —— 外层解析出来是字符串，交给 [JsonExtraction] 就行。
-     */
-    private fun extractReply(raw: String): LlmReply {
-        val root = json.parseToJsonElement(raw).jsonObject
-        val choices = root["choices"] as? JsonArray
-        if (choices.isNullOrEmpty()) {
-            throw LlmException("模型返回里没有 choices：" + raw.take(300))
-        }
-        val message = choices[0].jsonObject["message"] as? JsonObject
-            ?: throw LlmException("模型返回里没有 message：" + raw.take(300))
-        val contentElement = message["content"]
-            ?: throw LlmException("模型返回里没有 content：" + raw.take(300))
-        // 视觉模型有时把 content 回成 [{type:"text", text:"..."}]，这里摊平。
-        // DeepSeek 的 JSON 模式偶尔会返回空内容（官方文档承认了这一点），
-        // 返回空串而不是抛异常：让重试循环把它当成「没给出 JSON」再问一次。
-        val content = flattenText(contentElement) ?: ""
-        val reasoning = message["reasoning_content"]?.jsonPrimitive?.contentOrNull
-            ?.takeIf { it.isNotBlank() }
-        return LlmReply(content = content, reasoning = reasoning)
-    }
+    /** 解析完整回复；线路格式见 [LlmProtocol]。 */
+    private fun extractReply(raw: String): LlmReply = LlmProtocol.extractReply(raw)
 
-    /** SSE 分片：正文 `choices[0].delta.content` 与思考 `delta.reasoning_content`。 */
-    private data class SseDelta(val content: String?, val reasoning: String?)
+    /** 解析一个 SSE 分片；线路格式见 [LlmProtocol]。 */
+    private fun extractDelta(raw: String): LlmProtocol.SseDelta? = LlmProtocol.extractDelta(raw)
 
-    /** 首包/尾包可能只有其中一种，缺的那个给 null 让调用方跳过。 */
-    private fun extractDelta(raw: String): SseDelta? {
-        val root = json.parseToJsonElement(raw).jsonObject
-        val choices = root["choices"] as? JsonArray ?: return null
-        val first = choices.firstOrNull()?.jsonObject ?: return null
-        val delta = first["delta"] as? JsonObject ?: return null
-        return SseDelta(
-            content = flattenText(delta["content"]),
-            reasoning = flattenText(delta["reasoning_content"]),
-        )
-    }
-
-    /** content 可能是字符串，也可能是 `[{type:"text", text:"..."}]` 数组；空数组算没有。 */
-    internal fun flattenText(element: JsonElement?): String? = when (element) {
-        // JSON null 也是 JsonPrimitive，`.content` 会返回字符串 "null"；
-        // 开思考后首批分片的 content 就是 null，必须显式挡掉，否则每个思考分片都会往正文塞一个 "null"。
-        null, is JsonNull -> null
-        is JsonArray -> element.mapNotNull { part ->
-            (part as? JsonObject)?.get("text")?.let(::flattenText)
-        }.joinToString("").ifEmpty { null }
-        is JsonPrimitive -> element.contentOrNull
-        else -> null
-    }
+    /** 兼容旧测试的入口；实际实现只在 [LlmProtocol]。 */
+    internal fun flattenText(element: JsonElement?): String? = LlmProtocol.flattenText(element)
 }
 

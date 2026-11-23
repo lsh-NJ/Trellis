@@ -41,10 +41,14 @@
 - 数字与小标用 IBM Plex Mono，大标题用 Barlow Condensed，正文系统字体。
 - 复用组件在 `PhoneKit.kt`：`CardBox / SectionLabel / PhoneButton / PhoneField / BigStat / Pill / Segmented / ChipRow / SubPageBar / EmptyState / CheckCircle / InfoRow / DividerLine / SheetHeading`。**先在 PhoneKit 里找，找不到再新写。**
 
-## 3. 平台差异（就这几处）
+## 3. 平台差异（主要就这几处）
 
 | 能力 | 桌面 | 安卓 |
 |---|---|---|
+| LLM 客户端 | `java.net.http` | `HttpURLConnection`；请求体/SSE 解析共用 `LlmProtocol` |
+| 调研网关 | `:net` 的 `java.net.http` POST | `:net` 的 `HttpURLConnection` POST；解析共用 `DeepSeekWebResearch` |
+| SQLite | `sqlite-jdbc` | SQLDroid；SQL 不使用 UPSERT / JSON1 等 Android 8/9 不支持的语法 |
+| 页签状态 | `runtime.currentTab` 是唯一来源 | 底部页签与 `runtime.currentTab` 双向同步 |
 | `HostPlatform.copyToClipboard` | AWT 剪贴板 | `ClipboardManager`（Context 由 `MainActivity` 注入） |
 | `decodeImage` | Skia | `BitmapFactory` |
 | `chooseExportFile` | 系统保存面板 | 应用 `exports/` 目录 |
@@ -56,7 +60,8 @@
 | `Notifier.platformFactory` | 不设，回落 `SystemNotifier` | 壳在 `onCreate` 里设成安卓实现 |
 
 **AI 工具按平台裁剪**：手机上 `take_screenshot / click / press_key / type_text` 不进工具清单，
-`describe_screen` 保留 —— 工具在清单里但能力不存在，模型会挑中它然后空跑一轮。
+`describe_screen` 与 `open_tab` 保留 —— 前者只读界面，后者只是切页，都不需要安卓权限；
+截屏/点击这类能力不存在，留在清单里只会让模型空跑一轮。
 
 ## 4. 构建 / 预览 / 验收
 
@@ -139,7 +144,10 @@
 7. **release 用的是仓库内的演示密钥**：`app/mobile/trellis-release.jks` 与根目录
    `keystore.properties`（明文口令）。`.gitignore` 已经排除两者，但上架前必须换成自己的密钥，
    并把口令移出版本控制 —— 任何人拿到仓库都能出可安装的 release 包。
-8. **无障碍只做了一部分**：`contentDescription` 共 12 处（ChatPage / MePage / PhoneKit / PlanPage），
+8. **Android 侧协议/SQL 仍缺真机回归**：LLM 请求体、调研 POST、活动库 `INSERT OR IGNORE + UPDATE`
+   已经按 minSdk 26 的 SQLite 语法改过，但本机没有 Android SDK，未做 Android 8/9 真机验证；
+   `HttpLlmClient` 协议目前由 `:ai:jvmTest` 的共享 `LlmProtocolTest` 间接覆盖。
+9. **无障碍只做了一部分**：`contentDescription` 共 12 处（ChatPage / MePage / PhoneKit / PlanPage），
    `TodayPage`、`KnowledgePage`、`KnowledgeGraphPage`、`PluginsPage` 还没标；TalkBack 实测、
    大字号下 48dp 控件会不会撑破，都没验。
 

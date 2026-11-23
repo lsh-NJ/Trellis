@@ -185,6 +185,8 @@ class PhoneScreenContractTest {
             Entry("roundIsUndone", "撤销这一轮"),
             Entry("stopChat", "停止生成"),
             Entry("copyToClipboard", "复制这一段"),
+            Entry("pendingChatPrompt", "从插件/管家带过来的草稿", Kind.REFERENCE),
+            Entry("takePendingChatPrompt", "取走草稿后清空"),
             // 知识
             Entry("assignConcept", "改概念归属"),
             Entry("renameCategory", "重命名分类"),
@@ -244,6 +246,10 @@ class PhoneScreenContractTest {
             // 我的页：清除数据、管家三开关
             Entry("clearData", "清除数据（按范围）"),
             Entry("updateStewardSettings", "写管家设置（自动采纳/每日上限/每周排周）"),
+            Entry("pendingDelete", "删除任务的撤销账本", Kind.REFERENCE),
+            Entry("undoDelete", "撤销删除任务"),
+            Entry("runtimeTabFor", "手机页签写回 runtime.currentTab", Kind.REFERENCE),
+            Entry("phoneTabFor", "runtime.currentTab 映射回手机页签", Kind.REFERENCE),
             Entry("autoAdopt", "自动采纳开关字段", Kind.REFERENCE),
             Entry("weeklyPlan", "每周自动排周计划字段", Kind.REFERENCE),
             Entry("stewardAutoAdoptedToday", "今天已自动采纳 N 条", Kind.REFERENCE),
@@ -264,6 +270,10 @@ class PhoneScreenContractTest {
         assertTrue(
             "screenTools.all.filter" in runtime,
             "AI 工具清单不再按平台裁剪 —— 手机上会重新出现截屏/点击这些做不到的工具",
+        )
+        assertTrue(
+            "it.name == \"describe_screen\" || it.name == \"open_tab\"" in runtime,
+            "手机端把 open_tab 也裁掉了；它只是切页，不需要截屏权限",
         )
     }
 

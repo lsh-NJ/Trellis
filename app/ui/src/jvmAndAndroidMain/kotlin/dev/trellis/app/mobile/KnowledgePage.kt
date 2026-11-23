@@ -51,6 +51,7 @@ import dev.trellis.app.desktop.markConceptAnnotations
 import dev.trellis.app.desktop.mergeExtractionResults
 import dev.trellis.app.desktop.outlinePromptLines
 import dev.trellis.app.desktop.parseExtractionResult
+import dev.trellis.app.desktop.organizeKnowledgeNote
 import dev.trellis.app.desktop.parseOutline
 import dev.trellis.app.desktop.scanHeadingLines
 import dev.trellis.app.desktop.sectionAnchors
@@ -441,11 +442,23 @@ private fun NoteDetail(
                                 }
                                 organizing = true
                                 scope.launch {
-                                    message = organizeNote(runtime, store, metaStore, note, client)
-                                    loaded = store.read(noteId)
-                                    title = loaded?.title.orEmpty()
-                                    body = loaded?.body.orEmpty()
-                                    organizing = false
+                                    try {
+                                        val result = organizeKnowledgeNote(
+                                            runtime = runtime,
+                                            store = store,
+                                            metaStore = metaStore,
+                                            id = noteId,
+                                            client = client,
+                                        )
+                                        message = result.message
+                                        if (result.changed) {
+                                            loaded = result.note ?: store.read(noteId)
+                                            title = loaded?.title.orEmpty()
+                                            body = loaded?.body.orEmpty()
+                                        }
+                                    } finally {
+                                        organizing = false
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -508,90 +521,6 @@ private fun NoteDetail(
             }
         }
     }
-}
-
-/**
- * 「保存并整理」：抽概念 + 补空位 + 在正文里标 `[[概念]]`。
- *
- * 分段送模型（长笔记按标题切），失败不写盘。返回一句给人看的结果。
- */
-private suspend fun organizeNote(
-    runtime: AppRuntime,
-    store: KnowledgeStore,
-    metaStore: ConceptMetaStore,
-    note: KnowledgeNote,
-    client: dev.trellis.ai.LlmClient,
-): String {
-    if (note.body.isBlank()) return "正文是空的，没什么可整理"
-    val slots = findAiFillSlots(note.body)
-    val chunks = extractionChunks(note.body)
-    if (chunks.isEmpty()) return "没有可整理的正文（表格不计入）"
-    val headings = outlinePromptLines(parseOutline(note.body))
-    val bodyLines = note.body.split('\n')
-    val anchors = sectionAnchors(scanHeadingLines(note.body))
-    fun sectionPathFor(candidate: dev.trellis.app.desktop.ConceptCandidate, chunk: dev.trellis.app.desktop.ExtractionChunk): List<String> {
-        val mention = candidate.mention.ifBlank { candidate.name }
-        if (mention.isNotBlank()) {
-            for (line in chunk.startLine..minOf(chunk.endLine, bodyLines.lastIndex)) {
-                if (bodyLines[line].contains(mention)) return sectionAt(anchors, line)
-            }
-        }
-        return chunk.sectionPath
-    }
-    val raws = ArrayList<String>()
-    val parsedResults = ArrayList<ExtractionResult>()
-    for ((index, chunk) in chunks.withIndex()) {
-        // 分段送模型时，空位 id 仍然按整篇的行号算：模型看到的「slot@12」在主笔记里也是第 12 行。
-        val chunkSlots = slots.filter { it.lineIndex in chunk.startLine..chunk.endLine }
-        val raw = runCatching {
-            client.complete(
-                buildKnowledgeExtractionMessages(
-                    title = note.title,
-                    body = chunk.text,
-                    existing = note.concepts,
-                    slots = chunkSlots,
-                    headings = headings,
-                    chunkIndex = index,
-                    chunkCount = chunks.size,
-                    contextPath = chunk.contextPath,
-                    continued = chunk.continued,
-                    truncated = chunk.truncated,
-                    headingPrefix = chunk.headingPrefix,
-                ),
-            )
-        }.getOrNull() ?: continue
-        raws += raw
-        val parsed = parseExtractionResult(raw)
-        parsedResults += parsed.copy(
-            candidates = parsed.candidates.map { it.copy(sectionPath = sectionPathFor(it, chunk)) },
-        )
-    }
-    if (raws.isEmpty()) return "AI 整理失败，不影响笔记保存；可以稍后重试"
-    val merged = mergeExtractionResults(parsedResults)
-
-    val filled = applyAiFills(note.body, alignAiFills(slots, merged.fills))
-    val identitiesForRetain = (
-        metaStore.identities() + note.concepts.map { ConceptIdentity(it) } +
-            merged.candidates.map { ConceptIdentity(it.name, it.aliases) }
-        ).distinctBy { it.name }
-    val kept = retainedCandidates(filled.body, merged.candidates, identitiesForRetain)
-    val marked = markConceptAnnotations(filled.body, kept)
-
-    // 身份表：已有概念 + 这次新抽到的（含别名），这样正文里的别名能落到同一个规范名上。
-    val identities = (
-        metaStore.identities() + note.concepts.map { ConceptIdentity(it) } +
-            kept.map { ConceptIdentity(it.name, it.aliases) }
-        ).distinctBy { it.name }
-
-    val updated = synchronizeConceptMembership(
-        note.copy(body = marked, updatedAt = runtime.clock.nowMs()),
-        identities,
-    )
-    if (!store.save(updated)) return "保存失败：写不进 " + store.notesDir.absolutePath
-    // 概念定义写进概念库：网络视图的节点说明来自这里。
-    val definitions = kept.associate { it.name to it.definition }.filterValues { it.isNotBlank() }
-    if (definitions.isNotEmpty()) metaStore.fillMissing(definitions)
-    return "整理完成：概念 " + updated.concepts.size + " 个，补全 " + merged.fills.size + " 处空位"
 }
 
 /**

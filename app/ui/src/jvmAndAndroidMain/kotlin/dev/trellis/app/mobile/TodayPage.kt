@@ -84,6 +84,26 @@ fun TodayPage(runtime: AppRuntime) {
             item { SimulatedBanner(runtime) }
         }
 
+        // 删除撤销：runtime.delete 只挂 5 秒的 pendingDelete；桌面有撤销条，手机不能没有。
+        runtime.pendingDelete?.let { pending ->
+            item {
+                CardBox(padding = Gap.m) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "已删除「" + pending.task.title + "」",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        PhoneButton(
+                            "撤销",
+                            { scope.launch { runtime.undoDelete() } },
+                            filled = false,
+                        )
+                    }
+                }
+            }
+        }
+
         // 插件卡片：首页顶部与分区贡献。手机不砍这块，否则「插件化」在手机上就只剩个设置页。
         item {
             SlotArea(
@@ -499,13 +519,13 @@ private fun TaskDetailSheet(
             Spacer(Modifier.height(Gap.s))
             Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                 PhoneButton("今天", {
-                    scope.launch { setDue(runtime, task, startOfDayMs(runtime.clock.today())); onDismiss() }
+                    scope.launch { setDue(runtime, task, endOfDayMs(runtime.clock.today())); onDismiss() }
                 }, modifier = Modifier.weight(1f), filled = false)
                 PhoneButton("明天", {
-                    scope.launch { setDue(runtime, task, startOfDayMs(runtime.clock.today().plusDays(1))); onDismiss() }
+                    scope.launch { setDue(runtime, task, endOfDayMs(runtime.clock.today().plusDays(1))); onDismiss() }
                 }, modifier = Modifier.weight(1f), filled = false)
                 PhoneButton("下周", {
-                    scope.launch { setDue(runtime, task, startOfDayMs(runtime.clock.today().plusDays(7))); onDismiss() }
+                    scope.launch { setDue(runtime, task, endOfDayMs(runtime.clock.today().plusDays(7))); onDismiss() }
                 }, modifier = Modifier.weight(1f), filled = false)
                 PhoneButton("清空", {
                     scope.launch {
