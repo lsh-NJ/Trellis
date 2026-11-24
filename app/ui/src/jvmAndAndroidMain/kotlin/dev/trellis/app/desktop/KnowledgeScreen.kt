@@ -121,7 +121,9 @@ internal fun knowledgeSaveStatus(
         // 失败态优先级最高：只要缓冲没落盘，就不显示「已保存」。
         failure != null -> KnowledgeSaveStatus(failure, isError = true)
         !loaded -> KnowledgeSaveStatus("还没有选中笔记", isError = false)
-        dirty -> KnowledgeSaveStatus("编辑中…（自动保存）", isError = false)
+        // 改过还没落盘就说「未保存」（评审 D-24）：以前只写「编辑中…（自动保存）」，用户
+        // 看不出这一刻文件里其实还是旧内容；自动保存仍在跑（600ms 后落盘）。
+        dirty -> KnowledgeSaveStatus("未保存 · 自动保存中…", isError = false)
         savedLabel != null -> KnowledgeSaveStatus(savedLabel, isError = false)
         else -> KnowledgeSaveStatus("", isError = false)
     }
@@ -328,6 +330,14 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     // 才显示右栏。页头 chip 的高亮与点击都用这一份判定——以前 chip 读的是 visible、
     // 右栏读的是这个表达式，窄窗下就会出现「chip 亮了、右栏没展开」的假状态（评审 D-09）。
     val showSidebar = MarkdownSidebarState.visible && (!narrowRail || railOverride)
+    // 编辑器形态提前算：页头「格式」面板的能力判定与正文排版用的是同一份解析结果
+    // （平台在 JavaFX 起不来时还会回退单文本，真正的能力由编辑器自己的 SideEffect 纠正）。
+    val webviewActive = resolvePlatformEditorMode(runtime.uiPrefs.editorMode) == MARKDOWN_EDITOR_WEBVIEW
+    // 页头「格式」面板的命令通道（评审 D-07/D-13）：面板点命令 → 编辑器在光标处执行。
+    // 段落式（WebView）没有「从宿主插入」的桥，先声明不支持，挂上单文本编辑器后由它改成 true。
+    val formatBridge = remember(webviewActive) {
+        MarkdownFormatBridge().also { it.supportsFormatting = !webviewActive }
+    }
 
     var notes by remember { mutableStateOf(store.list()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -350,6 +360,12 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     var revealRange by remember { mutableStateOf<TextRange?>(null) }
     var revealToken by remember { mutableStateOf(0) }
     var shortcutsOpen by remember { mutableStateOf(false) }
+    // 页头「格式」面板是否展开（评审 D-07）：常驻入口，展开的是同一份命令表。
+    var formatOpen by remember { mutableStateOf(false) }
+    // 状态条的相对时间要跟着走（评审 D-24）：每 30 秒刷一次「现在」，否则「刚刚」会一直挂着。
+    var statusNowMs by remember { mutableStateOf(clock.nowMs()) }
+    // 页头禁用 chip 的悬停说明（评审 D-25）。
+    var headerHint by remember { mutableStateOf<String?>(null) }
     // 布局：左右两栏都能收起（宽度不记忆，每次进页面先都展开；目录宽度例外，见 MarkdownSidebarState）。
     var leftCollapsed by remember { mutableStateOf(false) }
     var collapsedOutline by remember { mutableStateOf(emptySet<Int>()) }
@@ -771,6 +787,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
 
     fun selectNote(id: String) {
         if (id == selectedId) return
+        // 切笔记清空上一轮的提示条（评审 D-26）：提示说的是上一篇的事，跟着跑到下一篇会误导。
+        message = null
         // 切笔记前先落盘：失败就拦下并给「重试保存 / 放弃并切换」，不静默丢缓冲（评审 D-03）。
         val select = { selectedId = id }
         val label = "切换到「" + displayTitle(notes.firstOrNull { it.id == id }?.title ?: "") + "」"
@@ -783,6 +801,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
      * 同样先过保存闸门：保存失败时不切走，等用户选重试或放弃。
      */
     fun openNote(noteId: String, start: Int = -1, end: Int = -1) {
+        // 和 selectNote 一样：换了笔记就清掉上一篇的提示条（评审 D-26）。
+        if (noteId != selectedId) message = null
         val open = {
             applyTabSwitch(KnowledgeTab.Notes)
             selectedId = noteId
@@ -1027,6 +1047,21 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         if (pendingTrashUndo == shown) pendingTrashUndo = null
     }
 
+    // 提示条统一 3–4 秒自动收起（评审 D-26）。删除撤销条是另一条独立通道，不受影响。
+    LaunchedEffect(message) {
+        val shown = message ?: return@LaunchedEffect
+        delay(KNOWLEDGE_NOTICE_TIMEOUT_MS)
+        if (message == shown) message = null
+    }
+
+    // 状态条的相对时间（评审 D-24）每 30 秒重算一次，页面闲置久了也不会一直显示「刚刚」。
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            statusNowMs = clock.nowMs()
+        }
+    }
+
     // 切页/关窗口时兜底：正在打的字不能留在内存里。
     // 真写不进去时 saveCurrent 会把标题 + 正文写成恢复草稿并记 app.log，不静默丢缓冲（P1）。
     DisposableEffect(Unit) {
@@ -1039,7 +1074,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         loaded = loaded != null,
         dirty = dirty,
         failure = saveFailure,
-        savedLabel = savedAtMs?.let { "已保存 · " + knowledgeTimeLabel(it, clock.zone) },
+        savedLabel = savedAtMs?.let { knowledgeSavedLabel(it, statusNowMs, clock.zone) },
         extracting = extracting,
     )
     val filteredNotes = remember(notes, query) {
@@ -1050,11 +1085,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             notes.filter { displayTitle(it.title).contains(keyword, ignoreCase = true) }
         }
     }
-    val messageIsProblem = message?.let {
-        it.startsWith("保存失败") || it.startsWith("删除失败") || it.startsWith("撤销失败") ||
-            it.startsWith("AI 整理失败") || it.startsWith("AI 补全失败") ||
-            it.startsWith("AI 没配置") || it.startsWith("导出失败")
-    } == true
+    // 提示条是不是错误：口径收进纯函数（评审 D-26），导入失败也走错误色。
+    val messageIsProblem = message?.let(::knowledgeMessageIsError) == true
 
     Box(
         modifier = modifier
@@ -1071,6 +1103,9 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                     true
                 } else if (event.key == Key.Escape && shortcutsOpen) {
                     shortcutsOpen = false
+                    true
+                } else if (event.key == Key.Escape && formatOpen) {
+                    formatOpen = false
                     true
                 } else if (command) {
                     when (event.key) {
@@ -1090,7 +1125,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             },
     ) {
         Column(Modifier.fillMaxSize()) {
-            // 页头固定：只留（目录、导出、菜单）；页面标题由左侧导航承担，这里不再重复。
+            // 页头固定：只留（AI 整理、格式、目录、导出、菜单）；页面标题由左侧导航承担，这里不再重复。
             // 标题和正文一起滚，所以这些按钮不能跟着正文跑。
             // 页面本身已经贴边（AppScreen 对 flush 页不再套 20dp），页头自己留 20dp。
             Row(
@@ -1099,6 +1134,16 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                 horizontalArrangement = Arrangement.End,
             ) {
                 if (tab == KnowledgeTab.Notes) {
+                    // 没有选中笔记时，依赖正文的动作 chip 一律禁用并在悬停时说明原因（评审 D-25），
+                    // 不再「看起来能点、点了静默无效」。
+                    val noteReady = loaded != null
+                    fun hoverHint(enabled: Boolean, hint: String): (Boolean) -> Unit = { hovered ->
+                        headerHint = when {
+                            hovered && !enabled -> hint
+                            headerHint == hint -> null
+                            else -> headerHint
+                        }
+                    }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1106,12 +1151,23 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                         EditorChip(
                             label = if (extracting) "整理中…" else "AI 整理",
                             active = extracting,
+                            enabled = noteReady,
+                            onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能让 AI 整理"),
                             onClick = {
                                 // 缓冲没存成时不整理：整理读的是磁盘上的文件，会拿旧内容当基线。
                                 if (persistNow() !is SaveOutcome.Failed) {
                                     selectedId?.let { id -> organizeNote(id, force = true) }
                                 }
                             },
+                        )
+                        // 常驻「格式」入口（评审 D-07）：点开是 MarkdownCommands 那唯一一份命令表，
+                        // 不再依赖「空文档时出现一次就消失」的提示。
+                        EditorChip(
+                            label = "格式",
+                            active = formatOpen,
+                            enabled = noteReady,
+                            onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能插入格式"),
+                            onClick = { formatOpen = !formatOpen },
                         )
                         EditorChip(
                             label = "目录",
@@ -1132,6 +1188,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                         EditorChip(
                             label = "导出",
                             active = false,
+                            enabled = noteReady,
+                            onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能导出"),
                             onClick = { exportCurrentNote() },
                         )
                         EditorChip(
@@ -1143,17 +1201,14 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                 }
             }
 
-            if (message != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    message!!,
-                    style = tokens.type.meta,
-                    color = if (messageIsProblem) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+            // 「格式」面板（评审 D-07）：内联在页头下方，不用浮层——段落式编辑器是重量级
+            // SwingPanel，Compose 浮层会被它盖住；内联面板两种编辑器都能看到。
+            if (formatOpen && tab == KnowledgeTab.Notes) {
+                Spacer(Modifier.height(8.dp))
+                MarkdownFormatPanel(
+                    bridge = formatBridge,
                     modifier = Modifier.padding(horizontal = 20.dp),
+                    onClose = { formatOpen = false },
                 )
             }
 
@@ -1319,8 +1374,6 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                         ) {
                             // 段落式（WebView）自己滚动，所以要「顶天立地」：标题下留一点、底栏上留一点，
                             // 高度吃满剩余空间；Compose 单文本框则跟着整页滚（需求：标题跟着正文走）。
-                            val webviewActive =
-                                resolvePlatformEditorMode(runtime.uiPrefs.editorMode) == MARKDOWN_EDITOR_WEBVIEW
                             val pageScroll = rememberScrollState()
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 Column(
@@ -1393,6 +1446,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                             bindings = runtime.markdownBindings,
                                             menuOpen = shortcutsOpen,
                                             onMenuClosed = { shortcutsOpen = false },
+                                            // 页头「格式」面板的命令通道（评审 D-07/D-13）。
+                                            formatBridge = formatBridge,
                                             onDeleteAiLine = { line ->
                                                 val next = removeAiBlockLine(body, line)
                                                 if (next != null) {
@@ -1414,8 +1469,10 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 Modifier.fillMaxWidth().padding(top = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                // 字符数口径写清楚（评审 D-24）；没有选中笔记时这里留空，
+                                // 「还没有选中笔记」只由右侧状态条说一次（评审 D-25 去重）。
                                 Text(
-                                    if (loaded == null) "还没有选中笔记" else body.length.toString() + " 字符",
+                                    if (loaded == null) "" else knowledgeCharCountLabel(body),
                                     style = tokens.type.caption,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 )
@@ -1521,6 +1578,26 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                     }
 }
             }
+        }
+
+        // 提示条与页头悬停说明都是浮层（评审 D-26/D-25）：不占布局，出现/消失不顶动正文。
+        message?.let { text ->
+            KnowledgeSnackbar(
+                text = text,
+                isError = messageIsProblem,
+                onDismiss = { if (message == text) message = null },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
+            )
+        }
+        headerHint?.let { hint ->
+            KnowledgeHeaderHint(
+                text = hint,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 40.dp, end = 20.dp),
+            )
         }
     }
 

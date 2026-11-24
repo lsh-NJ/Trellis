@@ -65,6 +65,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -137,11 +138,19 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     // 右栏默认开：等待时用户的眼睛在对话线程上，清单得和线程同屏、且不随滚动跑掉。
     // 关掉不是让清单消失，而是换成输入框上方那条常驻摘要（见 PlanDock）。
     // 窄窗默认收着（和 A-02 的默认策略一致），换会话时也按当前宽度重新取默认值。
-    var planOpen by rememberSaveable(runtime.currentChatId) { mutableStateOf(!compactLayout) }
+    // E-32：历史会话一打开就把旧清单铺开，会让人以为那是「现在正在跑的事」——
+    // 只有**最近一轮还没结束**且清单就属于这一轮时才默认展开；其余默认收起，点摘要条再开。
+    var planOpen by rememberSaveable(runtime.currentChatId) {
+        mutableStateOf(!compactLayout && planSidebarOpensByDefault(runtime.chat, runtime.latestPlanLine()))
+    }
     var diffOpen by remember(runtime.currentChatId) { mutableStateOf(false) }
     var planNote by remember(runtime.currentChatId) { mutableStateOf<String?>(null) }
 
     var sidebarOpen by rememberSaveable { mutableStateOf(!compactLayout) }
+
+    // E-23：输入框有没有焦点。数字键 1–6 直选提问选项只在**没有焦点**时生效，
+    // 否则用户想打「1」时会被当成点选项（抢输入）。
+    var inputFocused by remember { mutableStateOf(false) }
 
     // E-21：会话自定义名。改名不写回 ChatSession.title（每轮结束都会被首句重写），
     // 单独落 `<home>/chat/titles.json`；这里只在内存里镜像一份，供列表和页头共用。
@@ -187,11 +196,12 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 
     // 新一轮清单出现时把右栏打开一次；用户手动关掉后不再抢回去。
     // 窄窗不抢：那里右栏默认收着，清单改走输入框上方的常驻摘要（PlanDock）。
+    // E-32：只有「最近一轮还没结束」的清单才自动展开；翻历史时旧清单别自己铺满右栏。
     LaunchedEffect(planLine?.id) {
         val fresh = planLine?.plan?.any {
             it.state == PlanStepState.Running || it.state == PlanStepState.Pending
         } == true
-        if (fresh && !compactLayout) planOpen = true
+        if (fresh && !compactLayout && planLineIsLatestRound(runtime.chat, planLine)) planOpen = true
     }
 
     val narrowChat = containerWidthDp < 1024f
@@ -200,6 +210,8 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 
     // 右栏是否占位决定对话区要不要留右边距（不留时正文直接贴到窗口右边界）。
     val planSidebarVisible = planOpen && planLine != null && planLine.plan.isNotEmpty()
+    // E-32：右栏标题补上「属于哪一轮 / 哪份计划」，历史清单不再冒充当前进度。
+    val planCaption = planPanelCaption(runtime.chat, planLine, runtime.planTitle)
     Row(
         modifier = modifier.onPreviewKeyEvent { event ->
             when {
@@ -211,6 +223,18 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
                 event.key == Key.Escape -> {
                     runtime.stopChat()
                     true
+                }
+                // E-23：输入框没有焦点时，数字键 1–6 直接选中当前提问卡的对应项。
+                // 有焦点时一律让给输入（用户可能就是在打数字），绝不抢。
+                !inputFocused && !runtime.chatBusy -> {
+                    val index = digitChoiceIndex(event.key)
+                    val choice = index?.let { runtime.chatAsk?.options?.getOrNull(it) }
+                    if (choice != null) {
+                        runtime.applyChoice(choice)
+                        true
+                    } else {
+                        false
+                    }
                 }
                 else -> false
             }
@@ -240,6 +264,7 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
             note = planNote,
             customTitles = customTitles,
             onRenameChat = renameChat,
+            onInputFocusChanged = { inputFocused = it },
             modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = conversationPadding),
         )
         if (planSidebarVisible) {
@@ -249,6 +274,7 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
                 diffCount = planDiff.size,
                 undoable = roundCanUndo,
                 undone = roundUndone,
+                caption = planCaption,
                 onClose = { planOpen = false },
                 onUndo = {
                     if (roundKey != null) planNote = runtime.undoRound(roundKey)
@@ -565,11 +591,19 @@ private fun ChatConversation(
     note: String?,
     customTitles: Map<String, String>,
     onRenameChat: (String, String?) -> Unit,
+    onInputFocusChanged: (Boolean) -> Unit,
     modifier: Modifier,
 ) {
     val listState = rememberLazyListState()
-    var input by remember(runtime.currentChatId) { mutableStateOf("") }
-    var lastPrompt by remember(runtime.currentChatId) { mutableStateOf("") }
+    // E-33：草稿按会话保存（内存即可）：切走到别的会话再回来，输入框里的话还在。
+    // key 用会话 id；还没落盘的新对话用固定 key，发第一句后会换到新 id（草稿随即清空）。
+    val draftKey = runtime.currentChatId ?: NEW_CHAT_DRAFT_KEY
+    val drafts = remember { mutableStateMapOf<String, String>() }
+    var input by remember(draftKey) { mutableStateOf(drafts[draftKey].orEmpty()) }
+    // E-33：↑/↓ 召回发送历史（每个会话各自 ≥10 条；null = 没在翻历史）。
+    val promptHistories = remember { mutableStateMapOf<String, List<String>>() }
+    var historyIndex by remember(draftKey) { mutableStateOf<Int?>(null) }
+    var draftBeforeBrowse by remember(draftKey) { mutableStateOf("") }
     var localNote by remember(runtime.currentChatId) { mutableStateOf<String?>(null) }
     // 过程行的「手风琴」：整个对话里同一时刻只展开一条详情。
     // 状态提到这里而不是每轮各存一份 —— 上一轮展开着的，点下一轮的过程行时要自己收回去。
@@ -578,7 +612,13 @@ private fun ChatConversation(
     var renameTarget by remember(runtime.currentChatId) { mutableStateOf<ChatSession?>(null) }
     val tokens = LocalTrellisTokens.current
 
-    val blocks = remember(runtime.chat.size, runtime.chat.lastOrNull()?.text?.length) { blocksOf(runtime.chat) }
+    // E-24：提问卡随行落盘，答完/过期会改那一行的状态，必须让 blocks 跟着重算；
+    // chatAsk 变化（还原/答完/过期）是一个够用的重算信号。
+    val blocks = remember(runtime.chat.size, runtime.chat.lastOrNull()?.text?.length, runtime.chatAsk) {
+        blocksOf(runtime.chat)
+    }
+    // E-26：按天插日期分隔行（今天/昨天/MM-dd），跨天历史不再全像今天。
+    val timeline = remember(blocks) { chatTimeline(blocks) }
     // 管家会话里的主动消息没有用户那一句，但渲染与会话完全一致（回合头换成「管家」）。
     val currentSession = runtime.currentChatId?.let { id ->
         runtime.chatSessions.firstOrNull { it.id == id }
@@ -593,8 +633,58 @@ private fun ChatConversation(
     LaunchedEffect(runtime.pendingChatPrompt) {
         val draft = runtime.pendingChatPrompt ?: return@LaunchedEffect
         input = draft
+        // E-33：外部带进来的草稿也要进这一段的草稿槽，切走再回来还在。
+        drafts[draftKey] = draft
+        historyIndex = null
         runtime.takePendingChatPrompt()
         runCatching { focus.requestFocus() }
+    }
+
+    /** E-33：写输入框时同步进当前会话的草稿槽。 */
+    fun updateInput(value: String) {
+        input = value
+        drafts[draftKey] = value
+    }
+
+    /**
+     * E-33：翻发送历史（↑ 往前 / ↓ 往回）。
+     *
+     * 一开始只在输入框为空时进入历史（非空时 ↑ 留给光标），进入之后 ↑/↓ 直接翻；
+     * 翻回最新一条再 ↓ 就恢复「进历史前打了一半的草稿」。每个会话各自一份，至少 20 条。
+     */
+    fun browseHistory(up: Boolean) {
+        val history = promptHistories[draftKey].orEmpty()
+        if (history.isEmpty()) return
+        if (up) {
+            val index = when (val current = historyIndex) {
+                null -> {
+                    if (input.isNotBlank()) return
+                    draftBeforeBrowse = input
+                    history.lastIndex
+                }
+                else -> (current - 1).coerceAtLeast(0)
+            }
+            historyIndex = index
+            updateInput(history[index])
+        } else {
+            val current = historyIndex ?: return
+            if (current >= history.lastIndex) {
+                historyIndex = null
+                updateInput(draftBeforeBrowse)
+            } else {
+                historyIndex = current + 1
+                updateInput(history[current + 1])
+            }
+        }
+    }
+
+    /** E-33：发出去的句子进历史栈（连续重复只留一条，最多 20 条，够 ↑/↓ 翻 ≥10 条）。 */
+    fun rememberPrompt(text: String) {
+        val history = promptHistories[draftKey].orEmpty()
+        if (history.lastOrNull() != text) {
+            promptHistories[draftKey] = (history + text).takeLast(PROMPT_HISTORY_LIMIT)
+        }
+        historyIndex = null
     }
 
     Box(modifier) {
@@ -612,7 +702,8 @@ private fun ChatConversation(
                 onRename = currentSession?.let { session -> { renameTarget = session } },
             )
             if (runtime.chat.isEmpty()) {
-                EmptyConversation(onPick = { input = it }, modifier = Modifier.weight(1f))
+                // E-33：示例句也写进当前会话的草稿槽（切走再回来还在）。
+                EmptyConversation(onPick = { example -> updateInput(example) }, modifier = Modifier.weight(1f))
             } else {
                 // E-30：对话区是主要滚动区，挂 hover 才出现的桌面滚动条。
                 ScrollArea(Modifier.weight(1f).fillMaxWidth(), listState = listState) {
@@ -621,37 +712,42 @@ private fun ChatConversation(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    // E-26：块之间按天插一条日期分隔行（今天/昨天/MM-dd）。
                     // 键里带上序号：历史会话文件里可能有重复的行 id（旧版本重启后计数器重置），
                     // 只按 id 做 key 会在 LazyColumn 里撞键崩溃。
-                    itemsIndexed(blocks, key = { index, block ->
-                        when (block) {
-                            is ChatBlock.User -> "u-" + index + "-" + block.line.id
-                            is ChatBlock.Receipt -> "s-" + index + "-" + block.line.id
-                            is ChatBlock.Round -> "r-" + index + "-" + block.keyId
-                        }
-                    }) { _, block ->
-                        when (block) {
-                            is ChatBlock.User -> UserBubble(block.line, userBubbleMax)
-                            is ChatBlock.Receipt -> ReceiptRow(
-                                line = block.line,
-                                onOpenPlan = { runtime.currentTab = TAB_PLAN },
-                            )
-                            is ChatBlock.Round -> RoundView(
-                                runtime = runtime,
-                                round = block,
-                                isLast = block === blocks.lastOrNull(),
-                                stewardSession = stewardSession,
-                                userBubbleMax = userBubbleMax,
-                                processPanelMax = processPanelMax,
-                                openStepId = openStepId,
-                                onToggleStep = { id ->
-                                    openStepId = if (openStepId == id) null else id
-                                },
-                                // 提问卡只挂在最后一轮：它属于这一轮，答完就没了。
-                                liveAsk = if (block === blocks.lastOrNull()) runtime.chatAsk else null,
-                                onPickChoice = { runtime.applyChoice(it) },
-                                onOpenPlan = onOpenPlan,
-                            )
+                    itemsIndexed(
+                        timeline,
+                        key = { index, item ->
+                            when (item) {
+                                is ChatTimelineItem.Day -> "d-" + index + "-" + item.key
+                                is ChatTimelineItem.Entry -> blockKey(index, item.block)
+                            }
+                        },
+                    ) { _, item ->
+                        when (item) {
+                            is ChatTimelineItem.Day -> DayDivider(item.label)
+                            is ChatTimelineItem.Entry -> when (val block = item.block) {
+                                is ChatBlock.User -> UserBubble(block.line, userBubbleMax)
+                                is ChatBlock.Receipt -> ReceiptRow(
+                                    line = block.line,
+                                    onOpenPlan = { runtime.currentTab = TAB_PLAN },
+                                )
+                                is ChatBlock.Round -> RoundView(
+                                    runtime = runtime,
+                                    round = block,
+                                    isLast = block === blocks.lastOrNull(),
+                                    stewardSession = stewardSession,
+                                    userBubbleMax = userBubbleMax,
+                                    processPanelMax = processPanelMax,
+                                    openStepId = openStepId,
+                                    onToggleStep = { id ->
+                                        openStepId = if (openStepId == id) null else id
+                                    },
+                                    // E-24：提问卡跟着这一轮的行落盘，读行上的状态决定还能不能答。
+                                    onPickChoice = { runtime.applyChoice(it) },
+                                    onOpenPlan = onOpenPlan,
+                                )
+                            }
                         }
                     }
                     item { Spacer(Modifier.height(4.dp)) }
@@ -666,6 +762,8 @@ private fun ChatConversation(
                     running = runtime.chatBusy,
                     onOpen = onOpenPlan,
                     onStop = { runtime.stopChat() },
+                    // E-32：常驻条也标出属于哪一轮/哪份计划。
+                    caption = planPanelCaption(runtime.chat, planLine, runtime.planTitle),
                 )
             }
 
@@ -728,7 +826,8 @@ private fun ChatConversation(
                 runtime = runtime,
                 focus = focus,
                 input = input,
-                onInput = { input = it },
+                onInput = { value -> updateInput(value) },
+                onFocusChanged = onInputFocusChanged,
                 onSend = {
                     val text = input.trim()
                     if (text.isEmpty()) return@InputBar
@@ -737,16 +836,15 @@ private fun ChatConversation(
                     } else if (runtime.chatBusy) {
                         localNote = "还在跑，等这一轮结束再发"
                     } else {
-                        input = ""
-                        lastPrompt = text
+                        updateInput("")
+                        rememberPrompt(text)
                         localNote = null
                         runtime.ask(text)
                     }
                 },
-                onRecall = {
-                    if (input.isBlank() && lastPrompt.isNotBlank()) input = lastPrompt
-                },
-        )
+                onHistoryUp = { browseHistory(up = true) },
+                onHistoryDown = { browseHistory(up = false) },
+            )
             }
         }
     }
@@ -850,10 +948,11 @@ private fun ConversationHeader(name: String, onRename: (() -> Unit)?) {
  *
  * 只有模型主动要问（`ask_choices`）时才会出现。以前它只是输入框上方一排没有题干的选项，
  * 用户不知道自己点的是哪个问题的答案；现在问题和选项一起排在回复里（结论之后），
- * 成了这一轮对话的一部分 —— 答完就消失，不进会话记录。
+ * 成了这一轮对话的一部分（E-24 起随这一行落盘：切会话/重启都能还原，答完标记）。
  *
  * 做成编号列表而不是一行一个箭头：选项经常是一整句话（「把第二章拆成两周」），
  * 每项占满一行才能读完整；序号让用户可以用键盘/口头直接指代，也比箭头更像「做决定」的界面。
+ * E-23：序号同时是**键盘提示**——输入框没有焦点时按 1–6 直接选中；选项多时给出滚动提示。
  * 没有「不用」：不选就停在这一问上，用户随时可以不理它去说别的。
  */
 @Composable
@@ -864,6 +963,7 @@ private fun AskCard(
     val tokens = LocalTrellisTokens.current
     val shape = RoundedCornerShape(10.dp)
     val optionsScroll = rememberScrollState()
+    val shortcutHint = askShortcutHint(ask.options.size)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -876,7 +976,14 @@ private fun AskCard(
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
-            Text("问题", style = tokens.type.meta, color = tokens.colors.ink3)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("问题", style = tokens.type.meta, color = tokens.colors.ink3)
+                Spacer(Modifier.weight(1f))
+                // E-23：编号不只是装饰 —— 告诉用户键盘能直接选。
+                if (shortcutHint != null) {
+                    Text(shortcutHint, style = tokens.type.meta, color = tokens.colors.ink3)
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 ask.question,
@@ -904,7 +1011,33 @@ private fun AskCard(
                 }
             }
         }
+        // E-23：选项超出限高时给一句可见的滚动提示（滚动条只在 hover 时露出来）。
+        if (optionsScroll.maxValue > 0) {
+            HorizontalDivider(color = tokens.colors.rule)
+            Text(
+                ChatCopy.scrollOptions,
+                style = tokens.type.meta,
+                color = tokens.colors.ink3,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
     }
+}
+
+/** E-23：数字键直选提示；选项超过 6 个（不会发生，`offerChoices` 截到 6）时返回 null。 */
+internal fun askShortcutHint(optionCount: Int): String? =
+    if (optionCount in 1..6) "数字键 1–" + optionCount + " 直选" else null
+
+/** E-24：历史里那一问的回答状态，用一行低调说明（不重复整张卡）。 */
+@Composable
+private fun AskNote(text: String) {
+    val tokens = LocalTrellisTokens.current
+    Text(
+        text,
+        style = tokens.type.meta,
+        color = tokens.colors.ink3,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 /** 编号选项的一行：序号 + 整行可选中的文字；hover 时整行染一层浅强调色。 */
@@ -1126,8 +1259,6 @@ private fun RoundView(
     processPanelMax: Dp,
     openStepId: Long?,
     onToggleStep: (Long) -> Unit,
-    /** 模型这一轮在等用户拍板（`ask_choices`）：问题和选项排在结论之后。 */
-    liveAsk: ChatAsk? = null,
     onPickChoice: (ChatChoice) -> Unit = {},
     onOpenPlan: () -> Unit = {},
 ) {
@@ -1257,7 +1388,7 @@ private fun RoundView(
             if (running) {
                 CircularProgressIndicator(Modifier.height(11.dp).width(11.dp), strokeWidth = 1.6.dp)
                 Spacer(Modifier.width(8.dp))
-                ChromeTextLink("停止生成", onClick = { runtime.stopChat() })
+                ChromeTextLink(ChatCopy.stop, onClick = { runtime.stopChat() })
             }
         }
 
@@ -1274,6 +1405,8 @@ private fun RoundView(
 
         Spacer(Modifier.height(8.dp))
         val conclusion = round.reply?.text.orEmpty()
+        // E-31：正文渲染前剥一次协议壳；复制用**同一份**剥壳文本（以前复制的是原始壳）。
+        val shownConclusion = remember(conclusion) { copyTextOf(conclusion) }
         if (conclusion.isBlank() && running) {
             Text(
                 "…",
@@ -1288,7 +1421,7 @@ private fun RoundView(
             // 历史里可能还留着旧版本存下的协议壳（修复前模型吐的 DSML 方言被原样
             // 当正文存进了盘），这里再剥一遍：存下来的文本改不了，但可以不给人看。
             MarkdownText(
-                DeepSeekMarkup.strip(conclusion),
+                shownConclusion,
                 modifier = Modifier.fillMaxWidth(),
                 bodyStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp, lineHeight = 27.6.sp),
             )
@@ -1305,11 +1438,22 @@ private fun RoundView(
             )
         }
 
-        // 提问卡紧跟结论：先读它的判断，再回答问题 —— 用户要的是「这一问是什么」的上下文。
-        // 收尾前不显示：这一轮还在跑（工具循环/流式），点下去会被 ask() 的门闩挡掉。
-        liveAsk?.takeIf { !running }?.let { ask ->
+        // E-24：提问卡跟着这一轮的行（`ChatLine.ask` + `askState`）渲染：
+        // - 只有「最后一轮 + 未答 + 收尾后」才是可点的当前提问；
+        // - 答过的行在历史里留一句「已回答：…」，不会重启后又弹一张已答的卡；
+        // - 没答就翻篇的显示「已跳过」。
+        round.reply?.ask?.let { ask ->
+            val askState = round.reply.askState
             Spacer(Modifier.height(10.dp))
-            AskCard(ask = ask, onPick = onPickChoice)
+            when {
+                askState == AskState.Answered -> AskNote(ChatCopy.answered(round.reply.askAnswer))
+                askState == AskState.Expired -> AskNote(ChatCopy.askExpired)
+                // Open 但已经不是最后一轮：错过的那一问只作历史记录，不给点。
+                !isLast -> AskNote(ChatCopy.askPast)
+                // 这一轮还在跑（工具循环/流式）：先别显示可点的卡，点下去会被 ask() 门闩挡掉。
+                running -> Unit
+                else -> AskCard(ask = ask, onPick = onPickChoice)
+            }
         }
 
         round.reply?.proposal?.let { proposal ->
@@ -1360,7 +1504,18 @@ private fun RoundView(
                     onClick = { diffOpen = !diffOpen },
                     enabled = diff.isNotEmpty(),
                 )
-                ChromeTextLink(label = "复制", onClick = { runtime.copyToClipboard(conclusion); note = "已复制" })
+                ChromeTextLink(
+                    label = "复制",
+                    onClick = {
+                        // E-31：复制的是剥壳后的正文（和屏幕上显示的是同一份），
+                        // 并照实回报结果 —— 空内容不能假装「已复制」。
+                        note = if (runtime.copyToClipboard(shownConclusion)) {
+                            ChatCopy.copied
+                        } else {
+                            ChatCopy.nothingToCopy
+                        }
+                    },
+                )
                 if (!canUndo && undoHint != null) {
                     Text(
                         undoHint,
@@ -1790,9 +1945,9 @@ private fun FailureBlock(round: ChatBlock.Round, diff: List<String>, undone: Boo
         Text(
             "数据动没动：" + when {
                 diff.isEmpty() -> "没有改动宿主数据"
-                // 撤销成功后不要再劝用户去点一个已经不在的按钮。
-                undone -> "改动了 " + diff.size + " 处，已经撤销回去了"
-                else -> "改动了 " + diff.size + " 处，可以点「撤销这次改动」退回去"
+                // E-31：和右栏/摘要统一说「改动 N 处」，不再一处「改动」一处「改动了」。
+                undone -> ChatCopy.dataChanges(diff.size) + "，已经撤销回去了"
+                else -> ChatCopy.dataChanges(diff.size) + "，可以点「撤销这次改动」退回去"
             },
             style = MaterialTheme.typography.bodySmall,
         )
@@ -1865,8 +2020,10 @@ private fun InputBar(
     focus: FocusRequester,
     input: String,
     onInput: (String) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
     onSend: () -> Unit,
-    onRecall: () -> Unit,
+    onHistoryUp: () -> Unit,
+    onHistoryDown: () -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     Column(Modifier.fillMaxWidth()) {
@@ -1878,6 +2035,8 @@ private fun InputBar(
                     .weight(1f)
                     .heightIn(max = 160.dp)
                     .focusRequester(focus)
+                    // E-23：记录输入框焦点，数字键直选只在没有焦点时生效。
+                    .onFocusChanged { onFocusChanged(it.isFocused) }
                     .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when {
@@ -1891,8 +2050,13 @@ private fun InputBar(
                                 onSend()
                                 true
                             }
-                            event.key == Key.DirectionUp && input.isBlank() -> {
-                                onRecall()
+                            // E-33：↑/↓ 翻发送历史（进入历史后 ↓ 可回到最新，再 ↓ 恢复草稿）。
+                            event.key == Key.DirectionUp -> {
+                                onHistoryUp()
+                                true
+                            }
+                            event.key == Key.DirectionDown -> {
+                                onHistoryDown()
                                 true
                             }
                             else -> false
@@ -1911,7 +2075,7 @@ private fun InputBar(
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "Enter 发送 · Shift+Enter 换行 · ↑ 召回上一条 · Esc 停止",
+            "Enter 发送 · Shift+Enter 换行 · ↑/↓ 召回历史 · Esc " + ChatCopy.stop,
             style = tokens.type.meta,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
         )
@@ -2513,3 +2677,209 @@ private val MaxConversationWidth = 760.dp
 
 /** 管家卡的专属强调色（不进入全局主题）：紫罗兰，和 Bento 的强调色区分开。 */
 private val StewardViolet = Color(0xFF8B6CE0)
+
+// ---------------------------------------------------------------- 文案表（E-31）
+
+/**
+ * 对话域的统一文案（E-31）。
+ *
+ * 同一个动作以前有三种叫法（「停止生成 / 中止并停止本轮 / 停止」）、复制提示永远说
+ * 「已复制」、数据改动一处写「改动」一处写「改动了」。这里收成一份表：
+ * 界面各处只引用这里，改文案只改一处，也能被测试钉住。
+ */
+internal object ChatCopy {
+    /** 停止当前这一轮的唯一叫法（Esc 快捷键提示也用它）。 */
+    const val stop = "停止生成"
+
+    /** 复制成功的提示；失败/空内容要有另一句，不能总说「已复制」。 */
+    const val copied = "已复制"
+    const val nothingToCopy = "没有可复制的内容"
+
+    /** E-24：提问卡答过/翻篇后的历史说明。 */
+    const val askExpired = "这一问没答就翻篇了"
+    const val askPast = "上一轮的提问已翻篇，不能再选"
+
+    /** E-23：选项多到一屏放不下时的滚动提示。 */
+    const val scrollOptions = "选项不止一屏：可滚动查看，或直接按数字键"
+
+    /** 「已回答」行：把用户挑的原话带上，历史里能对上点的是哪一项。 */
+    fun answered(answer: String): String =
+        if (answer.isBlank()) "已回答" else "已回答：" + answer
+
+    /** 数据改动条数的统一说法（和右栏/摘要同一口径）。 */
+    fun dataChanges(count: Int): String = "改动 " + count + " 处"
+}
+
+/** E-33：还没落盘的新对话用这个草稿 key（发第一句后会换成真实会话 id）。 */
+internal const val NEW_CHAT_DRAFT_KEY = "__new__"
+
+/** E-33：每个会话保留的发送历史条数；要求 ≥10，给到 20 条够翻。 */
+internal const val PROMPT_HISTORY_LIMIT = 20
+
+// ---------------------------------------------------------------- 日期分隔（E-26）
+
+/**
+ * 对话时间线上的一项：要么是一天的分隔行，要么是原本的对话块（E-26）。
+ *
+ * 以前线程里没有任何日期信息：昨天、上一周的对话和刚说的混在一起，看起来都像今天。
+ */
+internal sealed interface ChatTimelineItem {
+    /** 一天的开始（[key] 用 ISO 日期做去重/列表 key，[label] 是给人看的「今天/昨天/MM-dd」）。 */
+    data class Day(val key: String, val label: String) : ChatTimelineItem
+
+    data class Entry(val block: ChatBlock) : ChatTimelineItem
+}
+
+/** 一个对话块从哪一刻开始（用来决定它落在哪一天）。 */
+internal fun chatBlockAtMs(block: ChatBlock): Long = when (block) {
+    is ChatBlock.User -> block.line.atMs
+    is ChatBlock.Receipt -> block.line.atMs
+    is ChatBlock.Round -> block.startedAtMs
+}
+
+/** 日期分隔行的文案：今天 / 昨天 / 本年 MM-dd / 跨年 yyyy-MM-dd。 */
+internal fun chatDayLabel(ms: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+    if (ms <= 0L) return ""
+    val day = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    return when {
+        day == today -> "今天"
+        day == today.minusDays(1) -> "昨天"
+        day.year == today.year -> day.format(DateTimeFormatter.ofPattern("MM-dd"))
+        else -> day.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
+    }
+}
+
+/**
+ * 把对话块排成带日期分隔条的时间线（E-26，纯函数，单测钉住）。
+ *
+ * 时间戳为 0 的旧行不插分隔（不知道是哪天，别瞎猜）；一旦遇到有时间的块就重新对齐。
+ */
+internal fun chatTimeline(
+    blocks: List<ChatBlock>,
+    now: Long = System.currentTimeMillis(),
+    zone: ZoneId = ZoneId.systemDefault(),
+): List<ChatTimelineItem> {
+    val out = mutableListOf<ChatTimelineItem>()
+    var lastDayKey: String? = null
+    for (block in blocks) {
+        val ms = chatBlockAtMs(block)
+        if (ms > 0L) {
+            val day = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+            val key = day.toString()
+            if (key != lastDayKey) {
+                out += ChatTimelineItem.Day(key, chatDayLabel(ms, now, zone))
+                lastDayKey = key
+            }
+        }
+        out += ChatTimelineItem.Entry(block)
+    }
+    return out
+}
+
+/** 一天的分隔行：两侧发丝线、中间一天的名字（安静但一眼能扫到）。 */
+@Composable
+private fun DayDivider(label: String) {
+    if (label.isBlank()) return
+    val tokens = LocalTrellisTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = tokens.colors.rule)
+        Text(
+            label,
+            style = tokens.type.meta,
+            color = tokens.colors.ink3,
+            modifier = Modifier.padding(horizontal = 10.dp),
+        )
+        HorizontalDivider(Modifier.weight(1f), color = tokens.colors.rule)
+    }
+}
+
+/** 对话块在 LazyColumn 里的 key（带序号：旧文件可能有重复的行 id）。 */
+private fun blockKey(index: Int, block: ChatBlock): String = when (block) {
+    is ChatBlock.User -> "u-" + index + "-" + block.line.id
+    is ChatBlock.Receipt -> "s-" + index + "-" + block.line.id
+    is ChatBlock.Round -> "r-" + index + "-" + block.keyId
+}
+
+// ---------------------------------------------------------------- 数字键直选（E-23）
+
+/** 数字键 1–6 → 选项下标 0–5（E-23）；不是这六个键返回 null，交还给输入/别的快捷键。 */
+internal fun digitChoiceIndex(key: Key): Int? = when (key) {
+    Key.One -> 0
+    Key.Two -> 1
+    Key.Three -> 2
+    Key.Four -> 3
+    Key.Five -> 4
+    Key.Six -> 5
+    else -> null
+}
+
+// ---------------------------------------------------------------- 右栏标题（E-32）
+
+/** 这一份清单属于第几轮（按它前面的用户发言数）；认不出来给「最近一轮」。 */
+internal fun planRoundLabel(lines: List<ChatLine>, planLine: ChatLine?): String {
+    val id = planLine?.id ?: return ""
+    val index = lines.indexOfFirst { it.id == id }
+    val head = if (index >= 0) lines.subList(0, index) else lines
+    val rounds = head.count { it.role == ChatRole.User }
+    return if (rounds > 0) "第 " + rounds + " 轮" else "最近一轮"
+}
+
+/** 清单是否属于**最近一轮**（它出现在最后一个用户发言之后；管家主动轮没有用户行时也算）。 */
+internal fun planLineIsLatestRound(lines: List<ChatLine>, planLine: ChatLine?): Boolean {
+    val id = planLine?.id ?: return false
+    val index = lines.indexOfFirst { it.id == id }
+    if (index < 0) return false
+    val lastUser = lines.indexOfLast { it.role == ChatRole.User }
+    return lastUser < 0 || index > lastUser
+}
+
+/**
+ * E-32：右栏是否该默认展开。
+ *
+ * 只有「最近一轮 + 清单还没结束」才默认展开；历史会话里的旧清单默认收起，
+ * 免得一打开就铺开一份早就跑完的清单，让人以为那是现在正在进行的事。
+ */
+internal fun planSidebarOpensByDefault(lines: List<ChatLine>, planLine: ChatLine?): Boolean {
+    if (planLine == null || planLine.plan.isEmpty()) return false
+    if (!planLineIsLatestRound(lines, planLine)) return false
+    return planLine.plan.any {
+        it.state == PlanStepState.Running ||
+            it.state == PlanStepState.Pending ||
+            it.state == PlanStepState.Awaiting
+    }
+}
+
+/**
+ * E-32：右栏标题下的一句话：「第 2 轮 · 计划「计算机网络」」/「第 1 轮 · 历史清单」。
+ *
+ * 计划名只有在这份清单确实属于最近一轮时才敢写（`planTitle` 是当前聚焦计划的标题，
+ * 贴到历史清单上会张冠李戴）。
+ */
+internal fun planPanelCaption(
+    lines: List<ChatLine>,
+    planLine: ChatLine?,
+    planTitle: String?,
+): String {
+    if (planLine == null) return ""
+    val round = planRoundLabel(lines, planLine)
+    val latest = planLineIsLatestRound(lines, planLine)
+    val title = planTitle?.trim().orEmpty()
+    val parts = buildList {
+        if (round.isNotBlank()) add(round)
+        if (latest && title.isNotEmpty()) add("计划「" + title + "」")
+        if (!latest) add("历史清单")
+    }
+    return parts.joinToString(" · ")
+}
+
+/**
+ * E-31：复制与渲染共用同一份剥壳文本。
+ *
+ * 正文渲染早就 `DeepSeekMarkup.strip` 过了，复制以前却拿原始 `conclusion`
+ * （旧会话里可能还留着模型吐的协议壳）。这里收成一个函数，两处一起用。
+ */
+internal fun copyTextOf(text: String): String = DeepSeekMarkup.strip(text).trim()

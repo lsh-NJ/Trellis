@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +70,141 @@ import java.time.format.DateTimeFormatter
 
 internal fun knowledgeTimeLabel(ms: Long, zone: ZoneId): String =
     DateTimeFormatter.ofPattern("MM-dd HH:mm").format(Instant.ofEpochMilli(ms).atZone(zone))
+
+/**
+ * 提示条（Snackbar）自动消失的时间（评审 D-26）。
+ *
+ * 定在 3–4 秒区间中间：太短读不完一句话，太长会一直挡着正文；删笔记的「撤销」是另一条
+ * 独立通道（5 秒），不受这个值影响。
+ */
+internal const val KNOWLEDGE_NOTICE_TIMEOUT_MS: Long = 3_500L
+
+/** 会让提示条走错误色的前缀（评审 D-26：导入失败以前和普通提示一个颜色）。 */
+private val knowledgeNoticeErrorPrefixes: List<String> = listOf(
+    "保存失败",
+    "导入失败",
+    "导出失败",
+    "删除失败",
+    "撤销失败",
+    "AI 整理失败",
+    "AI 补全失败",
+    "AI 没配置",
+    "这篇笔记的文件不见了",
+)
+
+/**
+ * 提示条是不是错误（评审 D-26）。
+ *
+ * 用明确前缀而不是包含匹配：正文里出现「失败」两个字的消息（例如「AI 补全失败：…」以外的
+ * 用户内容）不该被染红；结构化类型在页面里跨 30 多个赋值点，前缀是最小且可测的收口方式。
+ */
+internal fun knowledgeMessageIsError(message: String): Boolean =
+    knowledgeNoticeErrorPrefixes.any { message.startsWith(it) }
+
+/**
+ * 状态条字符数的口径（评审 D-24）。
+ *
+ * 数的是正文原文长度（含 `#`、`**`、`[[…]]` 这些 Markdown 标记），不是渲染后看到的字数；
+ * 文案里直接写清楚，避免用户拿它和字数统计工具对不上。
+ */
+internal fun knowledgeCharCountLabel(body: String): String = body.length.toString() + " 字符（含标记）"
+
+/**
+ * 保存状态的相对时间（评审 D-24）。
+ *
+ * 以前直接把 `savedAtMs` 格式化成 `MM-dd HH:mm`，看起来像文件修改时间；
+ * 这里按距现在远近说人话：刚刚 / N 分钟前 / 今天 HH:mm / MM-dd HH:mm。
+ */
+internal fun knowledgeSavedLabel(savedAtMs: Long, nowMs: Long, zone: ZoneId): String {
+    val elapsed = (nowMs - savedAtMs).coerceAtLeast(0)
+    val suffix = when {
+        elapsed < 60_000L -> "刚刚"
+        elapsed < 60L * 60_000L -> (elapsed / 60_000L).toString() + " 分钟前"
+        else -> {
+            val saved = Instant.ofEpochMilli(savedAtMs).atZone(zone)
+            val now = Instant.ofEpochMilli(nowMs).atZone(zone)
+            if (saved.toLocalDate() == now.toLocalDate()) {
+                DateTimeFormatter.ofPattern("HH:mm").format(saved)
+            } else {
+                DateTimeFormatter.ofPattern("MM-dd HH:mm").format(saved)
+            }
+        }
+    }
+    return "已保存 · " + suffix
+}
+
+/**
+ * 页面级提示条（Snackbar 式，评审 D-26）。
+ *
+ * 以前它排在页头下面的布局流里，出现/消失会把正文整体顶一下；改成浮层后不再影响排版，
+ * 3–4 秒自动收起（见 [KNOWLEDGE_NOTICE_TIMEOUT_MS]），也可以点 × 立刻关掉。
+ */
+@Composable
+internal fun KnowledgeSnackbar(
+    text: String,
+    isError: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalTrellisTokens.current
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .widthIn(max = 560.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                if (isError) scheme.errorContainer.copy(alpha = 0.92f) else scheme.surface.copy(alpha = 0.97f),
+            )
+            .border(
+                1.dp,
+                if (isError) scheme.error.copy(alpha = 0.6f) else scheme.outlineVariant.copy(alpha = 0.8f),
+                RoundedCornerShape(6.dp),
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            style = tokens.type.meta,
+            color = if (isError) scheme.error else scheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            "×",
+            style = tokens.type.meta,
+            color = scheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(ControlShape)
+                .clickable(onClick = onDismiss)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+/**
+ * 页头禁用 chip 的悬停说明（评审 D-25）。
+ *
+ * 不用系统 tooltip：知识库页头在 SwingPanel（WebView）上方，浮层类组件容易被重量级面板
+ * 盖住；这里就是同一页里的一块小浮层，两套编辑器都看得见。
+ */
+@Composable
+internal fun KnowledgeHeaderHint(text: String, modifier: Modifier = Modifier) {
+    val tokens = LocalTrellisTokens.current
+    Box(
+        modifier = modifier
+            .widthIn(max = 320.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text,
+            style = tokens.type.meta,
+            color = MaterialTheme.colorScheme.inverseOnSurface,
+        )
+    }
+}
 
 /** 左栏顶部的「笔记 / 概念」切换：两个小按钮，选中态用主色浅底。 */
 @Composable

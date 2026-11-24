@@ -3,11 +3,14 @@ package dev.trellis.app.desktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,8 +25,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +53,59 @@ import androidx.compose.ui.unit.dp
  *  - [EditorChip] / [MarkdownMenuOverlay]：页头的「目录」「菜单」与菜单浮层；
  *  - [requestFocusWhenReady]：安全的焦点请求（等布局就绪，失败安静放弃，见函数注释）。
  */
+
+/**
+ * 页头「格式」面板 → 正文编辑器的命令通道（评审 D-07/D-13）。
+ *
+ * 为什么用 CompositionLocal 而不是给平台分派函数加参数：`PlatformMarkdownEditor` 的签名在
+ * expect/actual 三份文件里（common / jvm / android），加一个只给格式面板用的参数要同时改三处
+ * 平台文件；而这条通道只影响宿主自己的两个编辑器实现（[MarkdownDocumentEditor] /
+ * [MarkdownWebEditor]），用 CompositionLocal 可以不动平台分派层——缺省 null 时编辑器行为不变。
+ */
+internal class MarkdownFormatBridge {
+    /** 页头点了哪条命令；编辑器执行后清空。 */
+    var pendingCommand by mutableStateOf<MarkdownCommand?>(null)
+
+    /** 页头点了撤销还是重做。 */
+    var pendingHistory by mutableStateOf<MarkdownHistoryAction?>(null)
+
+    /**
+     * 当前编辑器能不能从外部插入格式。
+     *
+     * 段落式（WebView/Tiptap）的页面 JS 只暴露了 `setMarkdown`/`revealRange`，没有「在光标处
+     * 插入」的桥，所以格式面板要标灰并说明，不假装能执行；单文本编辑器由自己声明 true。
+     */
+    var supportsFormatting by mutableStateOf(false)
+
+    /**
+     * 当前编辑器做不了的命令 id（面板标灰并说明，评审 D-07「做不到的动作标灰」）。
+     *
+     * 单文本编辑器是空集；段落式（WebView）只有链接/图片两条做不了（见
+     * [markdownWebviewUnsupportedCommandIds]），其余命令交给 Tiptap 命令 API 执行。
+     */
+    var disabledCommandIds by mutableStateOf<Set<String>>(emptySet())
+
+    /** 单文本编辑器撤销栈的可用状态（WebView 用 Tiptap 自带历史，恒为可用）。 */
+    var canUndo by mutableStateOf(false)
+    var canRedo by mutableStateOf(false)
+
+    fun requestCommand(command: MarkdownCommand) {
+        pendingCommand = command
+    }
+
+    fun requestUndo() {
+        pendingHistory = MarkdownHistoryAction.Undo
+    }
+
+    fun requestRedo() {
+        pendingHistory = MarkdownHistoryAction.Redo
+    }
+}
+
+/** 格式面板里的撤销/重做请求。 */
+internal enum class MarkdownHistoryAction { Undo, Redo }
+
+internal val LocalMarkdownFormatBridge = compositionLocalOf<MarkdownFormatBridge?> { null }
 
 /** 页面入口：正文编辑器。参数语义见 [MarkdownDocumentEditor]。 */
 @Composable
@@ -68,27 +129,31 @@ internal fun MarkdownEditor(
     menuOpen: Boolean = false,
     /** 编辑器里的菜单被关掉时回调（WebView 版在页面里画，点遮罩/Esc 后要同步状态）。 */
     onMenuClosed: () -> Unit = {},
+    /** 页头「格式」面板的命令通道；null = 不接（别的调用点不受影响）。 */
+    formatBridge: MarkdownFormatBridge? = null,
 ) {
     // 真正落到哪个编辑器由平台决定：桌面默认 Compose，设置页「编辑器」可切段落式
     // （JavaFX WebView + Tiptap；`TRELLIS_EDITOR` 环境变量仍可强制），
     // 安卓只有 Compose 版（没有 JavaFX，也不该为了一段文字引入 WebView）。
-    PlatformMarkdownEditor(
-        noteId = noteId,
-        body = body,
-        onBodyChange = onBodyChange,
-        modifier = modifier,
-        conceptNames = conceptNames,
-        onDeleteAiLine = onDeleteAiLine,
-        reveal = reveal,
-        revealToken = revealToken,
-        onPageShortcut = onPageShortcut,
-        onEditingFinished = onEditingFinished,
-        onRequestAiFill = onRequestAiFill,
-        editorMode = editorMode,
-        bindings = bindings,
-        menuOpen = menuOpen,
-        onMenuClosed = onMenuClosed,
-    )
+    CompositionLocalProvider(LocalMarkdownFormatBridge provides formatBridge) {
+        PlatformMarkdownEditor(
+            noteId = noteId,
+            body = body,
+            onBodyChange = onBodyChange,
+            modifier = modifier,
+            conceptNames = conceptNames,
+            onDeleteAiLine = onDeleteAiLine,
+            reveal = reveal,
+            revealToken = revealToken,
+            onPageShortcut = onPageShortcut,
+            onEditingFinished = onEditingFinished,
+            onRequestAiFill = onRequestAiFill,
+            editorMode = editorMode,
+            bindings = bindings,
+            menuOpen = menuOpen,
+            onMenuClosed = onMenuClosed,
+        )
+    }
 }
 
 /**
@@ -113,28 +178,45 @@ internal suspend fun FocusRequester.requestFocusWhenReady(): Boolean {
     return false
 }
 
-/** 页头的小开关（编辑/预览、目录、菜单）：比 [ChromeButton] 矮一档，一行放得下三个。 */
+/**
+ * 页头的小开关（AI 整理、格式、目录、导出、菜单）：比 [ChromeButton] 矮一档，一行放得下五个。
+ *
+ * [enabled] = false 时按钮变灰、不响应点击；[onHoverChanged] 让页面在悬停时给出说明
+ * （评审 D-25：不再「看起来能点、点了静默无效」）。
+ */
 @Composable
 internal fun EditorChip(
     label: String,
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onHoverChanged: ((Boolean) -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val accent = MaterialTheme.colorScheme.primary
+    // 悬停状态回报给页面（只有禁用态需要说明；启用态不需要额外文案）。
+    LaunchedEffect(hovered) { onHoverChanged?.invoke(hovered) }
     Box(
         modifier = modifier
             .clip(ControlShape)
             .background(
                 when {
+                    !enabled -> Color.Transparent
                     active -> accent.copy(alpha = 0.14f)
                     hovered -> accent.copy(alpha = 0.08f)
                     else -> Color.Transparent
                 },
             )
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            // 禁用的 chip 仍要能收到 hover（不然 tooltip 永远不出现），所以 hoverable 单独挂一份。
+            .hoverable(interaction)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -143,7 +225,11 @@ internal fun EditorChip(
             style = MaterialTheme.typography.labelMedium,
             fontFamily = AppFonts.mono,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                active -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
         )
     }
 }
@@ -270,6 +356,152 @@ internal fun MarkdownMenuOverlay(
             modifier = Modifier.clickable(interactionSource = sheet, indication = null, onClick = {}),
         ) {
             MarkdownMenuSheet(bindings = bindings)
+        }
+    }
+}
+
+/**
+ * 页头「格式」面板（评审 D-07）：常驻入口 + 可点击的命令面板。
+ *
+ * 命令表只有一份（[markdownCommands]），斜杠菜单、快捷键注册表、这块面板都读它；
+ * 面板里点一条 = 让当前编辑器在光标处执行同一条纯函数命令，不在面板里另写一套插入逻辑。
+ *
+ * 段落式（WebView/Tiptap）没有「从宿主在光标处插入」的桥，命令按钮一律标灰并写明原因，
+ * 撤销/重做也交给 Tiptap 自带历史——不重复造一套必然对不上的历史。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MarkdownFormatPanel(
+    bridge: MarkdownFormatBridge?,
+    modifier: Modifier = Modifier,
+    onClose: () -> Unit = {},
+) {
+    val tokens = LocalTrellisTokens.current
+    val scheme = MaterialTheme.colorScheme
+    val supported = bridge?.supportsFormatting == true
+    val disabledIds = bridge?.disabledCommandIds.orEmpty()
+    // 段落式（WebView）的命令由页面里的 Tiptap 执行，只有少数几条做不了——
+    // 用「存在做不了的命令」认出它，面板据此换说明文案。
+    val webviewMode = disabledIds.isNotEmpty()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(scheme.surfaceVariant.copy(alpha = 0.35f))
+            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "格式",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.width(10.dp))
+            FormatPanelChip(
+                label = "撤销",
+                enabled = supported && bridge?.canUndo == true,
+                onClick = { bridge?.requestUndo() },
+            )
+            Spacer(Modifier.width(4.dp))
+            FormatPanelChip(
+                label = "重做",
+                enabled = supported && bridge?.canRedo == true,
+                onClick = { bridge?.requestRedo() },
+            )
+            Spacer(Modifier.weight(1f))
+            FormatPanelChip(label = "关闭", enabled = true, onClick = onClose)
+        }
+        Text(
+            when {
+                !supported -> "当前编辑面还没接上命令通道；可以在正文里敲 / 使用同一份命令表。"
+                webviewMode -> "段落式编辑器（Tiptap）：命令交给页面执行；标灰的两条（链接/图片）" +
+                    "需要手打语法。撤销/重做走 Tiptap 自带历史。"
+                else -> "点一条命令，插入到当前光标处；也可以用斜杠菜单或快捷键。"
+            },
+            style = tokens.type.meta,
+            color = if (supported) scheme.onSurfaceVariant else scheme.error,
+        )
+        Column(
+            Modifier.heightIn(max = 210.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            for ((group, commands) in markdownCommandGroups()) {
+                Text(
+                    group.label,
+                    style = tokens.type.meta,
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (command in commands) {
+                        val blocked = command.id in disabledIds
+                        FormatPanelChip(
+                            label = command.label,
+                            // 做不了的命令把提示换成「要手打的语法」，而不是假装点了会执行。
+                            hint = if (blocked) command.hint + "（手打）" else command.hint,
+                            enabled = supported && !blocked,
+                            onClick = { bridge?.requestCommand(command) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 面板里的一个命令按钮：禁用时灰字 + 不响应点击（不做「看起来能点、点了没反应」）。 */
+@Composable
+private fun FormatPanelChip(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    hint: String = "",
+) {
+    val scheme = MaterialTheme.colorScheme
+    val tokens = LocalTrellisTokens.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Row(
+        modifier = Modifier
+            .clip(ControlShape)
+            .background(
+                when {
+                    !enabled -> scheme.surfaceVariant.copy(alpha = 0.25f)
+                    hovered -> scheme.primary.copy(alpha = 0.10f)
+                    else -> scheme.surface
+                },
+            )
+            .border(1.dp, scheme.outlineVariant.copy(alpha = if (enabled) 0.8f else 0.4f), ControlShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.45f),
+        )
+        if (hint.isNotEmpty()) {
+            Spacer(Modifier.width(5.dp))
+            Text(
+                hint,
+                style = tokens.type.meta,
+                fontFamily = AppFonts.mono,
+                color = if (enabled) {
+                    scheme.onSurfaceVariant.copy(alpha = 0.8f)
+                } else {
+                    scheme.onSurfaceVariant.copy(alpha = 0.35f)
+                },
+            )
         }
     }
 }

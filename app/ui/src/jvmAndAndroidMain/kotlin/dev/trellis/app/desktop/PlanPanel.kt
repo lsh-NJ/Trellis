@@ -75,6 +75,8 @@ fun PlanSidebar(
     undoable: Boolean,
     /** 这一轮已经撤销过了：页脚/摘要改说「已撤销」，不再提「不能安全撤销」。 */
     undone: Boolean = false,
+    /** E-32：标题下的一句话：「第 2 轮 · 计划「…」」/「第 2 轮 · 历史清单」。 */
+    caption: String = "",
     onClose: () -> Unit,
     onUndo: () -> Unit,
     onDiff: () -> Unit,
@@ -151,6 +153,18 @@ fun PlanSidebar(
             }
         }
 
+        // E-32：历史会话里的旧清单要标清「属于哪一轮/哪份计划」，别冒充当前进度。
+        if (caption.isNotBlank()) {
+            Text(
+                caption,
+                style = tokens.type.meta,
+                color = tokens.colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
+            )
+        }
+
         if (collapsed) {
             PlanSummaryRow(
                 line = line,
@@ -207,6 +221,8 @@ fun PlanDock(
     onOpen: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    /** E-32：属于哪一轮/哪份计划；常驻条只有一行空间，拼在标题后面。 */
+    caption: String = "",
 ) {
     val plan = line.plan
     val status = planStatus(plan, running)
@@ -231,10 +247,13 @@ fun PlanDock(
         PlanStepGlyph(if (current?.state == PlanStepState.Running) PlanStepState.Running else status.glyph())
         Spacer(Modifier.width(8.dp))
         Text(
-            "执行清单 " + settledCount(plan) + "/" + plan.size,
+            if (caption.isBlank()) "执行清单 " + settledCount(plan) + "/" + plan.size
+            else "执行清单 " + settledCount(plan) + "/" + plan.size + " · " + caption,
             style = tokens.type.meta,
             fontFamily = FontFamily.Monospace,
             color = scheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.width(10.dp))
         Text(
@@ -247,7 +266,8 @@ fun PlanDock(
         )
         Spacer(Modifier.weight(1f))
         if (running) {
-            ChromeTextLink("停止", onClick = onStop)
+            // E-31：停止动作全站统一叫「停止生成」。
+            ChromeTextLink(ChatCopy.stop, onClick = onStop)
         }
         ChromeTextLink("展开", onClick = onOpen)
     }
@@ -474,7 +494,7 @@ private fun PlanFooter(
         ) {
             when {
                 running -> {
-                    ChromeTextLink("中止并停止本轮", onClick = onStop)
+                    ChromeTextLink(ChatCopy.stop, onClick = onStop)
                 }
                 // E-08：有 diff 才谈撤销；但「能不能撤销」看运行时的固化判断，
                 // 不能安全撤销时只给「看差异」，不写「可撤销」。

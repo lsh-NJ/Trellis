@@ -196,6 +196,17 @@ data class ChatLine(
      * （迁移出来的采纳摘要由 ChatStore 单独补成 true）。
      */
     val receiptPlanLink: Boolean = false,
+    /**
+     * 这一轮模型要用户拍板的一问（`ask_choices`）：问题 + 选项（E-24）。
+     *
+     * 以前提问卡只活在 AppRuntime 的内存字段里，切会话/重启即丢；现在跟着这一轮的行存盘。
+     * 普通对话绝大多数行没有这个字段，旧会话文件也不会有 —— 默认 null，不需要迁移。
+     */
+    val ask: ChatAsk? = null,
+    /** 提问卡的状态；[ask] 为空时无意义。旧会话没有这个字段，按 [AskState.Open] 读。 */
+    val askState: AskState = AskState.Open,
+    /** 用户点选的那一项原话；只有 [AskState.Answered] 才有值（答完在历史里给出标记）。 */
+    val askAnswer: String = "",
 )
 
 /**
@@ -212,14 +223,29 @@ data class ChatChoice(val label: String, val text: String)
  * 为什么带 [question]：以前只把选项摆到输入框上方，用户不知道自己点的是哪个问题的答案；
  * 问题现在和选项一起渲染成这一轮回复里的一块（结论之后），点一项就等于回了它一句。
  *
- * 只活在这一轮里、**不落盘**：答完（或换会话/开下一轮）就清空，不攒历史问卷 ——
- * 用户要的是回答问题，不是回看一堆问过什么。
+ * E-24 起**随 [ChatLine.ask] 落盘**：以前它只活在内存里，切个会话或重启应用，
+ * 模型刚问出口的一问就静默消失。现在问题和选项跟着那一轮的行一起存，
+ * 未答的切回来能还原；答完/跳过的状态记在 [ChatLine.askState] 上，
+ * 重启后不会再弹一张已经答过的卡。
  */
 data class ChatAsk(
     /** 一句话问题；模型没写 question 时给兜底文案「选一个」。 */
     val question: String,
     val options: List<ChatChoice>,
 )
+
+/**
+ * 提问卡的状态（E-24）。
+ *
+ * 只记三种事实，不猜用户意图：
+ * - [Open]：还没回答。切走再回来、重启后都能接着答；
+ * - [Answered]：用户点了某一项，答案原文记在 [ChatLine.askAnswer]；
+ * - [Expired]：用户没答就去说了别的 —— 新起一轮后，旧问题不再算「当前这一问」。
+ *
+ * 旧会话没有这个字段：读出来只要是 [Open]，且那一问之后没有新的用户发言，
+ * 就仍可回答（见 AppRuntime.openChat 的还原条件）。
+ */
+enum class AskState { Open, Answered, Expired }
 
 /**
  * 这段会话是谁。

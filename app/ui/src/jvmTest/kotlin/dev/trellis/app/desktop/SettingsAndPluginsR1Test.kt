@@ -13,7 +13,11 @@ import kotlin.test.assertTrue
  */
 class SettingsAndPluginsR1Test {
 
-    /** F-12 要求的 12 个区段（顺序即产品决定的顺序）。 */
+    /**
+     * R2 更新：F-05 在页头后插入了分组索引项（`index`）；F-18 把「笔记联动」并成
+     * 「通知」（`notifications`）；F-16 把调试区收进「高级 / 开发者」（`advanced`）。
+     * 这里钉的是「产品决定的顺序 + 一个不能少」，R2 改 key 后同步更新。
+     */
     private val requiredOrder = listOf(
         "model-api",
         "account",
@@ -22,11 +26,11 @@ class SettingsAndPluginsR1Test {
         "appearance",
         "editor",
         "daily-budget",
-        "knowledge-link",
+        "notifications",
         "shortcuts",
         "steward",
         "diagnostics",
-        "debug",
+        "advanced",
     )
 
     @Test
@@ -43,8 +47,8 @@ class SettingsAndPluginsR1Test {
             "插件区应在前半页（实际下标 " + settingsSectionIndex("plugins") + "）",
         )
         assertTrue(
-            settingsSectionIndex("diagnostics") < settingsSectionIndex("debug"),
-            "诊断要在调试之前",
+            settingsSectionIndex("diagnostics") < settingsSectionIndex("advanced"),
+            "诊断要在高级/开发者之前",
         )
     }
 

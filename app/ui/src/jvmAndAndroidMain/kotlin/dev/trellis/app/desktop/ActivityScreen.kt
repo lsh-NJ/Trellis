@@ -1529,7 +1529,8 @@ private fun formatDuration(ms: Long): String {
         minutes <= 0 -> "0 分钟"
         minutes < 60 -> minutes.toString() + " 分钟"
         minutes % 60 == 0L -> (minutes / 60).toString() + " 小时"
-        else -> (minutes / 60).toString() + " 小时 " + (minutes % 60) + " 分"
+        // C-21：时长单位统一写「分钟」，不用单字「分」。
+        else -> (minutes / 60).toString() + " 小时 " + (minutes % 60) + " 分钟"
     }
 }
 
@@ -1542,7 +1543,11 @@ private fun dayLabel(date: LocalDate): String {
     }
 }
 
-private fun dayShortLabel(date: LocalDate): String = date.format(DateTimeFormatter.ofPattern("M月d日"))
+/**
+ * C-16：范围里的日期统一用 `11.16` 这种短写（页头副标题会拼成 `11.16 – 11.22`）；
+ * 单日仍用「11月16日」，两种写法各管一种场景，不再混出五套。
+ */
+private fun dayShortLabel(date: LocalDate): String = date.format(DateTimeFormatter.ofPattern("M.d"))
 
 private fun weekdayName(date: LocalDate): String = when (date.dayOfWeek) {
     DayOfWeek.MONDAY -> "周一"

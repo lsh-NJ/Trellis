@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -146,6 +147,11 @@ internal fun MarkdownDocumentEditor(
     // 行内补全建议只在正文有焦点时出现（像代码编辑器的 inline suggestion）。
     var editorFocused by remember(noteId) { mutableStateOf(false) }
 
+    // 撤销/重做栈（评审 D-13）：只记「改字前」的文本 + 选区，换笔记时随 remember(noteId) 重建。
+    val history = remember(noteId) { MarkdownHistory() }
+    // 页头「格式」面板的命令通道（评审 D-07）；别的调用点没有桥，这里为 null，行为不变。
+    val formatBridge = LocalMarkdownFormatBridge.current
+
     // 斜杠命令菜单：slashStart 是那个 `/` 的下标，slashQuery 是 `/` 之后打的过滤词。
     var slashStart by remember(noteId) { mutableStateOf<Int?>(null) }
     var slashQuery by remember(noteId) { mutableStateOf("") }
@@ -215,6 +221,8 @@ internal fun MarkdownDocumentEditor(
     // 外部正文变了（切笔记、AI 补全、页面重新载入）：跟上，光标尽量留在原处。
     LaunchedEffect(body) {
         if (body == field.text) return@LaunchedEffect
+        // 外部直接换了正文，旧文本已经回不去，撤销栈一并清空，避免撤到「别人写的内容」上。
+        history.clear()
         val selection = field.selection
         field = TextFieldValue(
             body,
@@ -260,6 +268,14 @@ internal fun MarkdownDocumentEditor(
 
     fun apply(updated: TextFieldValue) {
         val textChanged = updated.text != field.text
+        // 真改字才记历史：光标/选区移动不算一步撤销（连续打字由 MarkdownHistory 合并）。
+        if (textChanged) {
+            history.record(
+                before = MarkdownHistoryEntry(field.text, field.selection),
+                afterCursor = updated.selection.min,
+                typing = isTypingChange(field, updated),
+            )
+        }
         // 用户还在等补全结果时又改了字：这次补全作废，别把旧结果盖到他刚打的字上。
         if (textChanged && aiFillBusy) {
             aiFillJob?.cancel()
@@ -284,6 +300,29 @@ internal fun MarkdownDocumentEditor(
         val selection = field.selection
         val newText = text.substring(0, selection.min) + replacement + text.substring(selection.max)
         apply(TextFieldValue(newText, TextRange(selection.min + replacement.length)))
+    }
+
+    /**
+     * 把编辑器状态整帧恢复（撤销/重做用）：文本 + 选区一起回来，且**不再记历史**——
+     * 否则撤销本身会被记成一步新编辑，重做栈立刻作废。
+     */
+    fun restoreHistory(entry: MarkdownHistoryEntry) {
+        field = TextFieldValue(entry.text, entry.selection)
+        closeSlash()
+        closeCompletion()
+        aiFillDismissedLine = null
+        aiFillError = null
+        onBodyChange(entry.text)
+    }
+
+    fun undoEdit() {
+        val target = history.undo(MarkdownHistoryEntry(field.text, field.selection)) ?: return
+        restoreHistory(target)
+    }
+
+    fun redoEdit() {
+        val target = history.redo(MarkdownHistoryEntry(field.text, field.selection)) ?: return
+        restoreHistory(target)
     }
 
     /**
@@ -443,6 +482,12 @@ internal fun MarkdownDocumentEditor(
                 else -> Unit
             }
         }
+        // 撤销/重做（评审 D-13）：只在单文本编辑器里分发；段首的斜杠/补全菜单在上面已经先处理过。
+        // 放在快捷键注册表之前，避免用户把某条命令改到 Ctrl/Cmd+Z 上时和撤销抢键。
+        if ((event.isCtrlPressed || event.isMetaPressed) && event.key == Key.Z) {
+            if (event.isShiftPressed) redoEdit() else undoEdit()
+            return true
+        }
         val commandPressed = event.isCtrlPressed || event.isMetaPressed || event.isAltPressed
         // 只有 Ctrl/Cmd+Enter 才是「收起焦点」；Alt+Enter 不该变成失焦——macOS 上拿 Option+Enter
         // 当换行/分段的习惯很多，误判会把「继续写」变成「保存 + 可能触发 AI 整理」。
@@ -497,6 +542,36 @@ internal fun MarkdownDocumentEditor(
             return true
         }
         return false
+    }
+
+    // 把编辑器能力与撤销栈状态同步给页头「格式」面板（评审 D-07/D-13）：
+    // 单文本编辑器支持从面板插入、并且真的维护撤销栈；段落式编辑器会声明为 false。
+    SideEffect {
+        formatBridge?.supportsFormatting = true
+        // 单文本编辑器所有命令都能执行（命令本身就是纯文本变换）。
+        formatBridge?.disabledCommandIds = emptySet()
+        formatBridge?.canUndo = history.canUndo
+        formatBridge?.canRedo = history.canRedo
+    }
+
+    // 面板点命令：在编辑器里执行，因为只有这里知道当前光标/选区；执行完清空请求并还焦点。
+    LaunchedEffect(formatBridge?.pendingCommand) {
+        val command = formatBridge?.pendingCommand ?: return@LaunchedEffect
+        formatBridge.pendingCommand = null
+        val result = command.apply(field.text, field.selection)
+        apply(TextFieldValue(result.text, result.selection))
+        focus.requestFocusWhenReady()
+    }
+
+    // 面板点撤销/重做。
+    LaunchedEffect(formatBridge?.pendingHistory) {
+        val action = formatBridge?.pendingHistory ?: return@LaunchedEffect
+        formatBridge.pendingHistory = null
+        when (action) {
+            MarkdownHistoryAction.Undo -> undoEdit()
+            MarkdownHistoryAction.Redo -> redoEdit()
+        }
+        focus.requestFocusWhenReady()
     }
 
     val transformation = remember(projection, paragraphStyle, scheme, conceptGreen) {
@@ -694,15 +769,20 @@ internal fun MarkdownDocumentEditor(
                 end = Offset(gutterWidthPx - 3.dp.toPx(), bottom - 2.dp.toPx()),
                 strokeWidth = 1.dp.toPx(),
             )
-            val measured = markerMeasurer.measure(AnnotatedString(paragraph.marker), markerStyle)
-            val lineHeight = layout.getLineBottom(firstLine) - layout.getLineTop(firstLine)
-            drawText(
-                textLayoutResult = measured,
-                topLeft = Offset(
-                    x = 0f,
-                    y = top + ((lineHeight - measured.size.height) / 2f).coerceAtLeast(0f),
-                ),
-            )
+            // 普通段落不画 ¶（评审 D-29）：整篇里绝大多数行都是普通段落，每段都挂一个 ¶
+            // 等于没有信息量，还和标题/列表/引用这些真正的结构标记抢注意力。
+            // 结构行（H1–H6 / • / ☰ / ▍ / { } / ▦ / ∑ / AI）照旧画。
+            if (paragraph.marker.isNotEmpty() && paragraph.marker != PARAGRAPH_GUTTER_MARKER) {
+                val measured = markerMeasurer.measure(AnnotatedString(paragraph.marker), markerStyle)
+                val lineHeight = layout.getLineBottom(firstLine) - layout.getLineTop(firstLine)
+                drawText(
+                    textLayoutResult = measured,
+                    topLeft = Offset(
+                        x = 0f,
+                        y = top + ((lineHeight - measured.size.height) / 2f).coerceAtLeast(0f),
+                    ),
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -866,6 +946,9 @@ internal fun aiFillSuggestionText(busy: Boolean, error: String?): String = when 
     busy -> "AI 补全中…"
     else -> "AI 补全"
 }
+
+/** 普通段落的 gutter 标记（`paragraphMarker` 给在 DocumentLineKind.Paragraph 上的那个字）。 */
+private const val PARAGRAPH_GUTTER_MARKER: String = "\u00B6"
 
 /** 这些行的内容本身就是语法，回车只换行。 */
 private val rawTextLineKinds = setOf(

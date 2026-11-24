@@ -61,14 +61,23 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.trellis.ai.HttpLlmClient
+import dev.trellis.ai.LlmConfig
+import dev.trellis.ai.LlmConfigLoader
+import dev.trellis.ai.LlmImport
+import dev.trellis.ai.LlmMessage
+import dev.trellis.ai.LlmRole
 import dev.trellis.kernel.slot.Slots
 import dev.trellis.sync.SyncConfig
 import dev.trellis.sync.SyncStore
 import dev.trellis.ui.LocalExtraColors
 import dev.trellis.user.UserRole
 import dev.trellis.ui.SlotArea
+import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 设置：程序怎么陪你排计划，以及插件自己的开关。
@@ -89,8 +98,6 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
-    var llmOpen by remember { mutableStateOf(false) }
-    var llmNote by remember { mutableStateOf<String?>(null) }
     // F-12：页头右上角「插件 / 诊断」两个快捷 chip 要滚到对应区段，
     // 所以列表状态提到这里（LazyColumn 的 state），chip 才拿得到滚动入口。
     val listState = rememberLazyListState()
@@ -128,7 +135,19 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
             )
         }
 
-        item { ModelSection(runtime, llmNote) { llmOpen = true } }
+        // F-05：页头下面一行分组跳转索引。设置页已经很长（模型 → 账号 → 同步 →
+        // 插件 → 外观 → 编辑器 → 学习 → 通知 → 快捷键 → 管家 → 诊断 → 高级），
+        // 页头 chip 只解决插件/诊断两个入口；这里给「账号/同步/插件/外观/学习/高级」
+        // 六个常用落点。下标统一由 SETTINGS_ITEM_ORDER 查，不数 item 个数。
+        item {
+            SettingsJumpIndex(
+                onJump = { key ->
+                    scope.launch { listState.animateScrollToItem(settingsSectionIndex(key)) }
+                },
+            )
+        }
+
+        item { ModelSection(runtime) }
 
         item { AccountSection(runtime) }
 
@@ -156,7 +175,10 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         item { EditorSection(runtime) }
 
         item { DailyBudgetSection(runtime) }
-        item { KnowledgeLinkSection(runtime) }
+
+        // F-18：把原来分散在「笔记联动」和「管家」里的两个通知开关合并成一组；
+        // 读写仍各自落回 ui.json / steward/settings.json 原有字段。
+        item { NotificationSection(runtime) }
 
         item { MarkdownShortcutSection(runtime) }
 
@@ -165,22 +187,10 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         // 诊断原先在导航里占一格，现在从这一块进去：它只在出事时才打开。
         item { DiagnosticsSection(runtime) }
 
-        // 调试模式：以前只能靠启动前设 TRELLIS_DEV=1，现在开关落盘在 <home>/dev.json。
-        // 打开后下面两张卡才出现——时间调试拨「应用内今天」，清除数据会真删文件。
-        item { DebugSection(runtime) }
+        // F-16：调试能力收进「高级 / 开发者」，不再作为普通设置项常驻在页面底部。
+        item { AdvancedSection(runtime) }
         if (runtime.devModeEnabled) item { DevTimeSection(runtime) }
         if (runtime.devModeEnabled) item { DevDataSection(runtime) }
-    }
-
-    if (llmOpen) {
-        LlmImportDialog(
-            runtime = runtime,
-            onDismiss = { llmOpen = false },
-            onDone = { message ->
-                llmNote = message
-                llmOpen = false
-            },
-        )
     }
 }
 
@@ -191,9 +201,12 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
  * 滚动下标不能数 `item {}` 的个数——调试模式打开后会多出时间调试/清除数据两项，
  * 数出来的下标会漂。这里把顺序显式写死，[settingsSectionIndex] 只查这张表；
  * 以后往页面里插新区段时，必须同步改这里（jvmTest 有断言钉住顺序）。
+ *
+ * R2 F-05：页头下新增「分组跳转索引」项（key = `index`），所以它排在 header 之后。
  */
 internal val SETTINGS_ITEM_ORDER: List<String> = listOf(
     "header",
+    "index",
     "model-api",
     "account",
     "sync",
@@ -202,11 +215,26 @@ internal val SETTINGS_ITEM_ORDER: List<String> = listOf(
     "appearance",
     "editor",
     "daily-budget",
-    "knowledge-link",
+    "notifications",
     "shortcuts",
     "steward",
     "diagnostics",
-    "debug",
+    "advanced",
+)
+
+/**
+ * F-05：页头下那行分组跳转索引的落点。
+ *
+ * 只放六个高频落点（评审清单点名的顺序）；key 必须出现在 [SETTINGS_ITEM_ORDER] 里，
+ * 顺序也要与真实发射顺序一致——jvmTest 钉住这两点，改页面时漏改这里会红。
+ */
+internal val SETTINGS_JUMP_TARGETS: List<Pair<String, String>> = listOf(
+    "账号" to "account",
+    "同步" to "sync",
+    "插件" to "plugins",
+    "外观" to "appearance",
+    "学习" to "daily-budget",
+    "高级" to "advanced",
 )
 
 /**
@@ -216,37 +244,442 @@ internal fun settingsSectionIndex(key: String): Int =
     SETTINGS_ITEM_ORDER.indexOf(key).takeIf { it >= 0 } ?: 0
 
 /**
- * 模型 API：一键导入。
+ * F-05：分组跳转索引。
  *
- * 以前只能设环境变量或手写 `llm.json`（还要记住字段名、路径、不能带 BOM），
- * 这是给作者用的流程；用户手里通常只有服务商给的一串 key。
- * 导入后写的是同一个 `llm.json`，客户端每次发消息按配置新建，所以立刻生效。
+ * 不做左侧子导航（设置页已经是单列、宽屏也够用），而是在页头下面放一行胶囊：
+ * 点哪个用 `animateScrollToItem` 滚到对应区段。落点表在 [SETTINGS_JUMP_TARGETS]，
+ * 下标由 [settingsSectionIndex] 从 [SETTINGS_ITEM_ORDER] 查——两处都不数 item 个数。
  */
 @Composable
-private fun ModelSection(runtime: AppRuntime, note: String?, onImport: () -> Unit) {
-    val config = runtime.llmConfig()
+private fun SettingsJumpIndex(onJump: (String) -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for ((label, key) in SETTINGS_JUMP_TARGETS) {
+            ChromeChip(label = label, onClick = { onJump(key) })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// F-08 模型 API：可注入的最小连通性校验 + 编辑/清除/掩码
+// ---------------------------------------------------------------------------
+
+/**
+ * 模型 API 的最小校验器：返回 null = 通过，否则是给人看的失败原因。
+ *
+ * 生产用 [realLlmProbe]，测试注入假实现——**测试里绝不发真网络**。
+ */
+internal typealias LlmProbe = suspend (LlmConfig) -> String?
+
+/**
+ * 正式校验：发一次最小请求（一句「只回复 ok」、关掉 JSON mode），用短超时。
+ *
+ * 失败一律翻成中文原因、绝不抛出：无网络、DNS 失败、超时、401 都只是「这次校验没过」，
+ * 界面据此标红并给重试，而不是把异常正文丢给用户。
+ */
+internal val realLlmProbe: LlmProbe = { config ->
+    try {
+        withContext(Dispatchers.IO) {
+            // maxTokens 压到 16：只需要知道「地址/key 能通」，不用等模型写正文。
+            HttpLlmClient(config, timeoutSeconds = 12, maxTokens = 16)
+                .completeText(listOf(LlmMessage(LlmRole.User, "只回复 ok")))
+        }
+        null
+    } catch (t: Throwable) {
+        llmProbeFailureMessage(t)
+    }
+}
+
+/** 把一次探测失败翻成人话：超时 / DNS / 连不上 / 鉴权 / 404 各自说清。 */
+internal fun llmProbeFailureMessage(error: Throwable): String {
+    val detail = (error.message ?: "").lowercase()
+    return when {
+        error is java.net.http.HttpTimeoutException ||
+            error is java.net.SocketTimeoutException ||
+            detail.contains("timed out") || detail.contains("timeout") ->
+            "连接超时：网络太慢，或地址填成了不可达的域名。"
+        error is java.net.UnknownHostException ||
+            detail.contains("unknown host") || detail.contains("nodename nor servname") ->
+            "找不到这个地址：检查 endpoint 的域名拼写，或先确认网络可用。"
+        error is java.net.ConnectException ||
+            detail.contains("connection refused") || detail.contains("network is unreachable") ||
+            detail.contains("no route to host") ->
+            "连不上服务器：检查网络/代理；本地模型要确认服务已经启动。"
+        detail.contains("401") || detail.contains("403") ||
+            detail.contains("unauthorized") || detail.contains("invalid api key") ->
+            "key 被拒绝了（401/403）：检查是不是复制少了，或复制成了别的服务的 key。"
+        detail.contains("404") ->
+            "地址 404：endpoint 少了 /v1 或 /chat/completions，点「编辑」改一下。"
+        else ->
+            "请求失败（" + error.javaClass.simpleName + "）：" +
+                (error.message?.take(160) ?: "没有更多信息") + "。"
+    }
+}
+
+/** 一次「校验 + 写入」的结果；[verified]=false 表示存下来了但连通性校验没过（标红 + 可重试）。 */
+internal data class LlmSaveResult(val ok: Boolean, val message: String, val verified: Boolean = true)
+
+/**
+ * F-08：先校验、通过了才落盘；写的是原来的 `llm.json` 格式（[LlmConfigLoader.save]）。
+ *
+ * 校验器可注入：生产用 [realLlmProbe]，测试传假函数，不发真网络。
+ * 校验失败**不写文件**——这正是评审里「错 key 也报导入成功」的根因修复。
+ */
+internal suspend fun saveLlmConfigChecked(
+    home: File,
+    config: LlmConfig,
+    probe: LlmProbe = realLlmProbe,
+): LlmSaveResult {
+    val failure = try {
+        probe(config)
+    } catch (t: Throwable) {
+        // 校验器自己崩了也不能把文件写下去。
+        llmProbeFailureMessage(t)
+    }
+    if (failure != null) {
+        return LlmSaveResult(false, "校验没通过，配置没有写入：" + failure)
+    }
+    return try {
+        LlmConfigLoader.save(home, config)
+        LlmSaveResult(true, "已保存并通过连通性校验：" + llmConfigSummary(config))
+    } catch (t: Throwable) {
+        LlmSaveResult(false, "写 llm.json 失败：" + (t.message ?: t.javaClass.simpleName))
+    }
+}
+
+/** 状态/提示共用的一行摘要：model @ host · key 尾号。 */
+internal fun llmConfigSummary(config: LlmConfig): String {
+    val host = config.endpoint.substringAfter("://").substringBefore('/')
+    return config.model + " @ " + host + " · key " + maskApiKey(config.apiKey)
+}
+
+/** 只露尾号：key 是密码，界面不该出现全文；短 key 连尾号也不给全。 */
+internal fun maskApiKey(key: String): String {
+    val clean = key.trim()
+    if (clean.isEmpty()) return "（空）"
+    if (clean.length <= 8) return "…" + clean.takeLast(2)
+    return "…" + clean.takeLast(4)
+}
+
+/** 模型 API 的一次提示：error 决定红/灰。 */
+private data class LlmNote(val text: String, val error: Boolean = false)
+
+/**
+ * 模型 API：导入 / 编辑 endpoint·model / 清除 / 显示 key 尾号。
+ *
+ * F-08 之前这里只有一个「导入」：导入即写盘（错 key 也报成功）、看不到当前 key、
+ * 地址和模型写错只能重粘一遍、也没法清除。现在：
+ * - 导入/编辑都先走一次最小校验（[saveLlmConfigChecked]），**校验没过不落盘**；
+ * - 校验失败可以「仍要保存」（离线场景），保存后标红并给「重试」；
+ * - 编辑只改 endpoint/model，key 沿用 `llm.json` 里已有的；
+ * - 清除 = 删掉 `llm.json`，二次确认；
+ * - 状态行只显示 key 尾号（[maskApiKey]）。
+ */
+@Composable
+private fun ModelSection(runtime: AppRuntime) {
+    val effective = runtime.llmConfig()
+    val fileConfig = LlmConfigLoader.fromFile(runtime.home)
     val source = runtime.llmSource()
-    val status = if (config == null) {
+    val status = if (effective == null) {
         "未配置"
     } else {
-        val host = config.endpoint.substringAfter("://").substringBefore('/')
-        config.model + " @ " + host + if (source == "环境变量") " · 环境变量" else ""
+        llmConfigSummary(effective) + if (source == "环境变量") " · 环境变量" else ""
     }
+    var note by remember { mutableStateOf<LlmNote?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var probing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    // 「仍要保存」的直接写盘：离线/内网环境用户明确知道校验过不去，仍应先存下；
+    // verified=false 让界面把它标红，并提示可以「测试连接」重试。
+    fun forceSave(config: LlmConfig): LlmSaveResult = try {
+        LlmConfigLoader.save(runtime.home, config)
+        LlmSaveResult(true, "已保存（未通过校验）：" + llmConfigSummary(config), verified = false)
+    } catch (t: Throwable) {
+        LlmSaveResult(false, "写 llm.json 失败：" + (t.message ?: t.javaClass.simpleName))
+    }
+
+    /** 校验并保存；success 时关对话框，失败把原因原样交回对话框。 */
+    suspend fun commit(config: LlmConfig, force: Boolean): LlmSaveResult {
+        val result = if (force) forceSave(config) else saveLlmConfigChecked(runtime.home, config)
+        note = LlmNote(result.message, error = !result.ok || !result.verified)
+        if (result.ok) {
+            importing = false
+            editing = false
+        }
+        return result
+    }
+
     SettingsSection(
         title = "模型 API",
         status = status,
         action = {
             // F-06：主操作是真按钮（有边框/焦点环/悬停态），不是透明文字片。
             ChromeButton(
-                label = if (config == null) "导入" else "重新导入",
-                onClick = onImport,
+                label = if (effective == null) "导入" else "重新导入",
+                onClick = { importing = true },
             )
         },
     ) {
-        if (!note.isNullOrBlank()) {
-            SettingsStatusLine(note)
+        if (fileConfig != null) {
+            // 文件里的那份和生效的那份可能是两个来源（环境变量优先），分开说清楚。
+            SettingsStatusLine(
+                "llm.json：" + llmConfigSummary(fileConfig) +
+                    if (source == "环境变量") "（当前生效的是环境变量，改文件不会覆盖它）" else "",
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (fileConfig != null) {
+                ChromeTextLink("编辑地址/模型", onClick = { editing = true })
+                ChromeTextLink("清除配置", onClick = { confirmClear = true }, danger = true)
+            }
+            // 有配置时给一次「再测一下」：网络/服务恢复后不用重新导入。
+            if (effective != null) {
+                ChromeTextLink(
+                    if (probing) "校验中…" else "测试连接",
+                    enabled = !probing,
+                    onClick = {
+                        scope.launch {
+                            probing = true
+                            val failure = try {
+                                realLlmProbe(effective)
+                            } catch (t: Throwable) {
+                                llmProbeFailureMessage(t)
+                            }
+                            probing = false
+                            note = if (failure == null) {
+                                LlmNote("连接正常：" + llmConfigSummary(effective))
+                            } else {
+                                LlmNote("校验没通过：" + failure + " 检查后点「测试连接」重试。", error = true)
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        note?.let { SettingsStatusLine(it.text, error = it.error) }
+        if (note?.error == true && fileConfig != null) {
+            SettingsStatusLine("配置已保存在 llm.json 里，但连接校验没过；改好网络/key 后点「测试连接」重试即可。")
         }
     }
+
+    if (importing) {
+        LlmConfigDialog(
+            title = "导入模型 API",
+            importMode = true,
+            initialEndpoint = fileConfig?.endpoint ?: LlmConfigLoader.DEFAULT_ENDPOINT,
+            initialModel = fileConfig?.model ?: LlmConfigLoader.DEFAULT_MODEL,
+            currentKey = fileConfig?.apiKey,
+            onDismiss = { importing = false },
+            onSubmit = { config, force -> commit(config, force) },
+        )
+    }
+
+    if (editing && fileConfig != null) {
+        LlmConfigDialog(
+            title = "编辑地址与模型",
+            importMode = false,
+            initialEndpoint = fileConfig.endpoint,
+            initialModel = fileConfig.model,
+            currentKey = fileConfig.apiKey,
+            onDismiss = { editing = false },
+            onSubmit = { config, force -> commit(config, force) },
+        )
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清除模型配置？") },
+            text = {
+                Text(
+                    "会删除 llm.json，之后对话和 AI 功能都会停用，直到你重新导入。" +
+                        if (source == "环境变量") " 环境变量里的 key 不会被改动，清除后它仍会生效。" else "",
+                )
+            },
+            confirmButton = {
+                ChromeButton(
+                    label = "清除",
+                    destructive = true,
+                    onClick = {
+                        confirmClear = false
+                        val deleted = runCatching {
+                            File(runtime.home, "llm.json").delete()
+                        }.getOrDefault(false)
+                        note = if (deleted) {
+                            LlmNote("已清除 llm.json。重新导入后才会再调模型。")
+                        } else {
+                            LlmNote("没有清掉：文件可能不存在或没有写权限。", error = true)
+                        }
+                    },
+                )
+            },
+            dismissButton = { ChromeTextLink("取消", onClick = { confirmClear = false }) },
+        )
+    }
+}
+
+/**
+ * 导入/编辑对话框：两种模式共用。
+ *
+ * 导入模式只有一块粘贴框（[LlmImport] 认 key / JSON / 一行三段）；
+ * 编辑模式只给 endpoint 与 model 两栏，key 沿用文件里那份（不显示全文）。
+ * 提交时先校验，失败停在对话框里给原因 + 「仍要保存」。
+ */
+@Composable
+private fun LlmConfigDialog(
+    title: String,
+    importMode: Boolean,
+    initialEndpoint: String,
+    initialModel: String,
+    currentKey: String?,
+    onDismiss: () -> Unit,
+    onSubmit: suspend (LlmConfig, Boolean) -> LlmSaveResult,
+) {
+    var raw by remember { mutableStateOf("") }
+    var preset by remember { mutableStateOf(LlmImport.PRESETS.first()) }
+    var endpoint by remember { mutableStateOf(initialEndpoint) }
+    var model by remember { mutableStateOf(initialModel) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var lastConfig by remember { mutableStateOf<LlmConfig?>(null) }
+    val scope = rememberCoroutineScope()
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+
+    fun submit(force: Boolean) {
+        val config = if (importMode) {
+            val parsed = LlmImport.parse(raw, preset.endpoint, preset.model)
+            val parsedConfig = parsed.config
+            if (parsedConfig == null) {
+                error = parsed.error ?: "这段没法识别成一份配置。"
+                return
+            }
+            parsedConfig
+        } else {
+            val key = currentKey.orEmpty()
+            if (key.isBlank()) {
+                error = "llm.json 里没有可沿用的 key，请改用「重新导入」。"
+                return
+            }
+            val parsed = LlmImport.parse(key, endpoint, model)
+            val parsedConfig = parsed.config
+            if (parsedConfig == null) {
+                error = parsed.error ?: "地址或模型不合法。"
+                return
+            }
+            parsedConfig
+        }
+        lastConfig = config
+        busy = true
+        error = null
+        scope.launch {
+            val result = onSubmit(config, force)
+            busy = false
+            if (result.ok) onDismiss() else error = result.message
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (importMode) {
+                    Text(
+                        "粘贴 API key，或服务商给的一整段配置。校验通过才会写进 llm.json。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LlmImport.PRESETS.forEach { option ->
+                            ChromeChip(
+                                label = option.name,
+                                selected = option == preset,
+                                onClick = { preset = option },
+                            )
+                        }
+                    }
+                    ChromeTextField(
+                        value = raw,
+                        onValueChange = { raw = it; error = null },
+                        modifier = Modifier.fillMaxWidth().height(96.dp),
+                        placeholder = "sk-…   或者   {\"endpoint\":\"…\",\"apiKey\":\"…\",\"model\":\"…\"}",
+                        singleLine = false,
+                    )
+                    ChromeTextLink(
+                        "从剪贴板粘贴",
+                        onClick = {
+                            val text = clipboard.getText()?.text
+                            if (text.isNullOrBlank()) {
+                                error = "剪贴板是空的。先把 key 复制下来。"
+                            } else {
+                                raw = text
+                                error = null
+                            }
+                        },
+                    )
+                } else {
+                    Text(
+                        "只改地址与模型；key 沿用 llm.json 里已有的（" +
+                            maskApiKey(currentKey.orEmpty()) + "）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ChromeTextField(
+                        value = endpoint,
+                        onValueChange = { endpoint = it; error = null },
+                        placeholder = "https://api.deepseek.com/v1/chat/completions",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ChromeTextField(
+                        value = model,
+                        onValueChange = { model = it; error = null },
+                        placeholder = "deepseek-chat",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (busy) {
+                    Text(
+                        "正在校验连接…（无网络时会超时，不会写坏现有配置）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                error?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    if (lastConfig != null) {
+                        ChromeTextLink(
+                            "校验失败，仍要保存",
+                            onClick = { if (!busy) submit(force = true) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            ChromeButton(
+                label = if (busy) "校验中…" else "校验并保存",
+                enabled = !busy && (if (importMode) raw.isNotBlank() else endpoint.isNotBlank() && model.isNotBlank()),
+                onClick = { submit(force = false) },
+            )
+        },
+        dismissButton = {
+            ChromeButton(label = "取消", onClick = onDismiss, filled = false, enabled = !busy)
+        },
+    )
 }
 
 /**
@@ -675,6 +1108,24 @@ private fun AccountSection(runtime: AppRuntime) {
 }
 
 /**
+ * F-14：深浅色的「跟随」专指**明暗**。
+ *
+ * 以前主题组里有「跟随配色方案」、深浅色组里有「跟随系统」、圆角组里有「跟随主题」，
+ * 三个「跟随」各自跟的是不同东西，谁也说不清自己跟的是什么。现在术语拆开：
+ * - 主题 = 换壳（配色方案 / 圆角 / 字体基因），选项写「内置配色 / 具体主题名」；
+ * - 深浅色 = 明暗，选项写「跟随系统明暗 / 浅色 / 深色」；
+ * - 圆角 = 「按主题（Ndp）」而不是「跟随主题」。
+ */
+internal fun appearanceChoiceLabel(key: String): String = when (key) {
+    "light" -> "浅色"
+    "dark" -> "深色"
+    else -> "跟随系统明暗"
+}
+
+/** 主题组里「不启用主题包」那一项的说法；不要和深浅色的「跟随系统」混用同一个词。 */
+internal const val BUILTIN_THEME_LABEL: String = "内置配色（不用主题包）"
+
+/**
  * 外观：主题 / 深浅色 / 字号 / 密度 / 卡片 / 圆角 / 导航。
  *
  * 评审 P0 之一：这一页原来只有「主题」和「导航」，深浅色、字号、密度、卡片、圆角
@@ -691,7 +1142,7 @@ private fun AppearanceSection(runtime: AppRuntime) {
 
     // builtin 永远可选；插件贡献的主题跟着插件的装载/停用来去。
     val themes = buildList {
-        add("builtin" to "跟随配色方案")
+        add("builtin" to BUILTIN_THEME_LABEL)
         addAll(runtime.themeOptions())
     }
     val currentKey = prefs.theme.ifBlank { "builtin" }
@@ -704,10 +1155,12 @@ private fun AppearanceSection(runtime: AppRuntime) {
 
     SettingsSection(
         title = "外观",
-        status = appearanceLabel(prefs.appearance) + " · " + densityLabel(prefs.density) + " · " +
-            Math.round(prefs.fontScale * 100) + "%",
+        // F-14：以前右上角把「深浅色 · 密度 · 字号」再念一遍，而每组下面已经标了选中项，
+        // 摘要纯属重复。现在只留主题名——那是最能代表「这套壳」的一个词。
+        status = themeLabel(prefs.theme),
     ) {
-        AppearanceGroup("主题") {
+        SettingsStatusLine("主题换的是整套壳（配色/圆角/字体基因）；深浅色只管明暗；字号与密度各自独立。")
+        AppearanceGroup("主题（换壳）") {
             for ((key, label) in themes) {
                 AppearanceChoiceRow(label = label, selected = key == currentKey) {
                     val result = runtime.applyTheme(key)
@@ -721,15 +1174,16 @@ private fun AppearanceSection(runtime: AppRuntime) {
         }
         if (!currentKnown) {
             SettingsStatusLine(
-                "当前存的主题「" + currentKey + "」已经不可用（插件停了或删了），界面回落到配色方案",
+                "当前存的主题「" + currentKey + "」已经不可用（插件停了或删了），界面回落到内置配色",
                 error = true,
             )
         }
 
-        AppearanceGroup("深浅色") {
+        AppearanceGroup("深浅色（明暗）") {
             for (key in APPEARANCES) {
-                AppearanceChoiceRow(label = appearanceLabel(key), selected = prefs.appearance == key) {
-                    commit(prefs.copy(appearance = key), "深浅色已改成「" + appearanceLabel(key) + "」")
+                val label = appearanceChoiceLabel(key)
+                AppearanceChoiceRow(label = label, selected = prefs.appearance == key) {
+                    commit(prefs.copy(appearance = key), "深浅色已改成「" + label + "」")
                 }
             }
         }
@@ -884,12 +1338,12 @@ private fun AppearanceChoiceRow(
     }
 }
 
-/** 「跟随主题」在界面上要把数字写出来，否则用户不知道现在到底是几 dp。 */
+/** 圆角默认跟主题走；标签写「按主题（Ndp）」，把实际数字写出来，也不和深浅色抢「跟随」。 */
 @Composable
 private fun radiusLabel(radius: Int): String {
     val tokens = LocalTrellisTokens.current
     return if (radius == FOLLOW_THEME_RADIUS) {
-        "跟随主题（" + tokens.radius.card.value.roundToInt() + "dp）"
+        "按主题（" + tokens.radius.card.value.roundToInt() + "dp）"
     } else {
         radius.toString() + "dp"
     }
@@ -967,35 +1421,95 @@ private fun DailyBudgetSection(runtime: AppRuntime) {
 }
 
 /**
- * 「笔记联动」：笔记整理完自动勾掉计划节点时的桌面通知开关。
+ * F-18：通知总开关 = 两类通知任一开着。
  *
- * 默认关：自动完成本身已经写在计划页的「AI 自动完成」列表里，通知只是可选的提醒。
+ * 两个来源本来是分开的两套开关（`ui.json` 的 `notifyAutoCompletion` /
+ * `steward/settings.json` 的 `notifyDesktop`），语义也不一致。这里只合并**界面**：
+ * 总开关只是把两者一起开/关，两个事件仍各自读写原来的字段，不迁移、不新增配置。
+ */
+internal fun notificationMasterOn(autoCompletion: Boolean, stewardDesktop: Boolean): Boolean =
+    autoCompletion || stewardDesktop
+
+/** 总开关关掉时，两类事件都置 false；打开时都置 true。 */
+internal fun notificationAllSwitches(on: Boolean): Pair<Boolean, Boolean> = on to on
+
+/**
+ * 「通知」分组：一个总开关 + 两类事件 + 发送测试通知。
+ *
+ * - 笔记自动完成通知：落回 `ui.json` 的 `notifyAutoCompletion`（默认关）；
+ * - 管家主动消息通知：落回 `steward/settings.json` 的 `notifyDesktop`（默认开）。
+ *
+ * 之所以不再各占一段：用户看到两个「通知开关」在不同区段里、行为描述还不一样，
+ * 根本不知道哪个管哪件事。合并后「通知」是一个概念，事件是它的两条来源。
  */
 @Composable
-private fun KnowledgeLinkSection(runtime: AppRuntime) {
+private fun NotificationSection(runtime: AppRuntime) {
     val prefs = runtime.uiPrefs
+    val steward = runtime.stewardSettings
     var message by remember { mutableStateOf("") }
+
+    val master = notificationMasterOn(prefs.notifyAutoCompletion, steward.notifyDesktop)
+    // 「两类都开」只在两类都开时选中；总开关语义由 `master` 单独显示在区段状态里，
+    // 否则单开一类也会把「两类都开」点亮（R2 审查 P2）。
+    val bothOn = prefs.notifyAutoCompletion && steward.notifyDesktop
+
+    fun setAutoCompletion(on: Boolean) {
+        val result = runtime.updateUiPrefs(runtime.uiPrefs.copy(notifyAutoCompletion = on))
+        message = if (result.startsWith("界面偏好已更新")) {
+            if (on) "笔记自动完成时会弹桌面通知" else "笔记自动完成不再弹通知"
+        } else {
+            result
+        }
+    }
+
+    fun setStewardDesktop(on: Boolean) {
+        runtime.updateStewardSettings(runtime.stewardSettings.copy(notifyDesktop = on))
+        message = if (on) "管家主动消息会弹桌面通知" else "管家主动消息不再弹通知"
+    }
+
     SettingsSection(
-        title = "笔记联动",
-        status = if (prefs.notifyAutoCompletion) "通知已开" else "通知已关",
+        title = "通知",
+        status = if (master) "开" else "关",
     ) {
-        SettingsChoiceRow(
-            label = "弹桌面通知",
-            selected = prefs.notifyAutoCompletion,
-            onClick = {
-                val result = runtime.updateUiPrefs(runtime.uiPrefs.copy(notifyAutoCompletion = true))
-                message = if (result.startsWith("界面偏好已更新")) "自动完成时会弹桌面通知" else result
-            },
-        )
-        SettingsChoiceRow(
-            label = "不弹（默认）",
-            selected = !prefs.notifyAutoCompletion,
-            onClick = {
-                val result = runtime.updateUiPrefs(runtime.uiPrefs.copy(notifyAutoCompletion = false))
-                message = if (result.startsWith("界面偏好已更新")) "自动完成不再弹通知" else result
-            },
-        )
-        SettingsStatusLine("笔记整理完若自动完成了计划节点，这里决定要不要弹系统通知；记录始终会出现在计划页「AI 自动完成」里")
+        SettingsStatusLine("一类是笔记整理后自动完成计划节点；一类是管家早晚问候与自主检查。两者都只在应用不在前台时弹系统通知，前台只留会话未读红点。")
+        SettingsSubLabel("总开关")
+        SettingsChoiceRow("通知开（两类都开）", selected = bothOn) {
+            val (auto, desktop) = notificationAllSwitches(true)
+            setAutoCompletion(auto)
+            setStewardDesktop(desktop)
+        }
+        SettingsChoiceRow("全关（默认笔记通知本来就关）", selected = !master) {
+            val (auto, desktop) = notificationAllSwitches(false)
+            setAutoCompletion(auto)
+            setStewardDesktop(desktop)
+        }
+
+        Spacer(Modifier.height(6.dp))
+        SettingsSubLabel("哪些事要通知")
+        SettingsChoiceRow("笔记自动完成（默认关）", selected = prefs.notifyAutoCompletion) {
+            setAutoCompletion(!prefs.notifyAutoCompletion)
+        }
+        SettingsChoiceRow("管家主动消息（默认开）", selected = steward.notifyDesktop) {
+            setStewardDesktop(!steward.notifyDesktop)
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChromeButton(
+                label = "发送测试通知",
+                filled = false,
+                onClick = {
+                    // 通知是尽力而为：桌面用命令行、手机用 NotificationManager，
+                    // 发了不保证出现（系统权限关掉时静默失败），这里只说「已尝试发送」。
+                    Notifier.create().notify("Trellis 通知测试", "如果你看到这条系统通知，说明桌面通知可用。")
+                    message = "已尝试发送测试通知；没看到的话去系统设置里确认 Trellis 的通知权限。"
+                },
+            )
+        }
         if (message.isNotBlank()) {
             SettingsStatusLine(message)
         }
@@ -1003,58 +1517,85 @@ private fun KnowledgeLinkSection(runtime: AppRuntime) {
 }
 
 /**
+ * F-13：改键只对 Compose 编辑器生效，WebView 路径还没接这套注册表。
+ *
+ * 所以整段在 WebView 模式下**禁用**（不是只挂一行灰字），并给一个「切到单文本」按钮；
+ * 状态行也明说当前不可改——至少让用户看得见原因。
+ */
+internal fun shortcutsEditable(editorMode: String): Boolean =
+    editorMode != MARKDOWN_EDITOR_WEBVIEW
+
+/**
  * Markdown 快捷键：17 条编辑器命令的键位自定义。
  *
  * 默认表是 [defaultMarkdownBindings]，用户配置只存「和默认不同」的覆盖
  * （`<home>/markdown.json`，空串 = 解绑）。改键走 [AppRuntime.updateMarkdownBinding]：
  * 冲突 / 非法都由它当场拒绝并说清原因，界面不另写一套校验，免得两边口径对不上。
- * 键位只对 Compose 编辑器生效——WebView 实验路径还没接这套注册表。
+ * 键位只对 Compose 编辑器生效——WebView 实验路径还没接这套注册表（F-13）。
  */
 @Composable
 private fun MarkdownShortcutSection(runtime: AppRuntime) {
     val overrides = runtime.markdownKeys
     val bindings = runtime.markdownBindings.associateBy { it.commandId }
+    val editorMode = runtime.uiPrefs.editorMode
+    val editable = shortcutsEditable(editorMode)
     // 正在捕获键位的命令 id；null = 没有行处在改键态。
     var capturing by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf("") }
 
     SettingsSection(
         title = "Markdown 快捷键",
-        status = if (overrides.isEmpty()) null else overrides.size.toString() + " 条已改",
+        status = when {
+            !editable -> "当前编辑器下不可改"
+            overrides.isEmpty() -> null
+            else -> overrides.size.toString() + " 条已改"
+        },
     ) {
-        SettingsStatusLine("改键只对 Compose 编辑器生效。")
-        for (command in markdownCommands) {
-            ShortcutBindingRow(
-                command = command,
-                binding = bindings[command.id],
-                overridden = overrides.containsKey(command.id),
-                capturing = capturing == command.id,
-                onStartCapture = {
-                    message = ""
-                    capturing = command.id
-                },
-                onCancelCapture = { capturing = null },
-                onCaptured = { label ->
-                    message = runtime.updateMarkdownBinding(command.id, label)
-                    capturing = null
-                },
-                onUnbind = { message = runtime.updateMarkdownBinding(command.id, "") },
-                onReset = { message = runtime.resetMarkdownBinding(command.id) },
+        if (!editable) {
+            SettingsStatusLine(
+                "现在是「" + editorModeLabel(editorMode) + "」：改键只对单文本（Compose）编辑器生效，" +
+                    "WebView 的键位还是内置的，所以这一段先禁用。",
             )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // F-06：设置页操作不再是透明 EditorChip；这是次要操作，用文字链。
-            ChromeTextLink(
-                "全部恢复默认",
-                onClick = {
-                    capturing = null
-                    message = runtime.resetMarkdownBindings()
-                },
+            ChromeButton(
+                label = "切到单文本后可改",
+                filled = false,
+                onClick = { message = runtime.updateEditorMode(MARKDOWN_EDITOR_COMPOSE) },
             )
+        } else {
+            SettingsStatusLine("改键只对 Compose 编辑器生效。")
+            for (command in markdownCommands) {
+                ShortcutBindingRow(
+                    command = command,
+                    binding = bindings[command.id],
+                    overridden = overrides.containsKey(command.id),
+                    capturing = capturing == command.id,
+                    onStartCapture = {
+                        message = ""
+                        capturing = command.id
+                    },
+                    onCancelCapture = { capturing = null },
+                    onCaptured = { label ->
+                        message = runtime.updateMarkdownBinding(command.id, label)
+                        capturing = null
+                    },
+                    onUnbind = { message = runtime.updateMarkdownBinding(command.id, "") },
+                    onReset = { message = runtime.resetMarkdownBinding(command.id) },
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                // F-06：设置页操作不再是透明 EditorChip；这是次要操作，用文字链。
+                ChromeTextLink(
+                    "全部恢复默认",
+                    onClick = {
+                        capturing = null
+                        message = runtime.resetMarkdownBindings()
+                    },
+                )
+            }
         }
         if (message.isNotBlank()) {
             SettingsStatusLine(message, error = isRejectedNote(message))
@@ -1160,35 +1701,85 @@ private fun isRejectedNote(text: String): Boolean =
     text.contains("不合法") || text.contains("占用") || text.contains("未知")
 
 /**
- * 开发者 · 调试模式开关。
+ * 开发者 · 「高级 / 开发者」分组（F-16）。
  *
- * 这一组以前只有启动前设 `TRELLIS_DEV=1` 才能看到：验证周滚动/结算、演示前清数据
- * 都得改环境变量再重启。现在开关写进 `<home>/dev.json`，打开后立刻出现下面的
- * 「时间调试」「清除数据」；环境变量仍然是启动级覆盖（脚本/截图/CI 用），
- * 由它强制开启时这里只显示状态、不给关掉的选项。
+ * 这一组以前是页面底部一段常驻的「调试模式」：普通用户一眼看见，点开之后
+ * 「+1 天 / +1 周」直接写真实结算、没有任何确认。现在：
+ * - 调试开关收进「高级 / 开发者」，和数据目录入口、时间调试、清除数据放在一起；
+ * - 开关本身仍落 `<home>/dev.json`；环境变量 `TRELLIS_DEV=1` 仍是启动级覆盖；
+ * - 给「打开数据目录」入口（`HostPlatform.openFolder`；手机端由平台实现落到 exports）。
  */
 @Composable
-private fun DebugSection(runtime: AppRuntime) {
+private fun AdvancedSection(runtime: AppRuntime) {
     val forced = runtime.devModeForcedByEnv
     val on = runtime.devModeEnabled
     var message by remember { mutableStateOf<String?>(null) }
+    var dirNote by remember { mutableStateOf<String?>(null) }
     SettingsSection(
-        title = "调试模式",
+        title = "高级 / 开发者",
         status = when {
-            forced -> "已开（环境变量）"
-            on -> "已开"
-            else -> "已关"
+            forced -> "调试模式：已开（环境变量）"
+            on -> "调试模式：已开"
+            else -> "调试模式：已关"
         },
     ) {
+        SettingsSubLabel("数据")
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChromeButton(
+                label = "打开数据目录",
+                filled = false,
+                onClick = {
+                    val ok = HostPlatform.openFolder(runtime.home)
+                    dirNote = if (ok) {
+                        "已在系统文件管理器里打开：" + runtime.home.absolutePath
+                    } else {
+                        "打不开文件管理器；数据目录是：" + runtime.home.absolutePath
+                    }
+                },
+            )
+        }
+        SettingsStatusLine("数据目录：" + runtime.home.absolutePath + "（备份、迁移、看日志都从这里进）")
+        dirNote?.let { SettingsStatusLine(it) }
+
+        Spacer(Modifier.height(6.dp))
+        SettingsSubLabel("调试模式")
         if (forced) {
             SettingsStatusLine("环境变量 TRELLIS_DEV=1 正在强制开启；这里只能决定下次不带它启动时开不开。")
         } else {
             SettingsChoiceRow("打开", selected = on) { message = runtime.setDebugMode(true) }
             SettingsChoiceRow("关闭（默认）", selected = !on) { message = runtime.setDebugMode(false) }
         }
-        SettingsStatusLine("开启后出现「时间调试」和「清除数据」。两者都会改真实数据：时间调试会按模拟日期真的结算/补周（主数据目录也会生效，卡片里会提示先备份），清除数据前会二次确认。")
+        SettingsStatusLine("只有排查问题时才需要打开。开启后出现「时间调试」和「清除数据」：两者都会改真实数据——时间调试会按模拟日期真的结算/补周（主数据目录也会生效），清除数据前会二次确认。")
         message?.let { SettingsStatusLine(it) }
     }
+}
+
+/** F-16：时间调试的每一种拨动；二次确认文案由 [devTimeConfirmText] 统一给。 */
+internal enum class DevTimeAction(val label: String) {
+    Apply("应用日期"),
+    PlusDay("+1 天"),
+    PlusWeek("+1 周"),
+    Exit("退出模拟"),
+}
+
+/**
+ * 拨日期前的二次确认文案。
+ *
+ * 必须写明「会写结算」——评审里这条问题的核心就是用户不知道拨一下会落盘真实结算。
+ */
+internal fun devTimeConfirmText(action: DevTimeAction): String = when (action) {
+    DevTimeAction.Apply ->
+        "把应用内今天拨到输入的日期？这会让计划立刻按新日期结算/补周，并把 missed / 结算事件写进真实数据。"
+    DevTimeAction.PlusDay ->
+        "把应用内今天往后拨 1 天？这会让计划立刻按新日期结算/补周，并把 missed / 结算事件写进真实数据。"
+    DevTimeAction.PlusWeek ->
+        "把应用内今天往后拨 1 周？这会让计划立刻按新日期结算/补周，并把 missed / 结算事件写进真实数据。"
+    DevTimeAction.Exit ->
+        "退出模拟、回到真实时间？计划会按真实日期重新结算，可能再写一轮 missed / 结算事件，改动的是真实数据。"
 }
 
 /**
@@ -1201,6 +1792,7 @@ private fun DebugSection(runtime: AppRuntime) {
  * 安全：拨日期会真的写 missed / 结算事件。2026-11-09 起调试模式本身就是明确授权，
  * 主数据目录也能拨（不再要求换 `TRELLIS_HOME`），此时卡片里红字提示先备份；
  * 演示目录（非默认 home）一直允许。界面只负责拨日期，写入仍走 AppRuntime.applySimulatedToday。
+ * R2 F-16：每一次拨动（含 +1 天 / +1 周 / 退出模拟）都先弹二次确认。
  */
 @Composable
 private fun DevTimeSection(runtime: AppRuntime) {
@@ -1208,6 +1800,8 @@ private fun DevTimeSection(runtime: AppRuntime) {
         mutableStateOf(runtime.simulatedToday?.toString() ?: runtime.clock.today().toString())
     }
     var note by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<DevTimeAction?>(null) }
+    var pendingDate by remember { mutableStateOf<java.time.LocalDate?>(null) }
     val current = runtime.simulatedToday?.let {
         "模拟 " + it + "（真实 " + java.time.LocalDate.now() + "）"
     } ?: ("真实时间（" + runtime.clock.today() + "）")
@@ -1233,7 +1827,8 @@ private fun DevTimeSection(runtime: AppRuntime) {
                         note = "日期要写成 2026-11-02 这种格式"
                     } else {
                         note = null
-                        runtime.applySimulatedToday(date)
+                        pendingDate = date
+                        pending = DevTimeAction.Apply
                     }
                 },
             )
@@ -1243,10 +1838,10 @@ private fun DevTimeSection(runtime: AppRuntime) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            ChromeTextLink("+1 天", onClick = { runtime.jumpSimulatedDays(1) })
-            ChromeTextLink("+1 周", onClick = { runtime.jumpSimulatedWeeks(1) })
+            ChromeTextLink("+1 天", onClick = { pending = DevTimeAction.PlusDay })
+            ChromeTextLink("+1 周", onClick = { pending = DevTimeAction.PlusWeek })
             if (runtime.simulatedToday != null) {
-                ChromeTextLink("退出模拟", onClick = { runtime.applySimulatedToday(null) })
+                ChromeTextLink("退出模拟", onClick = { pending = DevTimeAction.Exit })
             }
         }
         // 除了拨日期，还能直接触发一次晨/晚总结：验证文案、建议卡和系统通知，不用等真实时间。
@@ -1277,13 +1872,50 @@ private fun DevTimeSection(runtime: AppRuntime) {
             "提醒：模拟日期下活动页、计时器仍是真实数据；拨动后计划会立刻按新日期结算/补周",
         )
     }
+
+    val action = pending
+    if (action != null) {
+        AlertDialog(
+            onDismissRequest = { pending = null; pendingDate = null },
+            title = { Text(action.label + "？") },
+            text = { Text(devTimeConfirmText(action)) },
+            confirmButton = {
+                ChromeButton(
+                    label = "确认拨动",
+                    onClick = {
+                        when (action) {
+                            DevTimeAction.Apply -> pendingDate?.let { runtime.applySimulatedToday(it) }
+                            DevTimeAction.PlusDay -> runtime.jumpSimulatedDays(1)
+                            DevTimeAction.PlusWeek -> runtime.jumpSimulatedWeeks(1)
+                            DevTimeAction.Exit -> runtime.applySimulatedToday(null)
+                        }
+                        pending = null
+                        pendingDate = null
+                    },
+                )
+            },
+            dismissButton = { ChromeTextLink("取消", onClick = { pending = null; pendingDate = null }) },
+        )
+    }
 }
 
+/** F-17：自动采纳每日上限的档位；0 = 不限（默认值不变，见 [StewardSettings.autoAdoptDailyLimit]）。 */
+internal val AUTO_ADOPT_LIMIT_CHOICES: List<Int> = listOf(0, 1, 3, 5, 10)
+
 /**
- * 管家：早晚两次主动问候的时间，以及要不要弹桌面通知。
+ * 每日上限夹取：0 表示不限，其余夹到 1–10。
  *
- * 不摆「开关 AI」这种大词 —— 关掉某个仪式就是关掉那一条消息；通知关了
- * 会话里的未读红点仍在。打开管家会话走普通对话页，人格和工具与管理员共用一套。
+ * 和 [StewardSettings.normalized] 同一口径；设置页落盘前再过一遍，
+ * 免得以后手改 `steward/settings.json` 写进 999 这种值。
+ */
+internal fun clampAutoAdoptDailyLimit(raw: Int): Int = raw.coerceIn(0, 10)
+
+/**
+ * 管家：早晚两次主动问候的时间、自动采纳与每日上限、每周自动排周计划。
+ *
+ * 不摆「开关 AI」这种大词 —— 关掉某个仪式就是关掉那一条消息；通知开关
+ * 已经收进上面的「通知」分组（F-18），这里不再重复。
+ * 打开管家会话走普通对话页，人格和工具与管理员共用一套。
  */
 @Composable
 private fun StewardSection(runtime: AppRuntime) {
@@ -1344,26 +1976,6 @@ private fun StewardSection(runtime: AppRuntime) {
         }
 
         Spacer(Modifier.height(6.dp))
-        SettingsSubLabel("桌面通知")
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            EditorChip(
-                label = "开",
-                active = settings.notifyDesktop,
-                onClick = { runtime.updateStewardSettings(settings.copy(notifyDesktop = true)) },
-            )
-            EditorChip(
-                label = "关",
-                active = !settings.notifyDesktop,
-                onClick = { runtime.updateStewardSettings(settings.copy(notifyDesktop = false)) },
-            )
-        }
-        SettingsStatusLine("应用在后台时才弹系统通知；前台只留会话里的未读红点。")
-
-        Spacer(Modifier.height(6.dp))
         SettingsSubLabel("自动采纳")
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1380,6 +1992,28 @@ private fun StewardSection(runtime: AppRuntime) {
                 active = !settings.autoAdopt,
                 onClick = { runtime.updateStewardSettings(settings.copy(autoAdopt = false)) },
             )
+        }
+
+        // F-17：默认值不动（仍开），但每日上限要能调；0 = 不限，steam/settings.json
+        // 的 autoAdoptDailyLimit 是既有字段，StewardSettings.normalized 会夹到 0..10。
+        Spacer(Modifier.height(6.dp))
+        SettingsSubLabel("每日上限")
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for (limit in AUTO_ADOPT_LIMIT_CHOICES) {
+                EditorChip(
+                    label = if (limit == 0) "不限" else limit.toString() + " 条",
+                    active = settings.autoAdoptDailyLimit == limit,
+                    onClick = {
+                        runtime.updateStewardSettings(
+                            settings.copy(autoAdoptDailyLimit = clampAutoAdoptDailyLimit(limit)),
+                        )
+                    },
+                )
+            }
         }
         SettingsStatusLine(
             if (!settings.autoAdopt) {

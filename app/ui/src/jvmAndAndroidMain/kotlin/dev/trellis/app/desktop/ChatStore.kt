@@ -189,6 +189,12 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
                 // 旧文件没有这个字段；从 Status 升上来的采纳摘要属于计划类回执，补上入口。
                 receiptPlanLink = line["receiptPlanLink"]?.jsonPrimitive?.booleanOrNull
                     ?: (role == ChatRole.Receipt && parsedRole == ChatRole.Status),
+                // E-24：提问卡随这一行落盘；旧会话没有 ask 字段，读出来就是 null（不会凭空弹卡）。
+                ask = line["ask"]?.jsonObject?.let { parseAsk(it) },
+                askState = AskState.entries
+                    .firstOrNull { it.name == line["askState"]?.jsonPrimitive?.content }
+                    ?: AskState.Open,
+                askAnswer = line["askAnswer"]?.jsonPrimitive?.content ?: "",
             )
         } ?: emptyList()
         ChatSession(
@@ -226,6 +232,21 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
             detail = root["detail"]?.jsonPrimitive?.content.orEmpty(),
             changes = changes,
         )
+    }
+
+    /** E-24：提问卡（问题 + 编号选项）的读侧；选项缺 label/text 的行直接跳过。 */
+    private fun parseAsk(root: JsonObject): ChatAsk? {
+        val question = root["question"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val options = root["options"]?.jsonArray?.mapNotNull { element ->
+            val option = element.jsonObject
+            val label = option["label"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (label.isEmpty()) return@mapNotNull null
+            val text = option["text"]?.jsonPrimitive?.content?.trim().orEmpty().ifEmpty { label }
+            ChatChoice(label, text)
+        }.orEmpty()
+        // 没有选项的画不出可点的卡：当作没有这一问，别在界面上留一张空壳。
+        if (question.isEmpty() || options.isEmpty()) return null
+        return ChatAsk(question = question, options = options)
     }
 
     private fun parsePractice(root: JsonObject): PracticeProposal? {
@@ -322,6 +343,28 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
                         if (line.workflowJobId.isNotBlank()) put("workflowJobId", line.workflowJobId)
                         // 只写 true：默认是没有入口，不往每份会话里塞 false。
                         if (line.receiptPlanLink) put("receiptPlanLink", true)
+                        // E-24：只给真的挂了提问卡的行写 ask；状态只写非默认值，
+                        // 没答过的卡不写 askState（读侧默认就是 Open），旧文件不多任何字段。
+                        line.ask?.let { ask ->
+                            put(
+                                "ask",
+                                buildJsonObject {
+                                    put("question", ask.question)
+                                    putJsonArray("options") {
+                                        ask.options.forEach { choice ->
+                                            add(
+                                                buildJsonObject {
+                                                    put("label", choice.label)
+                                                    put("text", choice.text)
+                                                },
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                            if (line.askState != AskState.Open) put("askState", line.askState.name)
+                            if (line.askAnswer.isNotBlank()) put("askAnswer", line.askAnswer)
+                        }
                         // 只写非默认值：绝大多数过程行/旧角色都不带状态，不该每个文件多一行。
                         if (line.turnState != TurnState.None) put("turnState", line.turnState.name)
                         line.tool?.let { trace ->

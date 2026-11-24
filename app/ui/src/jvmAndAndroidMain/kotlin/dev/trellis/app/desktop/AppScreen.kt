@@ -66,6 +66,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextDecoration
@@ -82,6 +83,19 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun AppScreen(runtime: AppRuntime) {
+    // A-28：全局浮层（AppOverlay）固定贴在窗口底部 12dp，会盖住页面最后一行。
+    // 这里量一次它的真实高度，把这段高度作为内容列底部 inset；没有插件往浮层挂东西时
+    // 不渲染浮层、inset 为 0（零占位）。
+    var overlayHeightPx by remember { mutableStateOf(0) }
+    // 读 tick 是为了插件后来才挂上浮层时也能重算（AppScreen 本身不订阅扩展点）。
+    val overlayActive = remember(runtime.tick) {
+        runtime.kernel.extensions.contributionsAt(Slots.AppOverlay).isNotEmpty()
+    }
+    val overlayInset = if (overlayActive) {
+        with(LocalDensity.current) { overlayHeightPx.toDp() }
+    } else {
+        0.dp
+    }
     val scope = rememberCoroutineScope()
 
     // 每秒刷一次。
@@ -119,6 +133,8 @@ fun AppScreen(runtime: AppRuntime) {
                         .then(if (flushPage) Modifier else Modifier.widthIn(max = 1120.dp))
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
+                        // A-28：给底部浮层让位（无浮层时是 0dp），最后一行不会被盖住。
+                        .padding(bottom = overlayInset)
                         // flush 页的页头只占自身高度，把剩下整屏留给正文区；
                         // 非 flush 页仍由这层列撑满（TabContent 在里面按 weight 分）。
                         .then(if (flushPage) Modifier else Modifier.weight(1f)),
@@ -144,15 +160,23 @@ fun AppScreen(runtime: AppRuntime) {
             }
         }
 
-        // 全局浮层：插件可以往这里挂东西（倒计时、提示条），浮在所有页面之上
-        Box(Modifier.align(Alignment.BottomCenter).padding(12.dp)) {
-            SlotArea(
-                runtime.kernel.extensions,
-                Slots.AppOverlay,
-                refreshKey = runtime.tick,
-                onAction = { owner, action -> runtime.performSlotAction(owner, action) },
-                layout = runtime.layoutFor(Slots.AppOverlay.id),
-            )
+        // 全局浮层：插件可以往这里挂东西（倒计时、提示条），浮在所有页面之上。
+        // A-28：没有贡献时整块不渲染；有贡献时量高度回填给上面的内容列。
+        if (overlayActive) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .onSizeChanged { overlayHeightPx = it.height }
+                    .padding(12.dp),
+            ) {
+                SlotArea(
+                    runtime.kernel.extensions,
+                    Slots.AppOverlay,
+                    refreshKey = runtime.tick,
+                    onAction = { owner, action -> runtime.performSlotAction(owner, action) },
+                    layout = runtime.layoutFor(Slots.AppOverlay.id),
+                )
+            }
         }
     }
 }
@@ -468,7 +492,11 @@ private fun ReportChartSlot(runtime: AppRuntime) {
 }
 
 /**
- * 右栏「本周进度」：本周排了几件、做完几件、估时多少，再给一个计时入口。
+ * 右栏「本周计划」：本周排了几件、做完几件、预估多少分钟，再给一个计时入口。
+ *
+ * B-03：这里原来同时出现「全部节点 0/7」「本周 0/7」「全部还剩 7 件」三种说法，
+ * 同一张卡里三个数字范围不明。现在只留**一个**数字（本周计划节点完成 X/Y）和一个明确范围
+ * （本周的日期区间）；跨全部计划的总量不再重复播报——需要看全部就去计划页。
  *
  * 数字来自 `runtime.planWeekProgress`（后端算的当前周，不是页面选中的周）。
  * 没有计划时不留空卡：直接给「去对话里安排」这一个动作。
@@ -485,8 +513,7 @@ private fun WeekProgressCard(runtime: AppRuntime) {
     LaunchedEffect(runtime.planSelectedWeek, runtime.planDays) {
         attributedMinutes = runCatching { runtime.planWeekAttributedMinutes() }.getOrNull()
     }
-    // 大数字是「全部节点」，右上角就不再挂「第 1 周」（会让人以为数字是本周的）。
-    BentoCard(title = "完成情况") {
+    BentoCard(title = "本周计划") {
         if (progress == null) {
             Text(
                 "还没有学习计划。在对话里说「我想学 xx」，管家会把周次和单元排好。",
@@ -501,18 +528,27 @@ private fun WeekProgressCard(runtime: AppRuntime) {
             )
             return@BentoCard
         }
+        // B-03：范围写在数字右边；这是这张卡唯一的一组完成数。
+        val todayWeek = isoWeekOf(runtime.clock.today())
+        val weekRange = runtime.planWeekCards.firstOrNull { it.week == todayWeek }?.rangeLabel
+            ?.ifBlank { null }
+            ?: isoWeekRangeLabel(todayWeek)
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
-                progress.allDone.toString() + "/" + progress.allTotal,
+                progress.done.toString() + "/" + progress.total,
                 style = tokens.type.stat,
                 color = tokens.colors.ink,
             )
-            if (progress.allTotal > 0 && progress.allDone == progress.allTotal) {
+            if (progress.total > 0 && progress.done == progress.total) {
                 Spacer(Modifier.width(tokens.space.s))
                 CheckMark(size = 26.dp)
             }
             Spacer(Modifier.weight(1f))
-            Text("全部节点", style = tokens.type.meta, color = tokens.colors.ink3)
+            Text(
+                "本周 · " + weekRange,
+                style = tokens.type.meta,
+                color = tokens.colors.ink3,
+            )
         }
         Spacer(Modifier.height(tokens.space.s))
         // 进度条：底是 sunken，条是 accent；0 时不画条（fillMaxWidth(0) 不合法）。
@@ -521,24 +557,18 @@ private fun WeekProgressCard(runtime: AppRuntime) {
                 .clip(RoundedCornerShape(percent = 50))
                 .background(tokens.colors.sunken),
         ) {
-            if (progress.allProgress > 0f) {
+            if (progress.progress > 0f) {
                 Box(
-                    Modifier.fillMaxWidth(progress.allProgress).fillMaxHeight()
+                    Modifier.fillMaxWidth(progress.progress).fillMaxHeight()
                         .clip(RoundedCornerShape(percent = 50))
                         .background(tokens.colors.accent),
                 )
             }
         }
-        Spacer(Modifier.height(tokens.space.s))
-        Text(
-            "本周 " + progress.done + "/" + progress.total +
-                (if (progress.allRemaining > 0) " · 全部还剩 " + progress.allRemaining + " 件" else " · 全部做完"),
-            style = tokens.type.meta,
-            color = tokens.colors.ink3,
-        )
         if (progress.plannedMinutes > 0) {
+            Spacer(Modifier.height(tokens.space.s))
             Text(
-                "本周已完成预估 " + progress.plannedMinutes + " 分钟",
+                "已完成预估 " + progress.plannedMinutes + " 分钟",
                 style = tokens.type.meta,
                 color = tokens.colors.ink3,
             )
@@ -784,12 +814,11 @@ private fun TaskBoardPlanNodes(runtime: AppRuntime) {
             )
         }
         if (group.hidden > 0) {
-            Text(
-                "还有 " + group.hidden + " 个节点，去计划页看",
-                style = tokens.type.meta,
-                // A-05：原来 0.6 alpha 只有 3.00:1，低于 AA；ink3 是保证 ≥4.5 的文本角色。
-                color = tokens.colors.ink3,
-                modifier = Modifier.padding(start = 18.dp, bottom = 4.dp),
+            // B-07：原来看起来像动作、其实是死文字。改成可点文字链，落到这份计划的计划页。
+            ChromeTextLink(
+                label = "还有 " + group.hidden + " 个节点，去计划页看",
+                modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),
+                onClick = { runtime.openPlanNode(group.planId) },
             )
         }
     }
@@ -814,7 +843,9 @@ private fun TaskBoardTodayDone(runtime: AppRuntime) {
                 // A-19：行圆角走 token。
                 .clip(RoundedCornerShape(tokens.radius.control))
                 .clickable {
-                    runtime.currentTab = TAB_PLAN
+                    // B-08：原来只切到计划页，不定位那天；现在落在这份计划 + 今天这一天。
+                    runtime.openPlanNode(node.planId)
+                    runtime.selectPlanDay(runtime.clock.today().toString())
                 }
                 // A-17：整行可点，hit 区补到 ≥40dp。
                 .defaultMinSize(minHeight = MinHitTarget)
@@ -834,7 +865,7 @@ private fun TaskBoardTodayDone(runtime: AppRuntime) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    node.planTitle + if (node.minutes > 0) " · " + node.minutes + " 分钟" else "",
+                    node.planTitle + if (node.minutes > 0) " · " + approxMinutesLabel(node.minutes) else "",
                     style = tokens.type.meta,
                     // A-05：次级文字走 ink3 角色，不用 alpha。
                     color = tokens.colors.ink3,
@@ -876,24 +907,17 @@ private fun PlanNodeRowView(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (node.chapter.isNotBlank()) {
-                    Text(
-                        node.chapter,
-                        style = tokens.type.meta,
-                        // A-05：次级文字用 ink3 角色，不用 alpha。
-                        color = tokens.colors.ink3,
-                    )
-                }
-                Text(
-                    node.minutes.toString() + " 分钟",
-                    style = tokens.type.meta,
-                    color = tokens.colors.ink3,
-                )
-            }
+            // B-06：副标题写明来源（学习计划）+ 章节 + 统一时长写法，和任务行一眼分开。
+            Text(
+                planNodeRowMeta(node.chapter, node.minutes),
+                style = tokens.type.meta,
+                // A-05：次级文字用 ink3 角色，不用 alpha。
+                color = tokens.colors.ink3,
+            )
         }
         Text(
-            if (node.today) "今天" else "逾期 " + node.daysLate + " 天",
+            // B-06：到期标签与分组同口径（今天 / 逾期 N 天），不再一处「今天」一处「逾期」。
+            planNodeDueLabel(node.daysLate),
             style = tokens.type.meta,
             color = if (node.today) {
                 tokens.colors.ink3
@@ -936,37 +960,168 @@ private fun GroupLabel(text: String, count: Int?, onClick: (() -> Unit)? = null)
     }
 }
 
+/**
+ * B-01/B-02/B-03：任务页「今日盘点」的合并口径。
+ *
+ * 原来四个 KPI 只算任务的原始记录（`PlanSummary`）：待办/今天到期/逾期/累计投入都是**全量任务**，
+ * 而同页摊开的「学习计划节点」一个都不进数；完成率是历史完成率、连续天数是全历史连续，
+ * 和卡名「今日盘点」对不上。
+ *
+ * 现在的口径（用户能理解的范围）：
+ *  - 今天要做 = 今天到期的任务 + 今天排到的计划节点；
+ *  - 逾期     = 已过截止的任务 + 逾期的计划节点；
+ *  - 今天完成 = 今天勾掉的任务 + 今天勾掉的计划节点；
+ *  - 任务计时 = 任务累计计时（明确写「任务」，计划节点的实际投入在右栏「本周计划」里看）。
+ *
+ * 计划节点只按待办板上真正摊开的行数算（`PlanNodeGroup.nodes`）：没摊开的节点在
+ * 「还有 N 个」里，点进去是计划页，不把看不见的数字算进「今天要做」。
+ */
+internal data class TodayBoardCounts(
+    val taskDueToday: Int,
+    val planDueToday: Int,
+    val taskOverdue: Int,
+    val planOverdue: Int,
+    val taskDoneToday: Int,
+    val planDoneToday: Int,
+    val taskMinutes: Int,
+) {
+    val dueToday: Int get() = taskDueToday + planDueToday
+    val overdue: Int get() = taskOverdue + planOverdue
+    val doneToday: Int get() = taskDoneToday + planDoneToday
+
+    /** 今天涉及的件数：还没做（今天要做 + 逾期）+ 已经做完。 */
+    val todayScope: Int get() = dueToday + overdue + doneToday
+}
+
+/** B-01：把「任务 + 计划节点」按同一天合并成一组数。 */
+internal fun todayBoardCounts(
+    tasks: List<Task>,
+    planGroups: List<PlanNodeGroup>,
+    planDoneToday: Int,
+    nowMs: Long,
+    dayStartMs: Long,
+    dayEndMs: Long,
+): TodayBoardCounts {
+    val planNodes = planGroups.flatMap { it.nodes }
+    return TodayBoardCounts(
+        taskDueToday = tasks.count { task ->
+            !task.isDone && task.dueAt?.let { due -> due >= nowMs && due < dayEndMs } == true
+        },
+        planDueToday = planNodes.count { it.daysLate <= 0 },
+        taskOverdue = tasks.count { task ->
+            !task.isDone && task.dueAt?.let { due -> due < nowMs } == true
+        },
+        planOverdue = planNodes.count { it.daysLate > 0 },
+        taskDoneToday = tasks.count { task ->
+            task.isDone &&
+                task.completedAt?.let { at -> at >= dayStartMs && at < dayEndMs } == true
+        },
+        planDoneToday = planDoneToday,
+        taskMinutes = tasks.sumOf { it.spentMinutes },
+    )
+}
+
+/** B-02：今日完成率；今天一件都没有时返回 null（界面显示「—」，不硬凑 100%）。 */
+internal fun todayCompletionPercent(counts: TodayBoardCounts): Int? {
+    if (counts.todayScope == 0) return null
+    return (counts.doneToday * 100 + counts.todayScope / 2) / counts.todayScope
+}
+
+/**
+ * B-02：本周连续天数（从今天往回数，最远数到本周一）。
+ *
+ * 任务用 `completedAt` 还原「哪一天有完成」；计划节点只有「今天完成」这一份信息
+ * （后端没给每个节点的完成日），所以今天有节点完成也算今天有记录。
+ * 今天还没完成时返回 0——「连续」按「到今天为止」算，不拿上周的存量凑。
+ */
+internal fun weekStreakDays(
+    tasks: List<Task>,
+    planDoneToday: Boolean,
+    today: java.time.LocalDate,
+    zone: java.time.ZoneId,
+): Int {
+    val doneDays = tasks.mapNotNull { task ->
+        if (task.isDone) task.completedAt else null
+    }.map { at ->
+        java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+    }.toMutableSet()
+    if (planDoneToday) doneDays += today
+    val monday = today.with(java.time.DayOfWeek.MONDAY)
+    var day = today
+    var streak = 0
+    while (!day.isBefore(monday) && day in doneDays) {
+        streak++
+        day = day.minusDays(1)
+    }
+    return streak
+}
+
 /** 四个数字一条横排：等宽小标 + 大号窄体数字，这是样片最像「看板」的地方。 */
 @Composable
 internal fun Header(runtime: AppRuntime, framed: Boolean = true) {
-    val s = runtime.summary
+    val tokens = LocalTrellisTokens.current
     val extra = LocalExtraColors.current
+    val zone = runtime.clock.zone
+    val today = runtime.clock.today()
+    val now = runtime.clock.nowMs()
+    val dayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+    val dayEnd = endOfDayMs(today, zone)
+    val counts = todayBoardCounts(
+        tasks = runtime.tasks,
+        planGroups = runtime.todoPlanNodes,
+        planDoneToday = runtime.todayDonePlanNodes.size,
+        nowMs = now,
+        dayStartMs = dayStart,
+        dayEndMs = dayEnd,
+    )
+    val rate = todayCompletionPercent(counts)
+    val streak = weekStreakDays(
+        tasks = runtime.tasks,
+        planDoneToday = runtime.todayDonePlanNodes.isNotEmpty(),
+        today = today,
+        zone = zone,
+    )
     val cells = listOf(
-        Quad("待办", (s.total - s.done).toString(), "条", MaterialTheme.colorScheme.onSurface),
-        Quad("今天到期", s.dueToday.toString(), "条", MaterialTheme.colorScheme.onSurface),
-        // 「逾期」是唯一需要被追问的数字，用语义红；其余数字保持墨色。
-        Quad("逾期", s.overdue.toString(), "条", extra.danger),
-        Quad("已投入", s.spentMinutes.toString(), "分钟", MaterialTheme.colorScheme.onSurface),
+        Quad("今天要做", counts.dueToday.toString(), "件", MaterialTheme.colorScheme.onSurface),
+        Quad("今天完成", counts.doneToday.toString(), "件", MaterialTheme.colorScheme.onSurface),
+        // B-04：0 不是坏事，用墨色；红只留给 >0 的逾期。
+        Quad(
+            "逾期",
+            counts.overdue.toString(),
+            "件",
+            if (counts.overdue > 0) extra.danger else MaterialTheme.colorScheme.onSurface,
+        ),
+        // B-01：这一格明确写「任务计时」，不再让用户以为它包含计划节点的投入。
+        Quad("任务计时", counts.taskMinutes.toString(), "分钟", MaterialTheme.colorScheme.onSurface),
     )
     BentoCard(
         title = "今日盘点",
         framed = framed,
         trailing = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 连续天数：它是「测量值」，属数据岗位，用靛，不用强调色。
+                // B-02：完成率改成今日口径，chip 里写明范围。连续天数改成「本周」。
                 Pill(
-                    "连续 " + s.streakDays + " 天",
-                    extra.data.copy(alpha = 0.12f),
-                    extra.data,
-                )
-                Pill(
-                    "完成率 " + s.completionRate + "%",
+                    "完成率 " + (rate?.let { it.toString() + "%" } ?: "—") + " · 今日",
                     MaterialTheme.colorScheme.primaryContainer,
                     extra.accentText,
+                )
+                Pill(
+                    "本周连续 " + streak + " 天",
+                    extra.data.copy(alpha = 0.12f),
+                    extra.data,
                 )
             }
         },
     ) {
+        // B-03：一组数字只有一个范围，写在数字上方，不散在四处。
+        Text(
+            "今天 " + monthDayLabel(today.toString()) +
+                " · 本周 " + isoWeekRangeLabel(isoWeekOf(today)) +
+                "（任务 + 学习计划合并；任务计时是全部任务累计）",
+            style = tokens.type.meta,
+            color = tokens.colors.ink3,
+        )
+        Spacer(Modifier.height(10.dp))
         // 大字号 / 窄栏（右栏 340dp 时）四个数字横排会被挤爆：标签压成两行、数字贴边。
         // 字体缩放过一档、或者这一栏本身不够宽，就改 2×2 —— 宁可多占一行高度，也不让文字互相挤。
         BoxWithConstraints(Modifier.fillMaxWidth()) {

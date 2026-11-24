@@ -82,7 +82,9 @@ class KnowledgeSavePolicyTest {
     }
 
     @Test
-    fun `编辑中状态`() {
+    fun `未落盘时状态条显示未保存`() {
+        // 评审 D-24：dirty 时要明说「未保存」，不能只写「编辑中（自动保存）」，
+        // 否则用户以为文件里已经是新内容。
         val status = knowledgeSaveStatus(
             loaded = true,
             dirty = true,
@@ -90,7 +92,8 @@ class KnowledgeSavePolicyTest {
             savedLabel = "已保存 · 12:00",
             extracting = false,
         )
-        assertEquals("编辑中…（自动保存）", status.text)
+        assertEquals("未保存 · 自动保存中…", status.text)
+        assertTrue(status.text.contains("未保存"))
         assertFalse(status.isError)
     }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -27,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +55,7 @@ import dev.trellis.domain.plan.UnitResourceView
 import dev.trellis.domain.plan.WeekDay
 import dev.trellis.domain.plan.WeekDayItem
 import java.time.LocalDate
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -74,11 +77,18 @@ import kotlinx.coroutines.launch
  *
  * 选中周在刻度条上方写成一句「第 N 周 · 章节（日期区间）」：刻度本身只留短标签，
  * 完整信息放在这条标题上，扫一眼就知道现在看的是哪一周、讲什么。
+ *
+ * C-14/C-15：过去 / 未来 / 本周三种状态分开画；「今天这一周」即使不在承诺表里也固定
+ * 出现在最前面（占位刻度，不可点）；右侧两个箭头解决「只能拖、不知道还有多长」。
  */
 @Composable
 internal fun PlanWeekTicker(runtime: AppRuntime) {
     val tokens = LocalTrellisTokens.current
     val cards = runtime.planWeekCards
+    // C-14：承诺表里可能没有「今天这一周」（空壳计划，或跨周后还没补承诺）。
+    // 刻度条最前面固定插一个「本周」占位刻度，别让用户以为这页和今天无关。
+    val todayWeek = isoWeekOf(runtime.clock.today())
+    val ticks = remember(cards, todayWeek) { weekTicksWithCurrent(cards, todayWeek) }
     Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -89,15 +99,15 @@ internal fun PlanWeekTicker(runtime: AppRuntime) {
             Spacer(Modifier.width(tokens.space.s))
             Text("按周排", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
+            // C-04：成功提示走中性/主色、最多两行、5 秒后自己收；失败提示用 error。
+            // 页面顶部已经有 planNotice 的红色提示条时，这里不再重复同一句。
             runtime.planMessage?.let { message ->
-                Text(
-                    message,
-                    style = tokens.type.meta,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(tokens.space.s))
+                val tone = planMessageTone(message, runtime.planNotice)
+                val duplicateOfBanner = tone == PlanMessageTone.Error && runtime.planNotice == message
+                if (!duplicateOfBanner) {
+                    PlanMessageHint(message, tone)
+                    Spacer(Modifier.width(tokens.space.s))
+                }
             }
             Text(
                 cards.size.toString() + " 周",
@@ -105,7 +115,7 @@ internal fun PlanWeekTicker(runtime: AppRuntime) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        val selected = cards.firstOrNull { it.week == runtime.planSelectedWeek }
+        val selected = ticks.firstOrNull { it.week == runtime.planSelectedWeek }
         when {
             runtime.planPendingSelected -> Text(
                 "待安排 · " + runtime.planPendingNodes.size + " 个节点",
@@ -115,8 +125,9 @@ internal fun PlanWeekTicker(runtime: AppRuntime) {
                 buildString {
                     append(selected.label)
                     if (selected.chapter.isNotBlank()) append(" · ").append(selected.chapter)
-                    if (selected.rangeLabel.isNotBlank()) append("（").append(selected.rangeLabel).append("）")
-                    if (!selected.scheduled) append(" · 还没排到天")
+                    val range = selected.rangeLabel.ifBlank { isoWeekRangeLabel(selected.week) }
+                    if (range.isNotBlank()) append("（").append(range).append("）")
+                    if (selected.placeholder) append(" · 本周还没排") else if (!selected.scheduled) append(" · 还没排到天")
                 },
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
@@ -137,52 +148,153 @@ internal fun PlanWeekTicker(runtime: AppRuntime) {
             }
             if (pixelTasks.isNotEmpty()) PlanWeeklyPixelProgress(pixelTasks)
         }
-        if (cards.isNotEmpty()) PlanWeekScale(runtime, cards)
+        if (ticks.isNotEmpty()) PlanWeekScale(runtime, ticks)
     }
 }
 
 /**
+ * C-04：提示条的语义分区。
+ *
+ * 计划页只有一个 `planMessage` 字符串通道：成功（「已记到今天」）和失败（「复盘没生成」）
+ * 以前都用 error 红渲染、还 maxLines=1，用户看不出哪句是成功、哪句要处理。
+ * 这里只做**展示层**分类（AppRuntime 不在本轮写范围），失败另有 `planNotice` 红色条兜底。
+ */
+internal enum class PlanMessageTone { Success, Info, Error }
+
+/** 把一条计划提示分成成功 / 中性 / 失败；空串返回 null（不渲染）。 */
+internal fun planMessageTone(message: String?, notice: String?): PlanMessageTone {
+    if (message.isNullOrBlank()) return PlanMessageTone.Info
+    // 和错误提示条同一句：它已经是 error 语义，UI 会在上面渲染红色条。
+    if (notice != null && notice == message) return PlanMessageTone.Error
+    // 成功句多半以「已」开头，或写成「今天补了……」这类完成态。
+    if (message.startsWith("已") || message.contains("已生成") ||
+        message.startsWith("今天补了") || message.startsWith("每天投入已")
+    ) {
+        return PlanMessageTone.Success
+    }
+    // 「这周没有逾期的项。」也是正常信息，不能因为带「没」就判失败。
+    if (message.contains("没有") && !message.contains("没能")) return PlanMessageTone.Info
+    val failureHints = listOf(
+        "没", "失败", "出错", "打不开", "读不出来", "不能", "无法", "稍后再试", "未知原因", "拒绝",
+    )
+    return if (failureHints.any { message.contains(it) }) PlanMessageTone.Error else PlanMessageTone.Info
+}
+
+/** 计划页一行提示：成功/中性 5 秒后收起，失败常驻直到下一次动作覆盖。 */
+@Composable
+private fun PlanMessageHint(message: String, tone: PlanMessageTone) {
+    val tokens = LocalTrellisTokens.current
+    var visible by remember(message, tone) { mutableStateOf(true) }
+    if (tone != PlanMessageTone.Error) {
+        LaunchedEffect(message, tone) {
+            delay(5_000)
+            visible = false
+        }
+    }
+    if (!visible) return
+    Text(
+        message,
+        style = tokens.type.meta,
+        color = when (tone) {
+            PlanMessageTone.Error -> MaterialTheme.colorScheme.error
+            PlanMessageTone.Success -> tokens.colors.accent
+            PlanMessageTone.Info -> tokens.colors.ink2
+        },
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * C-14：把「当前周」固定进刻度表。
+ *
+ * 真周的 state 由后端给（past / current / future）；只在「承诺表里没有今天这周」时
+ * 补一个占位刻度，`placeholder=true` 表示它不能点（真实周卡不存在，点了也没内容）。
+ */
+internal fun weekTicksWithCurrent(cards: List<PlanWeekCard>, currentWeek: String): List<PlanWeekCard> {
+    if (cards.any { it.week == currentWeek }) return cards
+    return listOf(
+        PlanWeekCard(
+            week = currentWeek,
+            label = "本周",
+            state = "current",
+            scheduled = false,
+            chapter = "",
+            units = emptyList(),
+            rangeLabel = isoWeekRangeLabel(currentWeek),
+            unitCount = 0,
+            placeholder = true,
+        ),
+    ) + cards
+}
+
+/**
  * 刻度条本体：LazyRow 放刻度，桌面端没有横向滚轮，按住拖动等于往右看（沿用原周条的手感）。
- * 刻度下面压一条 1dp 发丝线，把一排刻度「坐」在同一条基线上。
+ * C-15：两侧加箭头，按一次滚三格；刻度下面压一条 1dp 发丝线，把一排刻度「坐」在同一条基线上。
  */
 @Composable
 private fun PlanWeekScale(runtime: AppRuntime, cards: List<PlanWeekCard>) {
     val tokens = LocalTrellisTokens.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    // 换周之后把当前选中刻度滚进视野中间偏左：周数多时不至于「点了却不知道滚去哪」。
+    // 换周之后把当前选中刻度滚进视野：周数多时不至于「点了却不知道滚去哪」。
     val selectedIndex = cards.indexOfFirst { it.week == runtime.planSelectedWeek }
     LaunchedEffect(runtime.planSelectedWeek, cards.size) {
         if (selectedIndex >= 0) listState.animateScrollToItem(selectedIndex)
     }
+    val canScrollBack by remember(cards.size) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        }
+    }
+    val canScrollForward by remember(cards.size) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            last == null || last.index < info.totalItemsCount - 1
+        }
+    }
     Column {
-        LazyRow(
-            state = listState,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        scope.launch { listState.scrollBy(-drag.x) }
-                    }
-                },
-        ) {
-            items(cards, key = { it.week }) { card ->
-                PlanWeekTick(
-                    card = card,
-                    selected = !runtime.planPendingSelected && card.week == runtime.planSelectedWeek,
-                    current = card.state == "current",
-                    onClick = { runtime.selectPlanWeek(card.week) },
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            WeekScaleArrow("‹", enabled = canScrollBack) {
+                scope.launch {
+                    listState.animateScrollToItem((listState.firstVisibleItemIndex - 3).coerceAtLeast(0))
+                }
             }
-            if (runtime.planPendingNodes.isNotEmpty()) {
-                item(key = "pending") {
-                    PlanPendingTick(
-                        count = runtime.planPendingNodes.size,
-                        selected = runtime.planPendingSelected,
-                        onClick = { runtime.selectPlanPending() },
+            LazyRow(
+                state = listState,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, drag ->
+                            change.consume()
+                            scope.launch { listState.scrollBy(-drag.x) }
+                        }
+                    },
+            ) {
+                items(cards, key = { it.week }) { card ->
+                    PlanWeekTick(
+                        card = card,
+                        selected = !runtime.planPendingSelected && card.week == runtime.planSelectedWeek,
+                        onClick = { runtime.selectPlanWeek(card.week) },
                     )
+                }
+                if (runtime.planPendingNodes.isNotEmpty()) {
+                    item(key = "pending") {
+                        PlanPendingTick(
+                            count = runtime.planPendingNodes.size,
+                            selected = runtime.planPendingSelected,
+                            onClick = { runtime.selectPlanPending() },
+                        )
+                    }
+                }
+            }
+            WeekScaleArrow("›", enabled = canScrollForward) {
+                scope.launch {
+                    val target = (listState.firstVisibleItemIndex + 3)
+                        .coerceAtMost((cards.lastIndex).coerceAtLeast(0))
+                    listState.animateScrollToItem(target)
                 }
             }
         }
@@ -190,31 +302,54 @@ private fun PlanWeekScale(runtime: AppRuntime, cards: List<PlanWeekCard>) {
     }
 }
 
+/** C-15：刻度条两端的小箭头（桌面端唯一可靠的横向翻页入口）。 */
+@Composable
+private fun WeekScaleArrow(glyph: String, enabled: Boolean, onClick: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    Box(
+        modifier = Modifier
+            .width(28.dp)
+            .height(MinHitTarget)
+            .clip(RoundedCornerShape(tokens.radius.control))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            glyph,
+            style = tokens.type.control,
+            color = if (enabled) tokens.colors.ink2 else tokens.colors.ink3.copy(alpha = 0.4f),
+        )
+    }
+}
+
 /**
- * 一个刻度：上面是周次（当前周直接写「本周」），中间一根竖刻，下面是这一周的开始日期。
+ * 一个刻度：上面是周次（当前周直接写「本周」），中间一根竖刻，下面是这一周的日期区间。
  *
- * 选中 / 当前 / 普通共用同一套几何：格子固定高 70dp，竖线都在 22dp 轨道里，选中只换底色、
- * 加粗与线高——这样一排刻度的上下边界永远对齐，不会出现「只有下边界被往下推」的错位感。
- * 一排里有且只有一个选中，用浅强调底；当前周即使没选中也靠 accent 色的刻线认出来。
+ * 选中 / 当前 / 过去 / 未来共用同一套几何：格子固定高 70dp，竖线都在 22dp 轨道里，
+ * 选中只换底色、加粗与线高——这样一排刻度的上下边界永远对齐，不会出现「只有下边界被往下推」的错位感。
+ * C-14：过去周压暗、刻线更短；未来周用正常墨色；当前周即使没选中也靠 accent 色认出来。
  */
 @Composable
 private fun PlanWeekTick(
     card: PlanWeekCard,
     selected: Boolean,
-    current: Boolean,
     onClick: () -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     val shape = RoundedCornerShape(tokens.radius.control)
+    val current = card.state == "current"
+    val past = card.state == "past"
     val emphasized = selected || current
-    // 所有刻度固定同高：选中只换底色/字重/线高，格子本身的上下边界不动，整排刻度才对得齐。
+    // 只显示区间，不再只露一个起始日（C-14/C-16）。
+    val range = card.rangeLabel.ifBlank { isoWeekRangeLabel(card.week) }
     Column(
         modifier = Modifier
-            .width(74.dp)
+            .width(88.dp)
             .height(70.dp)
             .clip(shape)
             .background(if (selected) tokens.colors.accentSoft.copy(alpha = 0.35f) else Color.Transparent)
-            .clickable(onClick = onClick),
+            // 占位「本周」不是真周卡：可看不可点，避免落到一张不存在的周上。
+            .clickable(enabled = !card.placeholder, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
@@ -223,21 +358,31 @@ private fun PlanWeekTick(
             style = tokens.type.meta,
             fontFamily = AppFonts.mono,
             fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (emphasized) tokens.colors.accent else tokens.colors.ink3,
+            color = when {
+                emphasized -> tokens.colors.accent
+                past -> tokens.colors.ink3
+                else -> tokens.colors.ink2
+            },
             maxLines = 1,
         )
-        // 竖线固定在 22dp 轨道里：选中时只变高变粗，不影响格子几何。
+        // 竖线固定在 22dp 轨道里：选中时只变高变粗，不影响格子几何；过去周更短更淡。
         Box(Modifier.height(22.dp), contentAlignment = Alignment.Center) {
             Box(
                 Modifier
                     .width(if (selected) 3.dp else 2.dp)
-                    .height(if (selected) 22.dp else 14.dp)
+                    .height(if (selected) 22.dp else if (past) 10.dp else 14.dp)
                     .clip(RoundedCornerShape(1.dp))
-                    .background(if (emphasized) tokens.colors.accent else tokens.colors.ruleStrong),
+                    .background(
+                        when {
+                            emphasized -> tokens.colors.accent
+                            past -> tokens.colors.ruleStrong.copy(alpha = 0.55f)
+                            else -> tokens.colors.ruleStrong
+                        },
+                    ),
             )
         }
         Text(
-            card.rangeLabel.substringBefore(" – ").ifBlank { card.label },
+            range,
             style = tokens.type.caption,
             fontFamily = AppFonts.mono,
             color = if (emphasized) tokens.colors.ink2 else tokens.colors.ink3,
@@ -253,7 +398,7 @@ private fun PlanPendingTick(count: Int, selected: Boolean, onClick: () -> Unit) 
     // 和 PlanWeekTick 同样的固定格高，保证「待安排」与周刻度在同一条基线上。
     Column(
         modifier = Modifier
-            .width(74.dp)
+            .width(88.dp)
             .height(70.dp)
             .clip(RoundedCornerShape(tokens.radius.control))
             .background(if (selected) tokens.colors.accentSoft.copy(alpha = 0.35f) else Color.Transparent)
@@ -286,6 +431,50 @@ private fun PlanPendingTick(count: Int, selected: Boolean, onClick: () -> Unit) 
         )
     }
 }
+
+// ---------------------------------------------------------------- 文案与日期口径
+
+/** C-16：单日统一写成「11月16日」；输入是 `yyyy-MM-dd`，解析失败就原样返回。 */
+internal fun monthDayLabel(isoDay: String): String {
+    val date = runCatching { LocalDate.parse(isoDay) }.getOrNull() ?: return isoDay
+    return date.monthValue.toString() + "月" + date.dayOfMonth + "日"
+}
+
+/**
+ * C-16：ISO 周号（`2026-W44`）在界面上只作为范围出现：`11.16 – 11.22`。
+ *
+ * 后端 `WeekView.rangeLabel` 已经是这个格式；这个函数只用于「只有周号、没有视图」的
+ * 地方（比如待复盘周），避免把 `2026-W44` 直接摆给用户看。
+ */
+internal fun isoWeekRangeLabel(week: String): String {
+    val match = Regex("""^(\d{4})-W(\d{2})$""").find(week.trim()) ?: return week
+    val year = match.groupValues[1].toInt()
+    val number = match.groupValues[2].toInt()
+    val jan4 = LocalDate.of(year, 1, 4)
+    val week1Monday = jan4.with(java.time.temporal.WeekFields.ISO.dayOfWeek(), 1)
+    val start = week1Monday.plusWeeks((number - 1).toLong())
+    val end = start.plusDays(6)
+    return "%02d.%02d – %02d.%02d".format(
+        start.monthValue, start.dayOfMonth, end.monthValue, end.dayOfMonth,
+    )
+}
+
+/** C-21：时长统一成「约 N 分钟」。 */
+internal fun approxMinutesLabel(minutes: Int): String = "约 " + minutes + " 分钟"
+
+/** B-06：计划节点行的副标题带上来来源（学习计划）与统一时长写法。 */
+internal fun planNodeRowMeta(chapter: String, minutes: Int): String = buildString {
+    append("学习计划")
+    if (chapter.isNotBlank()) append(" · ").append(chapter)
+    if (minutes > 0) append(" · ").append(approxMinutesLabel(minutes))
+}
+
+/** B-06：计划节点的到期标签与任务行同名径（今天 / 逾期 N 天）。 */
+internal fun planNodeDueLabel(daysLate: Int): String =
+    if (daysLate <= 0) "今天" else "逾期 " + daysLate + " 天"
+
+/** C-19：日卡展开控件用 ▾/▸，不用 +/-（+ 在待办语境里会被读成「新增」）。 */
+internal fun dayCardToggleGlyph(expanded: Boolean): String = if (expanded) "▾" else "▸"
 
 // ---------------------------------------------------------------- 每日折叠
 
@@ -402,6 +591,8 @@ private fun PlanDayCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
+                // C-19：标题行整行可点，命中区不低于 40dp（原来是 36dp 左右的窄条）。
+                .defaultMinSize(minHeight = MinHitTarget)
                 .padding(horizontal = tokens.space.m, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
@@ -412,10 +603,10 @@ private fun PlanDayCard(
                 fontWeight = if (day.today) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (day.today) tokens.colors.accent else tokens.colors.ink,
             )
+            // C-16：日期统一「11月16日」，不再用等宽字写「11-16」。
             Text(
-                day.day.substring(5),
+                monthDayLabel(day.day),
                 style = tokens.type.meta,
-                fontFamily = AppFonts.mono,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (day.today) TodayTag()
@@ -427,10 +618,10 @@ private fun PlanDayCard(
                 fontFamily = AppFonts.mono,
                 color = if (total > 0) tokens.colors.ink2 else tokens.colors.ink3,
             )
+            // C-19：▾/▸ 读作「展开/收起」；+/- 在待办语境里像「新增一行」。
             Text(
-                if (expanded) "−" else "+",
+                dayCardToggleGlyph(expanded),
                 style = tokens.type.control,
-                fontFamily = AppFonts.mono,
                 color = tokens.colors.ink3,
             )
         }
@@ -666,7 +857,8 @@ private fun PlanOccurrenceRow(
                             append("%02d:%02d".format(minute / 60, minute % 60)).append(" · ")
                         }
                         if (occurrence.chapter.isNotBlank()) append(occurrence.chapter).append(" · ")
-                        append(occurrence.minutes).append(" 分钟")
+                        // C-21：时长统一「约 N 分钟」，和任务页/待安排区一致。
+                        append(approxMinutesLabel(occurrence.minutes))
                         append(" · ").append(unitKindLabel(occurrence.kind))
                         if (occurrence.carried) append(" · 上周顺延")
                         if (occurrence.movedCount > 0) append(" · 改过 ").append(occurrence.movedCount).append(" 次")
@@ -683,11 +875,7 @@ private fun PlanOccurrenceRow(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-            Text(
-                "待做",
-                style = tokens.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // C-20：删掉每行写死的「待做」——空复选框已经表达「还没做」，这一列纯重复。
             // 资源入口只用一个短标签，不摆按钮：数字是页面的主角，资源是补充。
             Text(
                 when {

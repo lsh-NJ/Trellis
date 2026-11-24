@@ -1,6 +1,7 @@
 package dev.trellis.app.desktop
 
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 
 /**
  * 编辑器的「格式」入口，只有两份清单：
@@ -172,6 +173,138 @@ internal val markdownCommands: List<MarkdownCommand> = listOf(
 )
 
 internal fun markdownCommand(id: String): MarkdownCommand? = markdownCommands.firstOrNull { it.id == id }
+
+/**
+ * 段落式（WebView/Tiptap）里执行同一条命令的 JS 片段；null = 这条命令做不到。
+ *
+ * 页面（`tools/web-editor/src/main.js`）末尾把 Tiptap 实例挂到了 `window.__trellisEditor`，
+ * 所以宿主不需要改 Web 资源、也不用重打 bundle：直接 `executeScript` 调它的命令 API，
+ * 和链式调用完全等价（`chain().focus()` 保证命令作用在页面当前选区上）。
+ * 做不到的两条（链接要用户填 URL、图片没有对应扩展）返回 null，面板里标灰并说明。
+ */
+internal fun markdownWebviewCommandScript(commandId: String): String? = when (commandId) {
+    "h1" -> "e.chain().focus().toggleHeading({ level: 1 }).run()"
+    "h2" -> "e.chain().focus().toggleHeading({ level: 2 }).run()"
+    "h3" -> "e.chain().focus().toggleHeading({ level: 3 }).run()"
+    "paragraph" -> "e.chain().focus().setParagraph().run()"
+    "bullet" -> "e.chain().focus().toggleBulletList().run()"
+    "numbered" -> "e.chain().focus().toggleOrderedList().run()"
+    "task" -> "e.chain().focus().toggleTaskList().run()"
+    "quote" -> "e.chain().focus().toggleBlockquote().run()"
+    "rule" -> "e.chain().focus().setHorizontalRule().run()"
+    "codeblock" -> "e.chain().focus().toggleCodeBlock().run()"
+    "bold" -> "e.chain().focus().toggleBold().run()"
+    "italic" -> "e.chain().focus().toggleItalic().run()"
+    "strike" -> "e.chain().focus().toggleStrike().run()"
+    "code" -> "e.chain().focus().toggleCode().run()"
+    "table" -> "e.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run()"
+    // 链接需要用户输入 URL、页面没有图片扩展：从面板直接做只能假装成功，标灰更诚实。
+    "link", "image" -> null
+    else -> null
+}
+
+/** 段落式编辑器里做不了的命令 id（面板据此标灰并给「手打语法」提示）。 */
+internal val markdownWebviewUnsupportedCommandIds: Set<String> =
+    markdownCommands.map { it.id }.filter { markdownWebviewCommandScript(it) == null }.toSet()
+
+/** 页头「格式」面板的分组顺序：命令表按组切开，面板照着画（评审 D-07）。 */
+internal fun markdownCommandGroups(): List<Pair<MarkdownCommandGroup, List<MarkdownCommand>>> =
+    MarkdownCommandGroup.entries.map { group ->
+        group to markdownCommands.filter { it.group == group }
+    }
+
+/**
+ * 撤销栈里的一帧：整篇文本 + 选区。
+ *
+ * 存整篇而不是 diff：笔记是纯文本、一篇几十 KB，几十步历史的内存代价可忽略；
+ * diff 的坐标换算一旦出错（投影/折叠标记参与其中）就会撤销到错位置，得不偿失。
+ */
+internal data class MarkdownHistoryEntry(val text: String, val selection: TextRange)
+
+/**
+ * 编辑器本地的撤销/重做栈（评审 D-13）。
+ *
+ * 纯逻辑、不碰 Compose 状态，所以能在单测里钉住「连续打字合并成一步」「撤销后重做栈清空」
+ * 这些边界。编辑器（[MarkdownDocumentEditor]）只在真正改字时调用 [record]。
+ *
+ * 合并规则：连续「单字符插入」（[isTypingChange]）且光标紧接上一次插入的位置，算同一步；
+ * 换行、删除、命令插入、移动光标后打字都另起一步。这样一次撤销退掉一个词/一段输入，
+ * 而不是一个字一个字退。
+ */
+internal class MarkdownHistory(private val limit: Int = 200) {
+    private val undoStack = ArrayDeque<MarkdownHistoryEntry>()
+    private val redoStack = ArrayDeque<MarkdownHistoryEntry>()
+
+    /** 上一次连续打字的落点光标；null = 上一步不是打字（再打字要另起一步）。 */
+    private var typingCursor: Int? = null
+
+    val canUndo: Boolean get() = undoStack.isNotEmpty()
+    val canRedo: Boolean get() = redoStack.isNotEmpty()
+
+    /**
+     * 在改写之前记一帧。
+     *
+     * @param before 改写前的文本 + 选区
+     * @param afterCursor 改写后的光标位置（打字合并要判断下一次插入是否紧接它）
+     * @param typing 这次改动是不是单字符插入（见 [isTypingChange]）
+     */
+    fun record(before: MarkdownHistoryEntry, afterCursor: Int, typing: Boolean) {
+        if (typing) {
+            val previous = typingCursor
+            if (previous != null && before.selection.min == previous) {
+                // 同一串连续输入：不新增帧，只把落点往后挪；重做栈作废（历史分叉了）。
+                typingCursor = afterCursor
+                redoStack.clear()
+                return
+            }
+        }
+        undoStack.addLast(before)
+        while (undoStack.size > limit) undoStack.removeFirst()
+        redoStack.clear()
+        typingCursor = if (typing) afterCursor else null
+    }
+
+    /** 撤销：返回要恢复的帧，并把当前状态压进重做栈；没得撤销返回 null。 */
+    fun undo(current: MarkdownHistoryEntry): MarkdownHistoryEntry? {
+        val target = undoStack.removeLastOrNull() ?: return null
+        redoStack.addLast(current)
+        typingCursor = null
+        return target
+    }
+
+    /** 重做：返回要恢复的帧，并把当前状态压回撤销栈；没得重做返回 null。 */
+    fun redo(current: MarkdownHistoryEntry): MarkdownHistoryEntry? {
+        val target = redoStack.removeLastOrNull() ?: return null
+        undoStack.addLast(current)
+        typingCursor = null
+        return target
+    }
+
+    /** 外部正文把编辑缓冲换掉（切笔记 / AI 补全回写）时清空历史：旧文本已经不可撤销。 */
+    fun clear() {
+        undoStack.clear()
+        redoStack.clear()
+        typingCursor = null
+    }
+}
+
+/**
+ * 这次改动算不算「打字」：在折叠光标处插入一个非换行字符。
+ *
+ * 只在光标不动、前后文完全一致时成立——粘贴、删除、命令插入都会被判成「另起一步」，
+ * 撤销一次就能退干净，不会出现「撤到一半把命令插的半截保留下来」。
+ */
+internal fun isTypingChange(before: TextFieldValue, after: TextFieldValue): Boolean {
+    if (!before.selection.collapsed || !after.selection.collapsed) return false
+    val at = before.selection.min
+    if (at < 0 || at > before.text.length) return false
+    if (after.text.length != before.text.length + 1) return false
+    if (after.selection.min != at + 1) return false
+    if (!after.text.startsWith(before.text.substring(0, at))) return false
+    if (!after.text.endsWith(before.text.substring(at))) return false
+    val inserted = after.text.getOrNull(at) ?: return false
+    return inserted != '\n' && inserted != '\r'
+}
 
 /**
  * 斜杠触发：光标前一个字符正好是 `/`，且它在行首或空白之后。
@@ -374,6 +507,9 @@ internal fun markdownWebviewMenuJson(): String {
 internal fun markdownShortcutHints(bindings: List<MarkdownBinding> = defaultMarkdownBindings): List<ShortcutHint> =
     buildList {
         addAll(markdownShortcutHintLines(bindings))
+        // 撤销/重做由单文本编辑器自己维护（评审 D-13），不占用户可覆盖的注册表键位。
+        add(ShortcutHint(action = "撤销", keys = platformShortcutLabel("Ctrl/Cmd+Z")))
+        add(ShortcutHint(action = "重做", keys = platformShortcutLabel("Ctrl/Cmd+Shift+Z")))
         add(ShortcutHint(action = "保存", keys = platformShortcutLabel("Ctrl/Cmd+S"), owned = false))
         add(ShortcutHint(action = "新建笔记", keys = platformShortcutLabel("Ctrl/Cmd+N"), owned = false))
         add(ShortcutHint(action = "打开 / 关闭这份菜单", keys = platformShortcutLabel("Ctrl/Cmd+/"), owned = false))

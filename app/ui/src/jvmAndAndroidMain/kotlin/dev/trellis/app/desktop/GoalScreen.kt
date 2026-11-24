@@ -205,6 +205,9 @@ private fun MilestoneRow(milestone: MilestoneView, runtime: AppRuntime) {
     val tokens = LocalTrellisTokens.current
     val colors = tokens.colors
     val done = milestone.status == "done"
+    // C-09：删除里程碑此前点一下就直接消失，没有确认、也不是危险色。
+    // 里程碑是「验收节点」，删错了要重新写一遍，所以这里加二次确认。
+    var confirmDelete by remember(milestone.id) { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -226,7 +229,33 @@ private fun MilestoneRow(milestone: MilestoneView, runtime: AppRuntime) {
             Text(it, style = tokens.type.caption, color = colors.ink3)
         }
         Spacer(Modifier.weight(1f))
-        ChromeTextLink("删除", onClick = { runtime.removeGoalMilestone(milestone.id) })
+        // danger = true：删除是破坏性动作，用 error 色和普通文字链区分。
+        ChromeTextLink("删除", danger = true, onClick = { confirmDelete = true })
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除这个里程碑？") },
+            text = {
+                Text(
+                    "「" + milestone.title + "」删除后不会出现在目标里，也没有撤销入口。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                ChromeButton(
+                    label = "确认删除",
+                    destructive = true,
+                    onClick = {
+                        confirmDelete = false
+                        runtime.removeGoalMilestone(milestone.id)
+                    },
+                )
+            },
+            dismissButton = {
+                ChromeTextLink("取消", onClick = { confirmDelete = false })
+            },
+        )
     }
 }
 

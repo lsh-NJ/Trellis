@@ -155,10 +155,12 @@ class AutonomyRuntimeTest {
             val answerText = "这个阶段学完了。下一步可以做一个小项目，把学过的串起来。"
             runtime.llmOverride = StreamingFake(answerText)
 
+            // E-19：后台轮只往管家会话**存储**追加行，不再把用户正看着的会话切走。
+            val chatBefore = runtime.currentChatId
             runtime.completePlanOccurrence(occurrence.id)
 
             withTimeout(10_000) {
-                while (runtime.chat.none { it.role == ChatRole.Assistant && it.text == answerText }) {
+                while (stewardStoredLines(home).none { it.role == ChatRole.Assistant && it.text == answerText }) {
                     delay(20)
                 }
             }
@@ -166,11 +168,16 @@ class AutonomyRuntimeTest {
 
             assertFalse(runtime.chatBusy, "自主轮结束后输入要放开")
             assertTrue(
-                runtime.chat.none { it.role == ChatRole.User },
+                runtime.chat.isEmpty(),
+                "后台轮不能改用户可见的对话（E-19：只追加存储行）",
+            )
+            assertEquals(chatBefore, runtime.currentChatId, "后台轮不能把当前会话切走（E-19）")
+            assertTrue(
+                stewardStoredLines(home).none { it.role == ChatRole.User },
                 "隐藏请求不能落成用户气泡——用户没说过那句话",
             )
             assertTrue(
-                runtime.chat.any { it.role == ChatRole.Assistant && it.text == answerText },
+                stewardStoredLines(home).any { it.role == ChatRole.Assistant && it.text == answerText },
                 "管家应当自己把话说在管家会话里",
             )
             assertEquals(
@@ -220,22 +227,26 @@ class AutonomyRuntimeTest {
             val answerText = "三天速通做完了。下一步可以补一条更完整的路线。"
             runtime.llmOverride = StreamingFake(answerText)
 
+            // E-19：后台轮只写管家会话的存储行，不切换用户当前会话。
+            val chatBefore = runtime.currentChatId
             runtime.completePlanOccurrence(occurrence.id)
 
             withTimeout(10_000) {
-                while (runtime.chat.none { it.role == ChatRole.Assistant && it.text == answerText }) {
+                while (stewardStoredLines(home).none { it.role == ChatRole.Assistant && it.text == answerText }) {
                     delay(20)
                 }
             }
             delay(100)
 
             assertFalse(runtime.chatBusy, "自主轮结束后输入要放开")
+            assertTrue(runtime.chat.isEmpty(), "后台轮不能改用户可见的对话（E-19）")
+            assertEquals(chatBefore, runtime.currentChatId, "后台轮不能把当前会话切走（E-19）")
             assertTrue(
-                runtime.chat.none { it.role == ChatRole.User },
+                stewardStoredLines(home).none { it.role == ChatRole.User },
                 "隐藏请求不能落成用户气泡",
             )
             assertTrue(
-                runtime.chat.any { it.role == ChatRole.Assistant && it.text == answerText },
+                stewardStoredLines(home).any { it.role == ChatRole.Assistant && it.text == answerText },
                 "无阶段计划学完后，管家也应当自己开口",
             )
             assertEquals(
@@ -251,4 +262,7 @@ class AutonomyRuntimeTest {
             runtime.shutdown()
         }
     }
+    /** 读管家会话的落盘行（E-19：后台轮的输出只看存储，不看可见 chat）。 */
+    private fun stewardStoredLines(home: File): List<ChatLine> =
+        ChatStore(home).read(StewardRuntime.STEWARD_SESSION_ID)?.lines.orEmpty()
 }

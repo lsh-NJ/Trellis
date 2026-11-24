@@ -73,6 +73,34 @@ internal fun MarkdownWebEditor(
     val latestFinished by rememberUpdatedState(onEditingFinished)
     val latestShortcut by rememberUpdatedState(onPageShortcut)
     val latestMenuClosed by rememberUpdatedState(onMenuClosed)
+    // 页头「格式」面板 → 页面里的 Tiptap（评审 D-07/D-13）：页面末尾把编辑器实例挂到了
+    // `window.__trellisEditor`，所以宿主可以直接 executeScript 调命令 API，不用改 Web 资源；
+    // 撤销/重做也交给 Tiptap 自带历史，不在 Compose 侧另造一套。
+    val formatBridge = LocalMarkdownFormatBridge.current
+    SideEffect {
+        formatBridge?.supportsFormatting = true
+        formatBridge?.disabledCommandIds = markdownWebviewUnsupportedCommandIds
+        // Tiptap 的 history 一直可用（空历史时 undo/redo 是安全 no-op），按钮不必按栈状态灰。
+        formatBridge?.canUndo = true
+        formatBridge?.canRedo = true
+    }
+    // 面板点命令：翻译成一段 Tiptap 命令 JS 交给页面执行，然后把键盘焦点还给 WebView。
+    LaunchedEffect(formatBridge?.pendingCommand) {
+        val command = formatBridge?.pendingCommand ?: return@LaunchedEffect
+        formatBridge.pendingCommand = null
+        val script = markdownWebviewCommandScript(command.id) ?: return@LaunchedEffect
+        host.runScript(script)
+        host.focusEditor()
+    }
+    LaunchedEffect(formatBridge?.pendingHistory) {
+        val action = formatBridge?.pendingHistory ?: return@LaunchedEffect
+        formatBridge.pendingHistory = null
+        when (action) {
+            MarkdownHistoryAction.Undo -> host.runScript("e.chain().focus().undo().run()")
+            MarkdownHistoryAction.Redo -> host.runScript("e.chain().focus().redo().run()")
+        }
+        host.focusEditor()
+    }
     val scheme = MaterialTheme.colorScheme
     val conceptGreen = LocalExtraColors.current.accentText
     val theme = remember(scheme.background, scheme.onBackground, scheme.onSurfaceVariant, conceptGreen) {
@@ -154,6 +182,7 @@ private class MarkdownWebHost {
     private var pendingMarkdown: String? = null
     private var pendingReveal: Pair<Int, Int>? = null
     private var pendingMenu: String? = null
+    private var pendingScript: String? = null
 
     /** 上一次鼠标按下时，指针是不是落在 WebView 里（用来判断「点到编辑器外面了」）。 */
     private var pointerWasInside = false
@@ -237,6 +266,36 @@ private class MarkdownWebHost {
         }
     }
 
+    /**
+     * 在页面里跑一段「格式命令」JS（评审 D-07）：脚本体只用 `e`（= window.__trellisEditor），
+     * 由这里统一包一层存在性检查，页面还没就绪/实例缺失时安全返回 false。
+     */
+    fun runScript(script: String) {
+        Platform.runLater {
+            if (!bridgeInstalled) {
+                pendingScript = script
+                return@runLater
+            }
+            runCatching {
+                webView?.engine?.executeScript(
+                    "(function(){var e=window.__trellisEditor;if(!e)return false;" + script + ";return true;})()",
+                )
+            }
+        }
+    }
+
+    /**
+     * 把键盘焦点交回 WebView（面板点击后焦点在 Compose 上）：
+     * 页面里调 `window.focusEditor()` 落光标，AWT 层再把焦点给 JFXPanel，
+     * 否则命令执行完接着打字会一个键都进不去。
+     */
+    fun focusEditor() {
+        Platform.runLater {
+            runCatching { webView?.engine?.executeScript("window.focusEditor&&window.focusEditor()") }
+            SwingUtilities.invokeLater { fxPanel.requestFocusInWindow() }
+        }
+    }
+
     fun setConcepts(names: List<String>) {
         Platform.runLater {
             if (!bridgeInstalled) {
@@ -303,6 +362,14 @@ private class MarkdownWebHost {
         pendingMenu?.let { json ->
             pendingMenu = null
             runCatching { webView?.engine?.executeScript("window.showShortcutMenu($json)") }
+        }
+        pendingScript?.let { script ->
+            pendingScript = null
+            runCatching {
+                webView?.engine?.executeScript(
+                    "(function(){var e=window.__trellisEditor;if(!e)return false;" + script + ";return true;})()",
+                )
+            }
         }
     }
 

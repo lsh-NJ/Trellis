@@ -1946,12 +1946,18 @@ class AppRuntime private constructor() {
         chatJob?.cancel()
     }
 
-    /**
-     * 复制结论到系统剪贴板；失败不弹窗，只在按钮上提示。
+    /** 复制结论到系统剪贴板；返回有没有东西可复制。
      *
-     * 实现搬到了 [HostPlatform]：桌面是 AWT 剪贴板，手机是 `ClipboardManager`。
+     * 剪贴板能力在 [HostPlatform] 里（桌面 AWT / 手机 ClipboardManager），
+     * 那个 expect 契约没有返回值、也不在本轮改动范围里，所以这里只能做到：
+     * - 空内容不假装复制成功，返回 false 让界面照实说；
+     * - 非空内容调用后返回 true（平台层面写入失败无法感知，见 E-31 的「UI 兜底」说明）。
      */
-    fun copyToClipboard(text: String) = HostPlatform.copyToClipboard(text)
+    fun copyToClipboard(text: String): Boolean {
+        if (text.isBlank()) return false
+        HostPlatform.copyToClipboard(text)
+        return true
+    }
 
     /**
      * 流式回显时该给人看哪一段。
@@ -1996,6 +2002,34 @@ class AppRuntime private constructor() {
         private set
 
     /**
+     * 当前提问卡挂在哪个 [ChatLine] 上（E-24：问题和选项随该行落盘）。
+     *
+     * 点选项时只知道文本，不知道是哪一行；有了这个锚点才能把那一行标成
+     * [AskState.Answered]，重启后不会又把答过的卡弹出来。null = 当前没有可答的卡。
+     */
+    private var chatAskLineId: Long? = null
+
+    /**
+     * 后台轮（自主检查 / 早间重排）临时使用的会话缓冲（E-19）。
+     *
+     * 以前后台轮为了「能跑一轮」直接调用 [openChat]：用户正在看别的会话时，
+     * 界面会被切到管家会话，而且切过去就不回来了。现在后台轮**只往目标会话追加存储行**：
+     * 这一轮读写的是 [backgroundLines]（内存里的目标会话副本），
+     * `currentChatId` / `currentTab` / 可见的 [chat] 一概不动；结束时把新行追加进存储。
+     */
+    private var backgroundSessionId: String? = null
+    private var backgroundLines: MutableList<ChatLine>? = null
+    private var backgroundBaseSize: Int = 0
+    /** 后台轮自己摆的提问卡：不能塞进可见的 [chatAsk]，那是用户当前会话的状态。 */
+    private var backgroundAsk: ChatAsk? = null
+
+    /** 这一轮的写入目标：普通轮是可见的 [chat]；后台轮是目标会话的副本。 */
+    private val turnChat: MutableList<ChatLine>
+        get() = backgroundLines ?: chat
+
+    private val turnIsBackground: Boolean get() = backgroundLines != null
+
+    /**
      * 上一轮是不是用 `ask_choices` 停下来问过用户。
      *
      * 插件流程要求「先给设计、用户点头后再实装」；deploy 新插件时靠这个值判断
@@ -2007,10 +2041,12 @@ class AppRuntime private constructor() {
     fun offerChoices(question: String, options: List<String>) {
         val clean = options.map { it.trim() }.filter { it.isNotEmpty() }.take(6)
         if (clean.isEmpty()) return
-        chatAsk = ChatAsk(
+        val ask = ChatAsk(
             question = question.trim().ifBlank { "选一个" },
             options = clean.map { ChatChoice(it, it) },
         )
+        // E-19：后台轮摆的卡属于它写入的那段会话，不能污染用户当前会话的 [chatAsk]。
+        if (turnIsBackground) backgroundAsk = ask else chatAsk = ask
         askedChoicesLastRound = true
     }
 
@@ -2022,8 +2058,39 @@ class AppRuntime private constructor() {
         // 计划工作流的「开始下一步」是宿主摆的按钮：点它就记下一次性凭据，
         // 工具只有拿到凭据才允许推进（模型自己调的 advance 过不去）。
         markPlanAdvanceConsent(choice.text)
+        // E-24：把这一行标成「已回答」并把原话记下，重启后不再把它当未答的卡。
+        answerOpenAsk(choice.text)
         chatAsk = null
+        chatAskLineId = null
         ask(choice.text)
+    }
+
+    /** 当前会话里最后一张未答的卡标成已答（E-24）；写入在下一轮落盘时一并完成。 */
+    private fun answerOpenAsk(answerText: String) {
+        // 优先按锚点找（R2 审查 P1）：管家会话里可能同时存在两张 Open 卡，
+        // 「答哪一行」必须和用户看到的卡一致，不能永远标最后一张。
+        val index = pickOpenAskIndex(chat, chatAskLineId)
+        if (index < 0) return
+        chat[index] = chat[index].copy(askState = AskState.Answered, askAnswer = answerText)
+        // 立刻落盘：这一轮如果中途被杀，「已答」状态不能丢（否则重启又弹出答过的卡）。
+        persistChat()
+    }
+
+    /**
+     * 用户没答这一问、直接去说别的了（E-24）：旧卡标成过期。
+     *
+     * 只对**当前会话**做：别的会话里未答的卡留在盘上，切回去还能答。
+     * 不这样做的话，重启后一张早已被跳过的问题会重新变成「还有一问没答」。
+     */
+    private fun expireOpenAsk() {
+        val index = pickOpenAskIndex(chat, chatAskLineId)
+        if (index >= 0) {
+            chat[index] = chat[index].copy(askState = AskState.Expired)
+            // 和「已回答」同理：用户已经去说别的了，过期状态不该因为中途退出而回滚。
+            persistChat()
+        }
+        chatAsk = null
+        chatAskLineId = null
     }
 
     /** 从别的页面把一句话带进对话：切页 + 预填草稿。 */
@@ -2046,6 +2113,7 @@ class AppRuntime private constructor() {
         chatCheckpoint = ""
         // 提问属于上一轮对话：换会话后还留着，点一下会当成新会话的提问发出去。
         chatAsk = null
+        chatAskLineId = null
         // 行 id 是**整个进程**单调递增的：会话之间、重启前后都不能撞，
         // 否则界面按 id 做 key、按 id 找行（采纳建议）都会指错行。
     }
@@ -2058,14 +2126,35 @@ class AppRuntime private constructor() {
         chat.clear()
         chat += session.lines
         chatAsk = null
+        chatAskLineId = null
+        // E-24：这张卡没答过、后面也没有新的用户发言 → 还原成「还有一问没答」。
+        // 答过的/过期的不会回到这里（状态已经在落盘的那一行上），所以重启后不会又弹出来。
+        val pendingAsk = session.lines.lastOrNull { it.ask != null && it.askState == AskState.Open }
+        if (pendingAsk != null &&
+            session.lines.none { line -> line.id > pendingAsk.id && line.role == ChatRole.User }
+        ) {
+            chatAsk = pendingAsk.ask
+            chatAskLineId = pendingAsk.id
+        }
         // 历史会话里的流程清单可能停在旧状态（流程被取消、计划被删）：打开时对齐一次。
         reconcileWorkflowChecklists()
         // 只升不降：从任意一段历史会话切过来，新行都不能复用别的会话已有的 id。
         nextChatLineId = maxOf(nextChatLineId, (session.lines.maxOfOrNull { it.id } ?: 0L) + 1)
         chatHistory.clear()
         chatCheckpoint = session.checkpoint
-        // 只按 token 预算取尾部（不是固定 20 条）：短会话多带几轮，长会话别把窗口撑爆。
-        // 截断点落在轮边界上，最后一轮永远保留；更早的事实已经在 checkpoint 里。
+        chatHistory += historyFromSession(session)
+        // 打开即已读：用户人就在这段里，红点不该还留着。
+        markChatRead(session.id)
+    }
+
+    /**
+     * 会话里该喂回模型的正式发言（L1→L2 分层的原文层）。
+     *
+     * 只按 token 预算取尾部（不是固定 20 条）：短会话多带几轮，长会话别把窗口撑爆。
+     * 截断点落在轮边界上，最后一轮永远保留；更早的事实已经在 checkpoint 里。
+     * 打开历史会话（[openChat]）与后台轮（[runBackgroundTurn]）共用这一份口径。
+     */
+    private fun historyFromSession(session: ChatSession): List<LlmMessage> {
         val restored = session.lines
             .filter { it.role == ChatRole.User || it.role == ChatRole.Assistant }
             // E-04：旧会话里可能留着自动回合的内部指令 User 行（【代排】/【周计划】）。
@@ -2077,9 +2166,7 @@ class AppRuntime private constructor() {
                     line.text,
                 )
             }
-        chatHistory += tailWithin(restored, ContextBudget.HISTORY_TOKENS)
-        // 打开即已读：用户人就在这段里，红点不该还留着。
-        markChatRead(session.id)
+        return tailWithin(restored, ContextBudget.HISTORY_TOKENS)
     }
 
     fun deleteChat(id: String) {
@@ -2262,11 +2349,32 @@ class AppRuntime private constructor() {
         return result.ok
     }
 
+    /**
+     * 用户此刻是不是真在看这段会话（E-19/E-12）。
+     *
+     * 「在对话页」不够：`currentChatId` 可能还停在管家会话，但人早在计划页了；
+     * 窗口失焦也不该算看着 —— 后台轮的消息应该留未读，回来才发现。
+     */
+    private fun isViewingChat(sessionId: String): Boolean =
+        currentTab == TAB_CHAT && currentChatId == sessionId && windowFocused
+
+    /** 把某段会话标未读（只改这一段，避免整页重排）。 */
+    private fun markChatUnread(sessionId: String) {
+        val index = chatSessions.indexOfFirst { it.id == sessionId }
+        if (index < 0 || chatSessions[index].unread) return
+        val session = chatSessions[index].copy(unread = true)
+        chatSessions[index] = session
+        chatStore.save(session)
+    }
+
     /** 往某个会话追几行；那个会话正开着就顺手刷新界面。 */
-    private fun appendSessionLines(sessionId: String, lines: List<ChatLine>) {
+    private fun appendSessionLines(sessionId: String, lines: List<ChatLine>, markUnread: Boolean = true) {
+        if (lines.isEmpty()) return
         if (currentChatId == sessionId) {
             chat.addAll(lines)
             persistChat()
+            // 会话开着但人不在对话页/窗口没焦点：仍然算没看过，回来要给红点。
+            if (markUnread && !isViewingChat(sessionId)) markChatUnread(sessionId)
             return
         }
         val stored = runCatching { chatStore.read(sessionId) }.getOrNull() ?: return
@@ -2275,7 +2383,7 @@ class AppRuntime private constructor() {
                 stored.copy(
                     lines = stored.lines + lines,
                     updatedAt = clock.nowMs(),
-                    unread = true,
+                    unread = stored.unread || markUnread,
                 ),
             )
             loadChatSessions()
@@ -2841,8 +2949,88 @@ class AppRuntime private constructor() {
             turnState = turnState,
             receiptPlanLink = receiptPlanLink,
         )
-        chat += line
+        // E-19：后台轮写的是目标会话的副本，不碰用户正在看的 [chat]。
+        turnChat += line
         return line
+    }
+
+    /**
+     * 后台轮结束：把这一轮新增的行追加进目标会话的存储（E-19）。
+     *
+     * 只追加，不写回整段：后台轮读的是开始时的副本，若这段时间里用户/管家
+     * 又往同一段会话写了东西，整段覆盖会把那些行吞掉。未读由 [appendSessionLines]
+     * 按「用户是否真在看」决定。
+     */
+    private fun persistBackgroundTurn() {
+        val sessionId = backgroundSessionId ?: return
+        val lines = backgroundLines ?: return
+        if (lines.size <= backgroundBaseSize) return
+        val appended = lines.subList(backgroundBaseSize, lines.size).toList()
+        // 记下已写到哪：runTurn 的 finally 与本方法各调一次也不会重复追加。
+        backgroundBaseSize = lines.size
+        appendSessionLines(sessionId, appended, markUnread = !isViewingChat(sessionId))
+    }
+
+    /**
+     * 在指定会话里跑一轮**后台轮**（E-19）：自主检查 / 早间重排用。
+     *
+     * 和 [openChat] 的区别是**不切会话**：用户可能正看着另一段对话，
+     * 后台轮不该把界面抢走、更不该把 `currentChatId` 留在管家会话上。
+     * 这里临时把会话上下文（行、模型历史、检查点）换成目标会话的副本，
+     * 跑完把新增行追加进存储，再把用户原来的上下文原样恢复。
+     *
+     * 复习：[runTurn] 的 `hidden=true` 本来就不写用户气泡、不写「本轮完成」界标。
+     */
+    private suspend fun runBackgroundTurn(
+        sessionId: String,
+        request: String,
+        autonomy: Boolean,
+        morningRearrange: Boolean = false,
+    ): TurnOutcome {
+        if (!::chatStore.isInitialized || chatBusy) return TurnOutcome(false, "")
+        ensureStewardSession()
+        val existing = runCatching { chatStore.read(sessionId) }.getOrNull()
+            ?: return TurnOutcome(false, "")
+        // 备份用户当前的会话上下文：这一轮结束后一个字段都不能变。
+        val savedHistory = chatHistory.toList()
+        val savedCheckpoint = chatCheckpoint
+        val savedAskedFlag = askedChoicesLastRound
+        val savedAsk = chatAsk
+        val savedAskLineId = chatAskLineId
+        backgroundSessionId = sessionId
+        backgroundLines = existing.lines.toMutableList()
+        backgroundBaseSize = existing.lines.size
+        backgroundAsk = null
+        chatAsk = null
+        chatHistory.clear()
+        chatHistory += historyFromSession(existing)
+        chatCheckpoint = existing.checkpoint
+        try {
+            return runTurn(request, hidden = true, autonomy = autonomy, morningRearrange = morningRearrange)
+        } finally {
+            // 后台轮自己摆出的卡（E-24）：先记下来，行已经落盘。
+            val producedAsk = backgroundAsk
+            val producedAskLineId = backgroundLines?.lastOrNull { it.ask != null }?.id
+            persistBackgroundTurn()
+            backgroundSessionId = null
+            backgroundLines = null
+            backgroundBaseSize = 0
+            backgroundAsk = null
+            chatHistory.clear()
+            chatHistory += savedHistory
+            chatCheckpoint = savedCheckpoint
+            askedChoicesLastRound = savedAskedFlag
+            // 用户此刻若正看着这段会话，后台轮摆的卡应当当场可答（和普通轮一致）；
+            // 不在看就别动当前会话的提问状态 —— 用户切回来时 openChat 会从落盘行还原。
+            if (savedAsk == null && producedAsk != null && isViewingChat(sessionId)) {
+                chatAsk = producedAsk
+                chatAskLineId = producedAskLineId
+            } else {
+                chatAsk = savedAsk
+                chatAskLineId = savedAskLineId
+            }
+            loadChatSessions()
+        }
     }
 
     /**
@@ -3528,6 +3716,8 @@ class AppRuntime private constructor() {
         val ok: Boolean,
         val text: String,
         val rested: Boolean = false,
+        /** 这一轮摆出的提问卡（`ask_choices`）；没有就是 null。后台轮靠它判断「建议已挂出」。 */
+        val asked: ChatAsk? = null,
     )
 
     /** 一轮对话要用的全套工具与提示词；普通会话和「计划会话里的周计划」共用。 */
@@ -3856,7 +4046,13 @@ class AppRuntime private constructor() {
             }
         chatBusy = true
         activePlanId = null
-        chatAsk = null
+        // E-24：用户没答当前这一问就去说别的了 → 旧卡标成过期，别在新一轮里继续当「待答」。
+        // 后台轮碰的是目标会话的副本，用户当前会话的卡原样留着（见 runBackgroundTurn 的备份/恢复）。
+        if (turnIsBackground) {
+            backgroundAsk = null
+        } else {
+            expireOpenAsk()
+        }
         turnDocLinkId = null
         turnDocLinkLabel = null
         turnDocLinkWeek = ""
@@ -3873,8 +4069,9 @@ class AppRuntime private constructor() {
         var displayText = ""
 
         fun renderAnswer() {
-            val index = chat.indexOfFirst { it.id == answer.id }
-            if (index >= 0) chat[index] = answer.copy(text = displayText)
+            // E-19：写入目标是 turnChat —— 后台轮写副本，普通轮就是可见的 chat。
+            val index = turnChat.indexOfFirst { it.id == answer.id }
+            if (index >= 0) turnChat[index] = answer.copy(text = displayText)
         }
 
         // 新插件必须先给设计、等用户确认：上一轮靠 ask_choices 停过，用户刚答过这一问。
@@ -3889,7 +4086,8 @@ class AppRuntime private constructor() {
             // 模型自己决定这一轮是聊天还是动手（2026-11-07 删掉意图分类器）。
             // 管家会话只换人格：同一套工具、同一个审批闸门，
             // 静态前缀换成管家自己的（克制、只基于事实、一次只给一条建议）。
-            val stewardSession = currentChatId
+            // E-19：后台轮的目标会话就是管家会话，不能靠 currentChatId 判断（它不被切走）。
+            val stewardSession = turnIsBackground || currentChatId
                 ?.let { id -> chatSessions.firstOrNull { it.id == id }?.kind } == SessionKind.Steward
             // 早间重排建议后的第一条用户消息 = 用户确认；这一轮临时按「可写的计划执行者」跑。
             val confirmedRearrange = !hidden && stewardSession && awaitingMorningConfirmation
@@ -3943,14 +4141,14 @@ class AppRuntime private constructor() {
             fun appendThinking(piece: String) {
                 if (piece.isEmpty()) return
                 val id = thinkingLineId
-                val at = id?.let { lineId -> chat.indexOfFirst { it.id == lineId } } ?: -1
+                val at = id?.let { lineId -> turnChat.indexOfFirst { it.id == lineId } } ?: -1
                 if (at < 0) {
                     thinkingLineId = addChatLine(ChatRole.Step, "思考：" + piece).id
                     return
                 }
                 // 思考可能很长，但过程行只需要交代「它在想什么」；封顶避免真的刷爆聊天记录。
-                val merged = chat[at].text + piece
-                chat[at] = chat[at].copy(
+                val merged = turnChat[at].text + piece
+                turnChat[at] = turnChat[at].copy(
                     text = if (merged.length > 4000) merged.take(4000) + "…" else merged,
                 )
             }
@@ -4016,17 +4214,17 @@ class AppRuntime private constructor() {
                                 notes = trace.notes,
                             )
                             val index = lastStepToolLineId
-                                ?.let { id -> chat.indexOfFirst { it.id == id } }
+                                ?.let { id -> turnChat.indexOfFirst { it.id == id } }
                                 ?: -1
                             if (index >= 0) {
-                                chat[index] = chat[index].copy(tool = detail)
+                                turnChat[index] = turnChat[index].copy(tool = detail)
                             } else {
                                 val added = addChatLine(
                                     ChatRole.Step,
                                     "第 " + trace.step + " 步：" + trace.tool,
                                 )
-                                val at = chat.indexOfFirst { it.id == added.id }
-                                if (at >= 0) chat[at] = chat[at].copy(tool = detail)
+                                val at = turnChat.indexOfFirst { it.id == added.id }
+                                if (at >= 0) turnChat[at] = turnChat[at].copy(tool = detail)
                                 lastStepToolLineId = added.id
                             }
                         }
@@ -4041,13 +4239,13 @@ class AppRuntime private constructor() {
                                 running = false,
                                 notes = trace.notes,
                             )
-                            val index = lastStepToolLineId?.let { id -> chat.indexOfFirst { it.id == id } } ?: -1
+                            val index = lastStepToolLineId?.let { id -> turnChat.indexOfFirst { it.id == id } } ?: -1
                             if (index >= 0) {
-                                chat[index] = chat[index].copy(tool = detail)
+                                turnChat[index] = turnChat[index].copy(tool = detail)
                             } else {
                                 addChatLine(ChatRole.Step, "第 " + trace.step + " 步：" + trace.tool).also { added ->
-                                    val at = chat.indexOfFirst { it.id == added.id }
-                                    if (at >= 0) chat[at] = chat[at].copy(tool = detail)
+                                    val at = turnChat.indexOfFirst { it.id == added.id }
+                                    if (at >= 0) turnChat[at] = turnChat[at].copy(tool = detail)
                                     lastStepToolLineId = added.id
                                 }
                             }
@@ -4064,9 +4262,9 @@ class AppRuntime private constructor() {
             // 计划工作流这一轮产出的文档链接：贴在回复下面，点了直接跳知识库。
             val docId = turnDocLinkId
             if (!docId.isNullOrBlank()) {
-                val at = chat.indexOfFirst { it.id == answer.id }
+                val at = turnChat.indexOfFirst { it.id == answer.id }
                 if (at >= 0) {
-                    chat[at] = chat[at].copy(
+                    turnChat[at] = turnChat[at].copy(
                         docLinkId = docId,
                         docLinkLabel = turnDocLinkLabel?.takeIf { it.isNotBlank() } ?: "计划文档",
                         docLinkWeek = turnDocLinkWeek,
@@ -4079,6 +4277,18 @@ class AppRuntime private constructor() {
 
             // 清单不能一直挂在「进行中」：这一轮结束（成功/没做成）都要收尾。
             settlePlanAfterRound(result.ok)
+
+            // E-24：这一轮摆出的提问卡跟着答复那一行落盘（回答状态也记在这行上）。
+            // 后台轮用 backgroundAsk（不能污染用户当前会话的 chatAsk）；普通轮同时保留
+            // chatAsk 供「↑ 还有一问没答」与选项点击用，锚点 chatAskLineId 用于答完标记。
+            val askedNow = if (turnIsBackground) backgroundAsk else chatAsk
+            if (askedNow != null) {
+                val at = turnChat.indexOfFirst { it.id == answer.id }
+                if (at >= 0) {
+                    turnChat[at] = turnChat[at].copy(ask = askedNow, askState = AskState.Open)
+                }
+                if (!turnIsBackground) chatAskLineId = answer.id
+            }
 
             // 不再有「意图歧义」这种停顿：模型想先问清楚时会自己调 ask_choices
             // （它落到 offerChoices），运行时不再替它猜、也不再留一个意图给下一轮。
@@ -4113,8 +4323,11 @@ class AppRuntime private constructor() {
             // 注意：这里**不再**替模型推断「下一步该问用户什么」。
             // 要问就让模型自己调 ask_choices（它会落到 offerChoices），运行时不猜。
             // 自主检查调了 rest / 没说话：不留一个空气泡在会话里。
-            if (hidden && displayText.isBlank()) chat.removeAll { it.id == answer.id }
-            return TurnOutcome(result.ok, displayText, autonomyRested)
+            // E-24：只挂了提问卡、没有正文的轮不能把这一行删掉（卡就挂在它上面）。
+            if (hidden && displayText.isBlank() && askedNow == null) {
+                turnChat.removeAll { it.id == answer.id }
+            }
+            return TurnOutcome(result.ok, displayText, autonomyRested, askedNow)
         } catch (cancel: CancellationException) {
             // 用户点了「停止」、或程序正在退出：半截回答留在原地，补一行说明就收。
             // 不重抛 —— 重抛会让 job 以取消收场，界面反而看不出「这一轮到底停没停」。
@@ -4140,10 +4353,10 @@ class AppRuntime private constructor() {
             roundKey?.let { finalizeRound(it) }
             // 进程被杀/网络断时工具可能停在 running；收尾时统一落成「没有返回结果」，
             // 否则下次打开聊天会看到永远转圈的一行。
-            chat.indices.forEach { i ->
-                val trace = chat[i].tool ?: return@forEach
+            turnChat.indices.forEach { i ->
+                val trace = turnChat[i].tool ?: return@forEach
                 if (trace.running) {
-                    chat[i] = chat[i].copy(
+                    turnChat[i] = turnChat[i].copy(
                         tool = trace.copy(
                             running = false,
                             result = trace.result.ifBlank { "（本轮结束前没有返回结果）" },
@@ -4151,7 +4364,8 @@ class AppRuntime private constructor() {
                     )
                 }
             }
-            persistChat()
+            // E-19：后台轮只把新增行追加进目标会话，不写用户当前会话；普通轮照旧整段落盘。
+            if (turnIsBackground) persistBackgroundTurn() else persistChat()
             chatBusy = false
             // 计划推进凭据只对这一轮有效：用户点了继续但模型没推进，下轮要重新确认。
             planAdvanceConsented = null
@@ -4243,28 +4457,38 @@ class AppRuntime private constructor() {
         autonomyPlanTitle = pending.planTitle
         autonomyRested = false
         try {
+            // E-19：后台轮不再 openChat 抢走用户正看着的会话 ——
+            // 只往管家会话追加存储行，提示靠未读红点/系统通知。
             ensureStewardSession()
-            openChat(StewardRuntime.STEWARD_SESSION_ID)
-            if (currentChatId != StewardRuntime.STEWARD_SESSION_ID) {
-                // 被别的会话占着：放回去，等下一轮收尾再试，别在错误的会话里自说自话。
-                pendingAutonomy = pending
-                return
-            }
-            val outcome = runTurn(autonomyBrief(pending), hidden = true, autonomy = true)
+            val outcome = runBackgroundTurn(
+                StewardRuntime.STEWARD_SESSION_ID,
+                autonomyBrief(pending),
+                autonomy = true,
+            )
             if (!outcome.ok) {
-                appendAppLog("管家自主检查没跑成：" + pending.planTitle)
+                // 正有别的轮在跑时 runBackgroundTurn 会直接返回 false（E-19 门闩）：
+                // 事件不能就这样丢掉，放回待办让下一个 tick 重试（R2 审查 P2）。
+                if (chatBusy) {
+                    pendingAutonomy = pending
+                    appendAppLog("管家自主检查：上一轮还没结束，稍后重试（" + pending.planTitle + "）")
+                } else {
+                    appendAppLog("管家自主检查没跑成：" + pending.planTitle)
+                }
                 return
             }
-            if (outcome.rested || outcome.text.isBlank()) return
-            // 用户没在看着这段会话：留一个未读红点；窗口在后台再发系统通知。
-            if (currentTab != TAB_CHAT) {
-                val saved = chatStore.read(StewardRuntime.STEWARD_SESSION_ID)
-                if (saved != null && !saved.unread) {
-                    chatStore.save(saved.copy(unread = true))
-                    loadChatSessions()
-                }
+            // 只挂了一张提问卡、没有正文也算「有话要说」（E-24：卡会落盘）。
+            if (outcome.rested || (outcome.text.isBlank() && outcome.asked == null)) return
+            // 用户没真在看这段会话（不在对话页/窗口失焦/看的是别的会话）：留未读红点。
+            if (!isViewingChat(StewardRuntime.STEWARD_SESSION_ID)) {
+                markChatUnread(StewardRuntime.STEWARD_SESSION_ID)
             }
-            if (!windowFocused) notifyWithTarget("管家", outcome.text.take(80), NotifyTarget.Chat)
+            if (!windowFocused) {
+                notifyWithTarget(
+                    "管家",
+                    outcome.text.take(80).ifBlank { "管家给你留了一个选择，打开对话看看。" },
+                    NotifyTarget.Chat,
+                )
+            }
         } finally {
             autonomyPlanId = null
             autonomyPlanTitle = ""
@@ -4323,26 +4547,21 @@ class AppRuntime private constructor() {
         overdue: OverdueView,
     ) {
         ensureStewardSession()
-        openChat(StewardRuntime.STEWARD_SESSION_ID)
-        if (currentChatId != StewardRuntime.STEWARD_SESSION_ID) return
-        val outcome = runTurn(
+        // E-19：不再 openChat 把用户正在看的会话切走；只往管家会话追加存储行。
+        val outcome = runBackgroundTurn(
+            StewardRuntime.STEWARD_SESSION_ID,
             morningRearrangeBrief(planId, planTitle, overdue),
-            hidden = true,
             autonomy = false,
             morningRearrange = true,
         )
         if (!outcome.ok) return
-        // 这一轮可能只挂出 ask_choices、没有正文——也算「建议已发出」。
-        val offeredChoices = chatAsk != null
+        // 这一轮可能只挂出 ask_choices、没有正文——也算「建议已发出」（E-24：卡会落盘）。
+        val offeredChoices = outcome.asked != null
         if (offeredChoices) awaitingMorningConfirmation = true
         if (outcome.text.isBlank() && !offeredChoices) return
         val notice = outcome.text.ifBlank { "早间重排建议已挂出，打开对话选一下。" }
-        if (currentTab != TAB_CHAT) {
-            val saved = chatStore.read(StewardRuntime.STEWARD_SESSION_ID)
-            if (saved != null && !saved.unread) {
-                chatStore.save(saved.copy(unread = true))
-                loadChatSessions()
-            }
+        if (!isViewingChat(StewardRuntime.STEWARD_SESSION_ID)) {
+            markChatUnread(StewardRuntime.STEWARD_SESSION_ID)
         }
         if (!windowFocused) notifyWithTarget("管家", notice.take(80), NotifyTarget.Chat)
     }
@@ -5202,6 +5421,21 @@ class AppRuntime private constructor() {
             listOf(PlanWorkflow.ADVANCE_LABEL, "我要改一下", "先不建")
         }
         offerChoices(question, options)
+        // E-24 之后提问卡渲染在「行」上；宿主在轮外补摆的卡也必须挂到行，
+        // 否则界面只剩底部「还有一问没答」，屏幕上没有卡可点（R2 审查 P1）。
+        attachAskToLatestAssistantLine()
+    }
+
+    /** 把当前 [chatAsk] 挂到最后一条助手行并落盘（宿主在轮外补摆卡时用）。 */
+    private fun attachAskToLatestAssistantLine() {
+        val ask = chatAsk ?: return
+        if (turnIsBackground) return
+        val index = chat.indexOfLast { it.role == ChatRole.Assistant }
+        if (index < 0) return
+        val line = chat[index]
+        chat[index] = line.copy(ask = ask, askState = AskState.Open, askAnswer = "")
+        chatAskLineId = line.id
+        persistChat()
     }
 
     /** 工具来领凭据：只放行一次，领完就清掉。 */
@@ -7826,6 +8060,21 @@ data class RecycleEntry(val id: PluginId, val name: String, val deadlineMs: Long
  * E-04：这些不是用户说的话，不该进 User 行、也不该被当成会话标题。
  * 只用于标题选择与调试判断；旧会话里已经存在的行照常可读。
  */
+/**
+ * 该标记哪张提问卡：锚点行优先，找不到再退回最后一张 Open（旧数据/无锚点）。
+ *
+ * 锚点只看「仍是 Open 且确实带卡」的行；用户已经答过/过期的行不会被误标。
+ */
+internal fun pickOpenAskIndex(chat: List<ChatLine>, anchorLineId: Long?): Int {
+    if (anchorLineId != null) {
+        val anchored = chat.indexOfFirst {
+            it.id == anchorLineId && it.ask != null && it.askState == AskState.Open
+        }
+        if (anchored >= 0) return anchored
+    }
+    return chat.indexOfLast { it.ask != null && it.askState == AskState.Open }
+}
+
 internal fun isInternalTurnPrompt(text: String): Boolean {
     val trimmed = text.trimStart()
     return trimmed.startsWith("【代排】") || trimmed.startsWith("【周计划】")

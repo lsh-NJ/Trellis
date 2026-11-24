@@ -94,6 +94,11 @@ internal data class PlanWeekCard(
     val units: List<String>,
     val rangeLabel: String,
     val unitCount: Int,
+    /**
+     * C-14：这不是承诺表里的真周，而是「今天这一周」的占位刻度。
+     * 计划还没排到本周时也要让用户看见「本周在哪」，但它点不开（没有对应的周视图）。
+     */
+    val placeholder: Boolean = false,
 )
 
 /**
@@ -665,7 +670,8 @@ private fun PlanSettingsDialog(runtime: AppRuntime) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(30, 45, 60, 90, 120).forEach { minutes ->
-                        ChromeTextLink(minutes.toString() + "′", onClick = { runtime.choosePlanDailyDraft(minutes) })
+                        // C-21：时长统一「约 N 分钟」，不再写 30′。
+                        ChromeTextLink(minutes.toString() + " 分钟", onClick = { runtime.choosePlanDailyDraft(minutes) })
                     }
                 }
                 Text(
@@ -923,10 +929,11 @@ private fun PendingDetail(runtime: AppRuntime) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(
-                            Modifier.size(16.dp).clip(RoundedCornerShape(3.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(3.dp)),
-                        )
+                        // C-13：原来是一个 16dp 空心方框——看着像复选框，其实点了没反应。
+                        // 换成明确的项目符号（不可交互），免得用户反复点。
+                        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                            Text("•", style = tokens.type.meta, color = tokens.colors.ink3)
+                        }
                         Text(unit.title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                         Text(
                             PlanUnitBand.describe(unit.estimateMinutes) + " · " + unitKindLabel(unit.kind),
@@ -1024,13 +1031,16 @@ private fun PlanWeekQueueCard(runtime: AppRuntime) {
 }
 
 /**
- * 周复盘：本周结束时由系统生成（`advanceRhythm`），也可以在欠着的时候手动补一份。
+ * 周复盘 / 本周总结。
  *
  * 结构完全按后端 `ReviewView` 的字段摆：narrative 是给人看的那段话，facts 是数字
  * （完成/逾期/投入），question 是要用户回答的问题，suggestion 是「要不要调整」的建议。
  *
- * 另一种时机是**周日当天**：这一周还没结束，但已经是最后一天，后端 `reviewableWeek` 会
- * 把本周交出来，这里就多一个「生成本周总结」按钮——不用等到周一被系统追着补。
+ * C-03：这里原来是一条 if/else——有旧周欠账时渲染的是「旧账」分支，周日的
+ * 「生成本周总结」按钮被吞掉。现在三块各自独立渲染：已生成的复盘、旧周欠账、
+ * 本周总结；同一天既欠旧账、又是周日时，两个动作都能看到。
+ *
+ * C-16：欠账周不再直接露 `2026-W44`，写成「11.16 – 11.22 那一周」。
  */
 @Composable
 private fun PlanReviewSection(runtime: AppRuntime) {
@@ -1044,19 +1054,10 @@ private fun PlanReviewSection(runtime: AppRuntime) {
     if (pendingWeek == null && review == null && !canGenerateThisWeek) return
     val scope = rememberCoroutineScope()
     PlanCard {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (canGenerateThisWeek) "本周总结" else "周复盘",
-                    style = tokens.type.meta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.weight(1f))
-                if (pendingWeek != null) {
-                    ChromeTextLink("生成复盘", onClick = { runtime.generatePlanReview() })
-                }
-            }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 块一：选中周已经生成的复盘。
             if (review != null) {
+                ReviewBlockTitle("周复盘", tokens)
                 Text(review.narrative, style = MaterialTheme.typography.bodyMedium)
                 if (review.facts.isNotEmpty()) {
                     review.facts.forEach { fact ->
@@ -1086,12 +1087,25 @@ private fun PlanReviewSection(runtime: AppRuntime) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else if (pendingWeek != null) {
+            }
+            // 块二：旧周欠账（独立渲染，不再和下面的本周总结抢同一个分支）。
+            if (pendingWeek != null) {
+                if (review != null) HorizontalDivider(color = tokens.colors.rule)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ReviewBlockTitle("待补复盘", tokens)
+                    Spacer(Modifier.weight(1f))
+                    ChromeTextLink("生成复盘", onClick = { runtime.generatePlanReview() })
+                }
                 Text(
-                    pendingWeek + " 已经结束，复盘还没生成。点「生成复盘」补一份。",
+                    "（" + isoWeekRangeLabel(pendingWeek) + "）那一周已经结束，复盘还没生成。点「生成复盘」补一份。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
-            } else if (canGenerateThisWeek) {
+            }
+            // 块三：周日当天提前生成本周总结。
+            if (canGenerateThisWeek) {
+                // canGenerateThisWeek 已保证 review == null；只可能在旧账下面再画一条分隔线。
+                if (pendingWeek != null) HorizontalDivider(color = tokens.colors.rule)
+                ReviewBlockTitle("本周总结", tokens)
                 Text(
                     "今天是这周最后一天：不用等周一，先把这一周的总结做了。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1108,6 +1122,16 @@ private fun PlanReviewSection(runtime: AppRuntime) {
             }
         }
     }
+}
+
+/** 复盘卡里的小节标题：和卡内其它「小标」同一档。 */
+@Composable
+private fun ReviewBlockTitle(text: String, tokens: TrellisTokens) {
+    Text(
+        text,
+        style = tokens.type.meta,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 /** 页内的卡片壳：跟首页同一套卡片样式（圆角/填充/描边都听 [LocalCardStyle]）。 */

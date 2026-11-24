@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,13 +17,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +55,8 @@ internal data class PlanWeeklyPixelTask(
     val title: String,
     val weight: Int,
     val state: PlanWeeklyPixelState,
+    /** C-17：悬停时显示「约 N 分钟」；测试构造可省略。 */
+    val minutes: Int = 0,
 )
 
 internal fun planWeeklyPixelWeight(minutes: Int): Int = when (PlanUnitBand.labelOf(minutes)) {
@@ -97,6 +106,7 @@ internal fun planWeeklyPixelTasks(
             id = item.id,
             title = item.title,
             weight = planWeeklyPixelWeight(item.minutes),
+            minutes = item.minutes,
             state = when {
                 item.done -> PlanWeeklyPixelState.DONE
                 index == nextIndex -> PlanWeeklyPixelState.NEXT
@@ -133,7 +143,8 @@ internal fun PlanWeeklyPixelProgress(
     val doneTasks = tasks.count { it.state == PlanWeeklyPixelState.DONE }
     val percent = if (totalUnits > 0) (doneUnits * 100f / totalUnits).roundToInt() else 0
     val doneColor = tokens.colors.accent
-    val nextColor = tokens.colors.warn.copy(alpha = 0.58f)
+    // C-17：「下一件」用 accent 的浅一档，不再用警告色——它只是「接下来做这个」，不是问题。
+    val nextColor = tokens.colors.accent.copy(alpha = 0.55f)
     val todoColor = tokens.colors.ruleStrong.copy(alpha = 0.30f)
     val shape = RoundedCornerShape(tokens.radius.control)
     // 任务内部连接、外轮廓和凹角都在一个 Path 里完成；这里不画单元边框。
@@ -142,6 +153,10 @@ internal fun PlanWeeklyPixelProgress(
     val radius = 2.dp
     val boardWidth = unit * packing.width + gap * (packing.width - 1).coerceAtLeast(0)
     val boardHeight = unit * packing.height + gap * (packing.height - 1).coerceAtLeast(0)
+    // C-17：9dp 格子纯装饰、不可交互；这里把指针位置换算成格子 → 任务，悬停时在右侧显示标题。
+    var hoveredIndex by remember(tasks) { mutableStateOf(-1) }
+    val pitchPx = with(LocalDensity.current) { (unit + gap).toPx() }
+    val hovered = tasks.getOrNull(hoveredIndex)
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -157,6 +172,27 @@ internal fun PlanWeeklyPixelProgress(
             Canvas(
                 modifier = Modifier
                     .size(boardWidth, boardHeight)
+                    .pointerInput(packing, pitchPx) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                when (event.type) {
+                                    PointerEventType.Move, PointerEventType.Enter -> {
+                                        val position = event.changes.firstOrNull()?.position
+                                        if (position != null) {
+                                            val cell = PixelCell(
+                                                (position.x / pitchPx).toInt(),
+                                                (position.y / pitchPx).toInt(),
+                                            )
+                                            hoveredIndex = packing.placements
+                                                .indexOfFirst { cell in it.cells }
+                                        }
+                                    }
+                                    PointerEventType.Exit -> hoveredIndex = -1
+                                }
+                            }
+                        }
+                    }
                     .semantics {
                         contentDescription = "本周像素进度：完成 $doneUnits / $totalUnits 像素，" +
                             "$doneTasks / ${tasks.size} 件任务"
@@ -201,22 +237,35 @@ internal fun PlanWeeklyPixelProgress(
                     color = tokens.colors.ink2,
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
-            ) {
-                WeekPixelLegendDot(doneColor)
-                Text("完成", style = tokens.type.caption, color = tokens.colors.ink3)
-                WeekPixelLegendDot(nextColor)
-                Text("下一件", style = tokens.type.caption, color = tokens.colors.ink3)
-                WeekPixelLegendDot(todoColor)
-                Text("待做", style = tokens.type.caption, color = tokens.colors.ink3)
-                Text(
-                    "小1 · 中2 · 大3",
-                    style = tokens.type.caption,
-                    color = tokens.colors.ink3,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
+            // 图例行常驻；鼠标停在某块像素上时，这一行改显示那一件的标题（C-17）。
+            // 固定高度，悬停切换不会把卡片高度撑来撑去。
+            Box(Modifier.height(18.dp), contentAlignment = Alignment.CenterStart) {
+                if (hovered != null) {
+                    Text(
+                        "「" + hovered.title + "」 · " + approxMinutesLabel(hovered.minutes),
+                        style = tokens.type.caption,
+                        color = tokens.colors.ink2,
+                        maxLines = 1,
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
+                    ) {
+                        WeekPixelLegendDot(doneColor)
+                        Text("完成", style = tokens.type.caption, color = tokens.colors.ink3)
+                        WeekPixelLegendDot(nextColor)
+                        Text("下一件", style = tokens.type.caption, color = tokens.colors.ink3)
+                        WeekPixelLegendDot(todoColor)
+                        Text("待做", style = tokens.type.caption, color = tokens.colors.ink3)
+                        Text(
+                            "小1 · 中2 · 大3",
+                            style = tokens.type.caption,
+                            color = tokens.colors.ink3,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                    }
+                }
             }
         }
         Text(
@@ -233,7 +282,8 @@ internal fun PlanWeeklyPixelProgress(
 private fun WeekPixelLegendDot(color: Color) {
     Box(
         Modifier
-            .size(7.dp)
+            // C-17：图例点从 7dp 放大到 10dp，和 9dp 像素格同量级。
+            .size(10.dp)
             .background(color, RoundedCornerShape(1.dp)),
     )
 }
