@@ -105,18 +105,21 @@ class LineRoleContractTest {
     }
 
     @Test
-    fun appearanceGroupCardBorderReadsTheCardBoundaryRole() {
+    fun appearanceGroupsUseThePageSectionLanguage() {
+        // F-26：外观七组不再用「凹陷底 + 发丝边框」组卡，避免一页里两套容器语言；
+        // 组卡底色/描边这两句写法都不该再出现在外观组里（区段语言只用标题 + 发丝线）。
         val src = source("SettingsScreen.kt")
-        assertUses(
+        assertDoesNotUse(
             src,
-            ".border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)",
-            "SettingsScreen.AppearanceGroup 组卡描边",
+            ".background(tokens.colors.sunken.copy(alpha = 0.35f))",
+            "SettingsScreen.AppearanceGroup 组卡底色",
         )
         assertDoesNotUse(
             src,
             ".border(1.dp, tokens.colors.rule.copy(alpha = 0.55f), shape)",
-            "SettingsScreen.AppearanceGroup 组卡描边",
+            "SettingsScreen.AppearanceGroup 旧组卡描边",
         )
+        assertUses(src, "private fun AppearanceGroup(", "外观组仍是同一个组件（只换容器语言）")
     }
 
     // -----------------------------------------------------------------------

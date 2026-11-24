@@ -30,7 +30,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /**
- * 诊断：内核记下的事。
+ * 诊断：这一页能做什么。
  *
  * 上面是「最近操作」—— 装、启用、停用、删除、彻底删除都留一行，重启之后还在
  * （`~/.trellis/audit.log`）。用户问「谁把插件删了」时，这里就是答案。
@@ -66,7 +66,9 @@ fun DiagnosticsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     Column(modifier) {
         ChromeSecondaryHeader(
             title = "诊断",
-            subtitle = "内核记下的事，不是插件自己说的",
+            // F-25：副标题不再用「内核记下的事，不是插件自己说的」这种开发者口吻，
+            // 直接说这一页能做什么（看什么、能带走什么）。
+            subtitle = "插件安装/启停记录与内核报错；可复制或导出成一份诊断包。",
             onBack = { runtime.currentTab = TAB_SETTINGS },
             trailing = {
                 ChromeChip(

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -682,9 +683,23 @@ internal fun MarkdownText(
     onBlockLayout: ((index: Int, y: Float) -> Unit)? = null,
     /** 链接是否把地址一起显示；知识库预览传 false（只显示 label）。 */
     showLinkUrl: Boolean = true,
+    /**
+     * E-29：正文是否可选中。
+     *
+     * 默认开（对话/计划文档/笔记预览都该能选中复制）；渲染语义与样式完全不变，
+     * 只是外面包一层 [SelectionContainer]。链接仍然只显示 label、不点击 ——
+     * `HostPlatform` 没有「打开 URL」能力，加一个假的点击不如不做（见报告）。
+     */
+    selectable: Boolean = true,
 ) {
     CompositionLocalProvider(LocalMarkdownShowLinkUrl provides showLinkUrl) {
-        MarkdownBody(text, modifier, bodyStyle, conceptNames, onDeleteAiBlockLine, onBlockLayout)
+        if (selectable) {
+            SelectionContainer {
+                MarkdownBody(text, modifier, bodyStyle, conceptNames, onDeleteAiBlockLine, onBlockLayout)
+            }
+        } else {
+            MarkdownBody(text, modifier, bodyStyle, conceptNames, onDeleteAiBlockLine, onBlockLayout)
+        }
     }
 }
 

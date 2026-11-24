@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,9 +31,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -169,6 +177,30 @@ internal fun Modifier.planDragSource(
         }
 }
 
+// ---------------------------------------------------------------- 文案（C-16 / C-21 / C-28）
+
+/**
+ * C-16：本周逾期项那一行的副标题。
+ *
+ * 日期统一走 [monthDayLabel]（`11月16日`），不再截 `day.takeLast(5)` 拼出 `11-16`——
+ * 那会和计划页其它地方的单日写法对不上。
+ */
+internal fun rearrangeOccurrenceHint(chapterFallback: String, minutes: Int, day: String): String =
+    (if (chapterFallback.isBlank()) "" else chapterFallback + " · ") +
+        minutes + " 分钟 · 原定 " + monthDayLabel(day)
+
+/**
+ * C-16：更早欠下的单元那一行的副标题。
+ *
+ * `missedInWeek` 是 ISO 周号（`2026-W44`），直接摆出来会露出机器写法；
+ * 统一换成 [isoWeekRangeLabel] 的日期区间。
+ */
+internal fun rearrangeBacklogHint(missedInWeek: String, minutes: Int): String =
+    isoWeekRangeLabel(missedInWeek) + " 欠下 · " + minutes + " 分钟"
+
+/** C-28：拖动行/ghost 上的时长也写「N 分钟」，不再用单字 `′`。 */
+internal fun planDragMinutesLabel(minutes: Int): String = minutes.toString() + " 分钟"
+
 /**
  * 右侧「重排」抽屉：列出本周到期没做的项和更早欠下的单元，拖到日期格上就算重排。
  *
@@ -187,6 +219,10 @@ internal fun PlanRearrangeDrawer(
     val pool = runtime.planPool
     val shape = RoundedCornerShape(14.dp)
     val tokens = LocalTrellisTokens.current
+    // C-29：抽屉要能用键盘关掉——打开时把焦点放到「收起」，Esc 直接收起；
+    // 原来只能拿鼠标点右上角那一行小字。
+    val closeFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { closeFocus.requestFocusWhenReady() }
     Column(
         modifier = modifier
             .width(296.dp)
@@ -196,6 +232,15 @@ internal fun PlanRearrangeDrawer(
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .onPreviewKeyEvent { event ->
+                // 只认 KeyDown：KeyUp 再来一次会把刚打开的面板又关掉。
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                    runtime.closePlanRearrange()
+                    true
+                } else {
+                    false
+                }
+            }
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -212,7 +257,11 @@ internal fun PlanRearrangeDrawer(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            ChromeTextLink("收起", onClick = { runtime.closePlanRearrange() })
+            ChromeTextLink(
+                "收起",
+                onClick = { runtime.closePlanRearrange() },
+                modifier = Modifier.focusRequester(closeFocus),
+            )
         }
         if (thisWeek.isEmpty() && backlog.isEmpty() && pool.isEmpty()) {
             Text(
@@ -233,8 +282,11 @@ internal fun PlanRearrangeDrawer(
                     DraggablePlanRow(
                         payload = PlanDragPayload.Occurrence(item.occurrenceId, item.title, item.minutes),
                         controller = controller,
-                        hint = item.chapter.ifBlank { "第 " + (item.sortOrder + 1) + " 节" } +
-                            " · " + item.minutes + " 分钟 · 原定 " + item.day.takeLast(5),
+                        hint = rearrangeOccurrenceHint(
+                            chapterFallback = item.chapter.ifBlank { "第 " + (item.sortOrder + 1) + " 节" },
+                            minutes = item.minutes,
+                            day = item.day,
+                        ),
                         onDrop = { payload, day ->
                             if (payload is PlanDragPayload.Occurrence) {
                                 runtime.planDragOccurrenceToDay(payload.occurrenceId, day)
@@ -251,7 +303,7 @@ internal fun PlanRearrangeDrawer(
                     DraggablePlanRow(
                         payload = PlanDragPayload.PendingUnit(item.unitId, item.title, item.estimateMinutes),
                         controller = controller,
-                        hint = item.missedInWeek + " 欠下 · " + item.estimateMinutes + " 分钟",
+                        hint = rearrangeBacklogHint(item.missedInWeek, item.estimateMinutes),
                         onDrop = { payload, day ->
                             if (payload is PlanDragPayload.PendingUnit) {
                                 runtime.planPlaceUnitToDay(payload.unitId, day)
@@ -369,7 +421,7 @@ private fun DraggablePlanRow(
             )
         }
         Text(
-            payload.minutes.toString() + "′",
+            planDragMinutesLabel(payload.minutes),
             style = tokens.type.caption,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -433,7 +485,7 @@ internal fun PlanDragGhost(controller: PlanDragController, containerOrigin: Offs
                 modifier = Modifier.weight(1f),
             )
             Text(
-                payload.minutes.toString() + "′",
+                planDragMinutesLabel(payload.minutes),
                 style = tokens.type.caption,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )

@@ -1010,10 +1010,12 @@ private fun ChatConversation(
 // ---------------------------------------------------------------- 空态与气泡
 
 private val EMPTY_EXAMPLES = listOf(
-    // 首启第一条先让人看到这个产品的主线（学习计划），不是先学「怎么改布局」。
+    // F-33：三条示例都要落在「学习主线」上（排计划 / 补欠账 / 整理笔记），
+    // 不再给「做张卡」「看插件」这类偏工具维护的句子 —— 首启看到的第一屏要说明
+    // 这个应用是拿来学东西的，不是拿来调界面的。
     "我想学计算机网络，帮我排个计划",
-    "把这周的完成情况做成一张卡",
-    "现在装了哪些插件？",
+    "这周欠了几天，帮我重排一下",
+    "看看今天该学什么",
 )
 
 /**
@@ -1545,6 +1547,8 @@ private fun RoundView(
                 openStepId = openStepId,
                 maxHeight = processPanelMax,
                 onToggle = onToggleStep,
+                // E-28：工具详情里的参数/结果可以一键复制（长内容另有展开/收起）。
+                onCopy = { runtime.copyToClipboard(it) },
             )
         }
 
@@ -1860,6 +1864,8 @@ internal fun ProcessRows(
     openStepId: Long?,
     maxHeight: Dp,
     onToggle: (Long) -> Unit,
+    /** E-28：工具详情里「复制参数 / 复制结果」的实现（返回是否真的复制了）。 */
+    onCopy: ((String) -> Boolean)? = null,
 ) {
     val scroll = rememberScrollState()
     var revealBottom by remember { mutableStateOf(false) }
@@ -1894,7 +1900,7 @@ internal fun ProcessRows(
                 val trace = line.tool
                 val view = if (trace == null) processRowView(line.text) else null
                 when {
-                    trace != null -> ToolStepRow(trace = trace, open = open, onClick = toggle)
+                    trace != null -> ToolStepRow(trace = trace, open = open, onClick = toggle, onCopy = onCopy)
                     view != null -> ProcessTextRow(
                         view = view,
                         open = open,
@@ -1968,7 +1974,12 @@ private fun ProcessTextRow(
  * 一句一句解释留给详情。
  */
 @Composable
-private fun ToolStepRow(trace: ChatToolTrace, open: Boolean, onClick: () -> Unit) {
+private fun ToolStepRow(
+    trace: ChatToolTrace,
+    open: Boolean,
+    onClick: () -> Unit,
+    onCopy: ((String) -> Boolean)? = null,
+) {
     val tokens = LocalTrellisTokens.current
     val dotColor = when {
         trace.isError -> MaterialTheme.colorScheme.error
@@ -2009,13 +2020,24 @@ private fun ToolStepRow(trace: ChatToolTrace, open: Boolean, onClick: () -> Unit
                 else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
             )
         }
-        if (open) ToolStepDetail(trace)
+        if (open) ToolStepDetail(trace, onCopy)
     }
 }
 
+/**
+ * E-28：工具详情里长文本（参数/结果）多长才值得折叠。
+ *
+ * 一行摘要 + 展开是用户要的；但十几行 JSON 直接铺开会把整个过程窗口撑满，
+ * 所以超过 6 行或 400 字先收起来，给「展开全文」。
+ */
+internal const val TOOL_DETAIL_PREVIEW_LINES = 6
+
+internal fun toolDetailIsLong(text: String): Boolean =
+    text.length > 400 || text.count { it == '\n' } >= TOOL_DETAIL_PREVIEW_LINES
+
 /** 工具详情：一句人话 + 参数 + 结果，直接排在过程窗口里（不套内层滚动框）。 */
 @Composable
-private fun ToolStepDetail(trace: ChatToolTrace) {
+private fun ToolStepDetail(trace: ChatToolTrace, onCopy: ((String) -> Boolean)? = null) {
     val tokens = LocalTrellisTokens.current
     val args = remember(trace.arguments) { prettyArguments(trace.arguments) }
     Column(
@@ -2029,11 +2051,12 @@ private fun ToolStepDetail(trace: ChatToolTrace) {
             style = tokens.type.meta,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
         )
-        // 宿主纠正模型的记录（格式不对 / 调了不存在的工具）：模型和宿主之间的返工，
+        // 系统纠正模型的记录（格式不对 / 调了不存在的工具）：模型和宿主之间的返工，
         // 不在过程列表里占行，只在这里露出来 —— 要查的人点开看得到，其他人不被它打断。
+        // E-28：标题从黑话「宿主提示」改成用户能懂的「系统提示」。
         if (trace.notes.isNotEmpty()) {
             Text(
-                "宿主提示",
+                "系统提示",
                 style = tokens.type.caption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
             )
@@ -2047,23 +2070,70 @@ private fun ToolStepDetail(trace: ChatToolTrace) {
             }
         }
         if (args.isNotBlank() && args != "{}") {
-            Text("参数", style = tokens.type.caption, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-            Text(
-                args,
-                style = processDetailStyle(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            ToolDetailTextBlock(label = "参数", text = args, onCopy = onCopy)
         }
-        Text("结果", style = tokens.type.caption, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-        Text(
-            when {
+        ToolDetailTextBlock(
+            label = "结果",
+            text = when {
                 trace.running -> "（还在跑…）"
                 else -> trace.result.trim().ifBlank { "（没有输出）" }
             },
-            style = processDetailStyle(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth(),
+            onCopy = onCopy,
+        )
+    }
+}
+
+/**
+ * E-28：工具详情里的一块长文本 —— 标题行带「复制 / 展开全文」，正文默认最多
+ * [TOOL_DETAIL_PREVIEW_LINES] 行。复制结果照实回报（空内容不会假装「已复制」）。
+ */
+@Composable
+private fun ToolDetailTextBlock(
+    label: String,
+    text: String,
+    onCopy: ((String) -> Boolean)?,
+) {
+    val tokens = LocalTrellisTokens.current
+    val long = remember(text) { toolDetailIsLong(text) }
+    var expanded by remember(text) { mutableStateOf(false) }
+    var note by remember(text) { mutableStateOf<String?>(null) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = tokens.type.caption,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+        )
+        Spacer(Modifier.weight(1f))
+        if (long) {
+            ChromeTextLink(
+                label = if (expanded) "收起" else "展开全文",
+                onClick = { expanded = !expanded },
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        if (onCopy != null) {
+            ChromeTextLink(
+                label = "复制",
+                onClick = { note = if (onCopy(text)) ChatCopy.copied else ChatCopy.nothingToCopy },
+            )
+        }
+    }
+    Text(
+        text,
+        style = processDetailStyle(),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = if (!long || expanded) Int.MAX_VALUE else TOOL_DETAIL_PREVIEW_LINES,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    note?.let {
+        Text(
+            it,
+            style = tokens.type.caption,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
         )
     }
 }
@@ -2533,6 +2603,9 @@ private fun StewardProposalCard(
     proposal: StewardProposal,
 ) {
     val decided = line.proposalState != ProposalState.Open
+    // E-25：点过「调整一下」之后这张卡进入「调整中」——不再挂三个可点动作，
+    // 免得用户重复点、以为没生效（草稿已经带到输入框了）。
+    val adjusting = !decided && line.id in runtime.adjustingProposalLineIds
     val tokens = LocalTrellisTokens.current
     Column(
         modifier = Modifier
@@ -2656,6 +2729,13 @@ private fun StewardProposalCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        } else if (adjusting) {
+            // E-25：草稿已经带进输入框（含建议标题），这里只说状态、不再给可点动作。
+            Text(
+                "调整中：已经把这条建议的标题带进输入框，补完后半句再发。",
+                style = tokens.type.meta,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ChromeButton(label = "一键采纳", onClick = { runtime.launchAdoptStewardProposal(line.id) })

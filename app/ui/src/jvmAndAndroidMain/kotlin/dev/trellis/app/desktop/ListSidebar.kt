@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -71,11 +72,13 @@ internal fun ListSidebar(
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val tokens = LocalTrellisTokens.current
     Column(
         modifier = modifier
             .width(ListSidebarState.width)
             .fillMaxHeight()
-            .padding(start = 14.dp, end = 10.dp),
+            // A-27：侧栏内边距走阶梯（14/10 → 12/8），与页面 16 的外留白区分开。
+            .padding(start = tokens.space.m, end = tokens.space.s),
     ) {
         // 表头拆两行：第一行「标题 + 计数 + 尾部动作（收起等）」，第二行放轻量动作。
         // 以前 5 个控件挤一行，220dp 最小宽度下「标题 / 新建 / 导入 / 收起」互相压（评审 D-22）。
@@ -92,7 +95,7 @@ internal fun ListSidebar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(tokens.space.s))
             Text(
                 count.toString(),
                 style = LocalTrellisTokens.current.type.meta,
@@ -120,11 +123,12 @@ internal fun ListSidebar(
                     modifier = Modifier
                         .clip(ControlShape)
                         .clickable(enabled = actionEnabled, onClick = onAction)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        // A-27：8/6 → 8/4（4 的倍数阶梯）。
+                        .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
                 )
             }
         } else {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(tokens.space.s))
         }
         content()
     }
@@ -179,7 +183,9 @@ internal fun Modifier.listRowSurface(selected: Boolean, hovered: Boolean): Modif
         else -> Color.Transparent
     }
     return this
-        .height(46.dp)
+        // A-30：46dp 是行高下限，不锁死 —— 大字号下标题+副标题两行会超过 46dp，
+        // 固定高度会把副标题裁掉；改 defaultMinSize 后行高只长不裁。
+        .defaultMinSize(minHeight = 46.dp)
         .clip(RoundedCornerShape(4.dp))
         .background(background)
 }

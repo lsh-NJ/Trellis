@@ -24,7 +24,7 @@ class SettingsAndPluginsR1Test {
         "sync",
         "plugins",
         "appearance",
-        "editor",
+        // R4 F-27：编辑器框架选择收进「高级 / 开发者」的兼容模式，不再占主列表一项。
         "daily-budget",
         "notifications",
         "shortcuts",
@@ -36,7 +36,7 @@ class SettingsAndPluginsR1Test {
     @Test
     fun settingsSectionsFollowTheRequiredOrder() {
         val actual = SETTINGS_ITEM_ORDER.filter { it in requiredOrder }
-        assertEquals(requiredOrder, actual, "设置区段顺序必须与 F-12 一致，且 12 个区段一个不能少")
+        assertEquals(requiredOrder, actual, "设置区段顺序必须与 F-12 一致，且区段一个不能少（R4 去掉了 editor）")
     }
 
     @Test

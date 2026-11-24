@@ -881,8 +881,16 @@ internal fun exportNoteMarkdown(note: KnowledgeNote): String {
         .firstOrNull { it.isNotEmpty() }
         ?.let { exportHeadingPattern.matchEntire(it) }
         ?.let { stripInlineMarkdown(it.groupValues[2]) }
+    // 评审 D-31：正文里只要已经有一级标题（不管是不是和笔记标题同名），就不再补一个 H1，
+    // 否则导出结果会出现两个 H1（页面标题 + 正文标题），目录层级也说不通。
+    val bodyHasLevelOneHeading = cleanBody.lineSequence()
+        .map { it.trim() }
+        .any { line ->
+            val match = exportHeadingPattern.matchEntire(line) ?: return@any false
+            match.groupValues[1].length == 1
+        }
     return buildString {
-        if (firstHeading != title) {
+        if (!bodyHasLevelOneHeading && firstHeading != title) {
             append("# ").append(title).append("\n\n")
         }
         append(cleanBody.trimEnd())

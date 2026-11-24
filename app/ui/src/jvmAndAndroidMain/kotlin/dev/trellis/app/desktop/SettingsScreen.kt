@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -56,9 +57,10 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trellis.ai.HttpLlmClient
@@ -96,6 +98,10 @@ import kotlinx.coroutines.withContext
  * 登录后 → 开启/关闭，状态一律读 runtime 真实状态；账号区只留身份 + 链接）；
  * 同步错误一块 [SyncErrorHint]（R0 F-03）；冲突账本在其下只读列出（F-10，见
  * [SyncConflictPanel]）；开发者「清除数据」收在「高级」下面、统一 danger 语义（F-15）。
+ *
+ * R4：外观七组从「凹陷底 + 发丝边框」的组卡改回整页统一的「区段 + 发丝线 + 小标题」
+ * 语言（F-26）；编辑器框架选择收进「高级 / 开发者」、改叫「兼容模式」并换成用户收益
+ * 文案（F-27）；因此 [SETTINGS_ITEM_ORDER] 里不再有 `editor` 一项。
  */
 @Composable
 fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
@@ -103,14 +109,16 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     // 所以列表状态提到这里（LazyColumn 的 state），chip 才拿得到滚动入口。
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val tokens = LocalTrellisTokens.current
 
     LazyColumn(
         modifier = modifier,
         state = listState,
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        // A-27：页面纵向节奏统一走 TokenSpace（16dp），不再用 20/24 这种散值。
+        verticalArrangement = Arrangement.spacedBy(tokens.space.l),
         // 页头上面留一点呼吸：设置页不是 flush 页，外壳已经给了 16dp 外边距，
         // 这里只补 header 与内容之间的节奏（R0 F-01：此前第一行直接是「模型 API」）。
-        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(top = tokens.space.xs, bottom = tokens.space.xl),
     ) {
         // 页头：六个一级页此前只有设置页没有标题，进页第一眼不知道自己在哪。
         // 语气与计划页一致——标题 + 一句说明；插件/诊断各给一个快捷 chip（F-12），
@@ -181,8 +189,6 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 
         item { AppearanceSection(runtime) }
 
-        item { EditorSection(runtime) }
-
         item { DailyBudgetSection(runtime) }
 
         // F-18：把原来分散在「笔记联动」和「管家」里的两个通知开关合并成一组；
@@ -212,6 +218,8 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
  * 以后往页面里插新区段时，必须同步改这里（jvmTest 有断言钉住顺序）。
  *
  * R2 F-05：页头下新增「分组跳转索引」项（key = `index`），所以它排在 header 之后。
+ * R4 F-27：编辑器框架选择收进「高级 / 开发者」的「兼容模式」，主列表不再占一项，
+ * 所以这里删掉 `editor`（跳转索引不指向它，其余 key 的相对顺序不变）。
  */
 internal val SETTINGS_ITEM_ORDER: List<String> = listOf(
     "header",
@@ -222,7 +230,6 @@ internal val SETTINGS_ITEM_ORDER: List<String> = listOf(
     "plugins",
     "plugin-settings",
     "appearance",
-    "editor",
     "daily-budget",
     "notifications",
     "shortcuts",
@@ -369,10 +376,16 @@ internal suspend fun saveLlmConfigChecked(
     }
 }
 
-/** 状态/提示共用的一行摘要：model @ host · key 尾号。 */
+/** 状态/提示共用的一行摘要：model @ host · key 尾号（本地服务没有 key，直接说清）。 */
 internal fun llmConfigSummary(config: LlmConfig): String {
     val host = config.endpoint.substringAfter("://").substringBefore('/')
-    return config.model + " @ " + host + " · key " + maskApiKey(config.apiKey)
+    // F-23：本地模型（Ollama 等）不需要 key，显示「key （空）」会让人以为配置缺了一块。
+    val keyPart = if (config.apiKey.isBlank()) {
+        "本地服务，无需 key"
+    } else {
+        "key " + maskApiKey(config.apiKey)
+    }
+    return config.model + " @ " + host + " · " + keyPart
 }
 
 /** 只露尾号：key 是密码，界面不该出现全文；短 key 连尾号也不给全。 */
@@ -585,7 +598,8 @@ private fun LlmConfigDialog(
             parsedConfig
         } else {
             val key = currentKey.orEmpty()
-            if (key.isBlank()) {
+            // F-23：本地服务的配置本来就没有 key，编辑地址/模型时不能因此被拦下。
+            if (key.isBlank() && !LlmImport.isLocalEndpoint(endpoint)) {
                 error = "llm.json 里没有可沿用的 key，请改用「重新导入」。"
                 return
             }
@@ -614,7 +628,8 @@ private fun LlmConfigDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (importMode) {
                     Text(
-                        "粘贴 API key，或服务商给的一整段配置。校验通过才会写进 llm.json。",
+                        "粘贴 API key，或服务商给的一整段配置。校验通过才会写进 llm.json。" +
+                            "本地模型（Ollama 等）不用 key，只贴地址就行。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -649,7 +664,11 @@ private fun LlmConfigDialog(
                 } else {
                     Text(
                         "只改地址与模型；key 沿用 llm.json 里已有的（" +
-                            maskApiKey(currentKey.orEmpty()) + "）。",
+                            if (currentKey.isNullOrBlank()) {
+                                "本地服务没有 key"
+                            } else {
+                                maskApiKey(currentKey.orEmpty())
+                            } + "）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -691,7 +710,14 @@ private fun LlmConfigDialog(
         confirmButton = {
             ChromeButton(
                 label = if (busy) "校验中…" else "校验并保存",
-                enabled = !busy && (if (importMode) raw.isNotBlank() else endpoint.isNotBlank() && model.isNotBlank()),
+                enabled = !busy && (
+                    if (importMode) {
+                        // F-23：选了本地预设时，不粘任何东西也可以（地址来自预设、key 可空）。
+                        raw.isNotBlank() || LlmImport.isLocalEndpoint(preset.endpoint)
+                    } else {
+                        endpoint.isNotBlank() && model.isNotBlank()
+                    }
+                    ),
                 onClick = { submit(force = false) },
             )
         },
@@ -811,6 +837,10 @@ private fun SyncSection(runtime: AppRuntime) {
                 }
             }
         }
+
+        // F-22：开启同步前先交代「传什么、传到哪、是否加密、关掉后远端数据怎么办」。
+        // 只写事实，不写营销句；HTTP / 文件夹两种传输的数据去向不同，分开说。
+        SettingsStatusLine(syncPrivacyNote(isHttp, config.baseUrl, config.remotePath))
 
         if (needsLogin) {
             // 第 1 步：先登录。未登录时不再显示地址/配置，避免「看起来已经能用」。
@@ -946,16 +976,34 @@ private fun SyncSection(runtime: AppRuntime) {
                             style = MaterialTheme.typography.bodySmall,
                         )
                     } else {
-                        OutlinedTextField(
-                            value = path,
-                            onValueChange = { path = it },
-                            singleLine = true,
+                        // F-21：不再要求用户手打绝对路径——桌面给目录选择器（AWT/Swing），
+                        // 手机没有等价 API（chooseDirectory 返回 null），回退成手输。
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("例如 /Users/you/TrellisSync") },
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChromeTextField(
+                                value = path,
+                                onValueChange = { path = it },
+                                placeholder = syncFolderPlaceholder(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            ChromeButton(
+                                label = "选择文件夹…",
+                                filled = false,
+                                onClick = {
+                                    // 系统面板是阻塞的：选完再回 UI 线程写状态即可。
+                                    HostPlatform.chooseDirectory("选择同步文件夹")?.let {
+                                        path = it.absolutePath
+                                    }
+                                },
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "两台设备填同一个目录即可。只同步知识库笔记与计划文档；清空地址并保存等于关闭同步。",
+                            "两台设备填同一个目录即可。只同步知识库笔记与计划文档；清空地址并保存等于关闭同步。" +
+                                if (!HostPlatform.isDesktop) " 手机上暂不支持选文件夹，请手输路径。" else "",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -979,6 +1027,41 @@ private fun SyncSection(runtime: AppRuntime) {
             },
         )
     }
+}
+
+/**
+ * F-22：同步区那句「数据去哪」的事实说明。
+ *
+ * 评审只要求说清三件事：传到哪、是否加密、账号之间怎么隔离（含「关掉同步后远端数据还在」）。
+ * 所以这里不写「安全可靠」这类形容词，只列可核对的事实：
+ * - HTTP：上传到内置服务器，按账号一个用户目录，走 HTTPS（传输加密，服务端存的是明文 Markdown）；
+ * - 文件夹：明文 Markdown 写进用户选的目录，是否加密取决于那块磁盘/网盘。
+ */
+internal fun syncPrivacyNote(isHttp: Boolean, baseUrl: String, remotePath: String): String =
+    if (isHttp) {
+        "会传到哪：只上传知识库笔记与计划文档（Markdown 明文）到 " + baseUrl +
+            " 上你这个账号自己的目录，传输走 HTTPS；服务端做的是账号隔离，不是端到端加密。" +
+            "会话、活动记录、模型 key 不上传。关闭同步不会删除服务器上已有的数据。"
+    } else {
+        "会传到哪：只把知识库笔记与计划文档以明文 Markdown 写进「" + remotePath.ifBlank { "所选目录" } +
+            "」；是否加密取决于这个目录所在的磁盘或网盘。会话、活动记录、模型 key 不会写进去。" +
+            "关闭同步不会删除目录里已有的文件。"
+    }
+
+/**
+ * F-21：文件夹同步的占位提示按平台给。
+ *
+ * 评审原话是「占位符是 macOS 路径」——Windows 用户看到 `/Users/you/...` 会以为要装 macOS。
+ * [osName] 可传，测试能钉住三条分支；手机没有选择器，直接说手输。
+ */
+internal fun syncFolderPlaceholder(
+    osName: String = System.getProperty("os.name").orEmpty(),
+    desktop: Boolean = HostPlatform.isDesktop,
+): String = when {
+    !desktop -> "输入同步文件夹的绝对路径（手机暂不支持选择文件夹）"
+    osName.startsWith("Mac") || osName.startsWith("Darwin") -> "例如 /Users/you/TrellisSync"
+    osName.startsWith("Windows") -> "例如 C:\\Users\\you\\TrellisSync"
+    else -> "例如 /home/you/TrellisSync"
 }
 
 /**
@@ -1028,6 +1111,30 @@ private fun SyncErrorBlock(hint: SyncErrorHint, running: Boolean, onRetry: () ->
 }
 
 /**
+ * F-29：账号页头状态。
+ *
+ * 只放「一眼认人」的信息：短显示名 + 角色。显示名过长就截断加省略号——页头状态栏
+ * 只有一行、最长 420dp，长名字以前会被直接吃掉尾巴且没有任何提示；完整显示名在
+ * 账号区正文里另外给一行，所以这里截断不丢信息。
+ */
+internal fun accountSectionStatus(displayName: String, admin: Boolean, maxChars: Int = 14): String {
+    val name = displayName.trim().ifBlank { "（无显示名）" }
+    val short = if (name.length <= maxChars) name else name.take(maxChars) + "…"
+    return short + " · " + if (admin) "管理员" else "用户"
+}
+
+/**
+ * F-20：登录/注册是否成功（决定关不关对话框）。
+ *
+ * 以前用 `startsWith("已")` 猜成功：失败信息只要以「已…」开头（例如「已验证失败」）
+ * 也会被当成成功关窗；这里只认 AppRuntime 真正会返回的两句成功文案。
+ */
+internal fun accountDialogSucceeded(note: String?): Boolean {
+    val text = note?.trim().orEmpty()
+    return text.startsWith("已登录") || text.startsWith("已注册并登录")
+}
+
+/**
  * 账号：登录/注册/退出，以及「我是谁」。
  *
  * F-09：以前这一区自带一套「同步：已绑定 / 未开启 / 地址不一致」判断，和下面
@@ -1043,8 +1150,10 @@ private fun AccountSection(runtime: AppRuntime, onOpenSync: () -> Unit) {
     var confirmLogout by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    // F-29：状态行不再把「显示名 + 角色」整句塞进页头（长显示名会被 420dp 截断）。
+    // 页头只留一个能一眼认人的短名 + 角色；完整显示名在正文里给。
     val status = account?.let {
-        it.displayName + " · " + if (it.role == UserRole.ADMIN) "管理员" else "用户"
+        accountSectionStatus(it.displayName, it.role == UserRole.ADMIN)
     } ?: "未登录"
 
     SettingsSection(
@@ -1064,6 +1173,10 @@ private fun AccountSection(runtime: AppRuntime, onOpenSync: () -> Unit) {
         } else {
             // F-09：身份只放用户名/显示名/角色；服务器归属与同步状态统一在「多端同步」区看。
             SettingsStatusLine("用户：" + account.username + "（" + account.userId + "）")
+            // F-29：页头状态里的显示名是截短版，完整版放正文，长名字不会丢信息。
+            if (account.displayName.isNotBlank()) {
+                SettingsStatusLine("显示名：" + account.displayName)
+            }
             Spacer(Modifier.height(2.dp))
             // 账号区只留身份 + 链接：同步开关/状态/错误统一在「多端同步」区看。
             ChromeTextLink("管理多端同步 →", onClick = onOpenSync)
@@ -1133,8 +1246,20 @@ private fun AccountLoginDialog(runtime: AppRuntime, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val loggedIn = runtime.account != null
 
+    /**
+     * F-20：关闭对话框的唯一出口。
+     *
+     * 三个问题一起收口：密码清空（不留在内存里、下次打开不预填）、错误清空
+     * （下次打开不该看到上次的「已登录/失败」）、以及**不**碰页面级提示。
+     */
+    fun close() {
+        password = ""
+        note = null
+        onDismiss()
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { close() },
         title = { Text(if (loggedIn) "切换账号" else "登录 / 注册") },
         text = {
             Column {
@@ -1201,14 +1326,18 @@ private fun AccountLoginDialog(runtime: AppRuntime, onDismiss: () -> Unit) {
                             runtime.registerAccount(serverUrl, gatewayToken, username, password, displayName, inviteCode)
                         }
                         busy = false
-                        // 成功（"已登录：…" / "已注册并登录：…"）才关窗；失败留在窗里改。
-                        if (note?.startsWith("已") == true) onDismiss()
+                        // F-20：只认真正的成功文案才关窗；失败留在窗里改，错误是这个对话框自己的状态。
+                        if (accountDialogSucceeded(note)) {
+                            password = ""
+                            note = null
+                            onDismiss()
+                        }
                     }
                 },
             ) { Text(if (mode == "login") "登录" else "注册") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = { close() }) { Text("取消") }
         },
     )
 }
@@ -1346,9 +1475,10 @@ private fun AppearanceSection(runtime: AppRuntime) {
 /**
  * 外观里的一组：小标题 + 横向选项。
  *
- * 每组用「凹陷底 + 发丝边框」圈成一块，和上面区段标题下的发丝线是同一套语言；
- * 组名加粗、用次级墨色，选项则是带边框的胶囊——名字是标签，选项是控件，
- * 一眼分得开。选项用 [FlowRow] 横排，窄窗自动换行。
+ * F-26：以前每组是一个「凹陷底 + 发丝边框」的组卡，而整页其它区段是「区段标题 + 发丝线」，
+ * 一页里并存两套容器语言。这里选择**统一成区段式**（而不是把整页改成组卡）：
+ * 设置页的扫读单位是「区段」，组卡会让外观区看起来像嵌了七个小页面，滚动时层级反而更乱；
+ * 现在组名用和 [SettingsSubLabel] 一致的小标题样式，选项直接横排，全页只有一层容器。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1357,24 +1487,14 @@ private fun AppearanceGroup(
     content: @Composable FlowRowScope.() -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
-    val shape = RoundedCornerShape(tokens.radius.card)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = tokens.space.s)
-            .clip(shape)
-            .background(tokens.colors.sunken.copy(alpha = 0.35f))
-            // 组卡也是卡片边界：读 outlineVariant（≥3:1）。以前用 rule 再乘 0.55 alpha，
-            // 实际只有约 1.2:1，七个组都看不出是一块独立的卡（A-01 余量）。
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(horizontal = tokens.space.m, vertical = tokens.space.s),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         Text(
             label,
             style = tokens.type.control.copy(fontWeight = FontWeight.SemiBold),
             color = tokens.colors.ink2,
+            // 与设置页其它小标题同一套左边距/上下节奏（TokenSpace）。
+            modifier = Modifier.padding(start = 6.dp, top = tokens.space.s, bottom = tokens.space.xs),
         )
-        Spacer(Modifier.height(tokens.space.s))
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
@@ -1463,66 +1583,85 @@ private fun fontScaleLabel(scale: Float): String = when (scale) {
 }
 
 /**
- * 编辑器：知识库正文用哪个编辑面。
+ * F-27：编辑器框架选择不再是主设置项。
  *
- * 2026-11-15 起默认「段落式」（WebView + Tiptap）：块级排版（段间距/代码块/表格）更接近成品。
- * 「单文本（Compose）」是退路：整篇一个输入框，Tab 缩进/自定义键位/AI 补全最全，但在等 WebView 补齐后删除。
- * 选择写进 `ui.json`（[UiPrefs.editorMode]），下次启动照旧。
+ * 它挪进「高级 / 开发者」并改叫「兼容模式」（用户收益：段落式排版出问题时用单文本兜底），
+ * 主列表因此少一项；`SETTINGS_ITEM_ORDER` 同步删掉 `editor`（跳转索引不指向它）。
  */
-@Composable
-private fun EditorSection(runtime: AppRuntime) {
-    val mode = runtime.uiPrefs.editorMode
-    var message by remember { mutableStateOf("") }
-    SettingsSection(
-        title = "编辑器",
-        status = editorModeLabel(mode),
-    ) {
-        SettingsChoiceRow(
-            label = editorModeLabel(MARKDOWN_EDITOR_COMPOSE),
-            selected = mode == MARKDOWN_EDITOR_COMPOSE,
-            onClick = { message = runtime.updateEditorMode(MARKDOWN_EDITOR_COMPOSE) },
-        )
-        SettingsChoiceRow(
-            label = editorModeLabel(MARKDOWN_EDITOR_WEBVIEW),
-            selected = mode == MARKDOWN_EDITOR_WEBVIEW,
-            onClick = { message = runtime.updateEditorMode(MARKDOWN_EDITOR_WEBVIEW) },
-        )
-        SettingsStatusLine("段落式（WebView）是默认编辑器；代码高亮/公式/AI 补全浮窗/自定义键位仍在补，暂可切「单文本」兜底。")
-        if (message.isNotBlank()) {
-            SettingsStatusLine(message, error = isRejectedNote(message))
-        }
-    }
-}
 
 /**
- * 「每天预计投入」。
+ * 「每日预计投入」。
  *
  * 只有一个数：这个数唯一的去处是建计划时的每周容量。
+ *
+ * F-28：以前只能按 ±15 分钟一格挪，想改到 90 得一格一格点，也没有「回到默认」。
+ * 现在三件事都能做：直接输入分钟数（回车/失焦生效，越界按 [StudyPrefs.normalized]
+ * 夹到 15–240）、保留 ±15 一格微调、以及一键恢复默认 60 分钟。
+ * 标题旁的旧状态行（「每天 N 分钟（一周约 M 小时）」）和下面的大数字重复，删掉。
  */
 @Composable
 private fun DailyBudgetSection(runtime: AppRuntime) {
     val prefs = runtime.studyPrefs
+    // 输入框草稿：只在「确认」时写盘，避免输入 9（想打 90）时被立刻夹成 15。
+    var draft by remember(prefs.dailyMinutes) { mutableStateOf(prefs.dailyMinutes.toString()) }
+    var note by remember { mutableStateOf<String?>(null) }
+
+    fun commit(raw: String) {
+        val minutes = raw.trim().toIntOrNull()
+        if (minutes == null) {
+            draft = prefs.dailyMinutes.toString()
+            note = "分钟数要填数字（" + MIN_DAILY_MINUTES + "–" + MAX_DAILY_MINUTES + "）。"
+            return
+        }
+        runtime.setDailyMinutes(minutes)
+        // 写盘后 StudyPrefs.normalized 可能改过值，草稿跟着真实值走。
+        draft = runtime.studyPrefs.dailyMinutes.toString()
+        note = null
+    }
+
     SettingsSection(
         title = "每日预计投入",
-        status = prefs.describe(),
+        status = null,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StepChip("−") { runtime.bumpDailyMinutes(-STEP_MINUTES) }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                prefs.dailyMinutes.toString(),
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.widthIn(min = 52.dp),
-                textAlign = TextAlign.Center,
+            ChromeTextField(
+                value = draft,
+                // 只收数字，最多 3 位（240 是上限）。
+                onValueChange = { draft = it.filter { c -> c.isDigit() }.take(3) },
+                placeholder = DEFAULT_DAILY_MINUTES.toString(),
+                modifier = Modifier
+                    .width(72.dp)
+                    .onFocusChanged { if (!it.isFocused) commit(draft) }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                            commit(draft)
+                            true
+                        } else {
+                            false
+                        }
+                    },
             )
-            Text(" 分钟 / 天", style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.width(10.dp))
+            Text("分钟 / 天", style = MaterialTheme.typography.labelMedium)
             StepChip("+") { runtime.bumpDailyMinutes(STEP_MINUTES) }
+            ChromeTextLink(
+                "恢复默认",
+                onClick = {
+                    runtime.setDailyMinutes(DEFAULT_DAILY_MINUTES)
+                    draft = runtime.studyPrefs.dailyMinutes.toString()
+                    note = null
+                },
+            )
         }
-        SettingsStatusLine("可调范围 " + MIN_DAILY_MINUTES + "–" + MAX_DAILY_MINUTES + " 分钟")
+        SettingsStatusLine(
+            "可调范围 " + MIN_DAILY_MINUTES + "–" + MAX_DAILY_MINUTES + " 分钟；这个数只影响建学习计划时的每周容量。" +
+                if (prefs.dailyMinutes == DEFAULT_DAILY_MINUTES) "" else "（默认 " + DEFAULT_DAILY_MINUTES + " 分钟）",
+        )
+        note?.let { SettingsStatusLine(it, error = true) }
     }
 }
 
@@ -1823,11 +1962,9 @@ private fun AdvancedSection(runtime: AppRuntime) {
     var dirNote by remember { mutableStateOf<String?>(null) }
     SettingsSection(
         title = "高级 / 开发者",
-        status = when {
-            forced -> "调试模式：已开（环境变量）"
-            on -> "调试模式：已开"
-            else -> "调试模式：已关"
-        },
+        // F-29：调试模式开没开，下面两行选项本身就写着；只有「被环境变量强制开启」是
+        // 控件里看不出来的信息，才占用页头状态。
+        status = if (forced) "调试模式被环境变量强制开启" else null,
     ) {
         SettingsSubLabel("数据")
         Row(
@@ -1850,6 +1987,29 @@ private fun AdvancedSection(runtime: AppRuntime) {
         }
         SettingsStatusLine("数据目录：" + runtime.home.absolutePath + "（备份、迁移、看日志都从这里进）")
         dirNote?.let { SettingsStatusLine(it) }
+
+        // F-27：编辑器框架选择从主列表收进这里，改叫「兼容模式」，文案说用户收益
+        // （段落式排版好看/接近成品；出问题时用单文本兜底），不再写「WebView 还在补 X/Y/Z」的发布说明。
+        Spacer(Modifier.height(6.dp))
+        SettingsSubLabel("编辑器兼容模式")
+        val editorMode = runtime.uiPrefs.editorMode
+        SettingsChoiceRow(
+            "关闭（默认：段落式排版）",
+            selected = editorMode != MARKDOWN_EDITOR_COMPOSE,
+        ) {
+            message = runtime.updateEditorMode(MARKDOWN_EDITOR_WEBVIEW)
+        }
+        SettingsChoiceRow(
+            "打开（单文本编辑器）",
+            selected = editorMode == MARKDOWN_EDITOR_COMPOSE,
+        ) {
+            message = runtime.updateEditorMode(MARKDOWN_EDITOR_COMPOSE)
+        }
+        SettingsStatusLine(
+            "段落式排版更接近成品（段间距、代码块、表格都按成品显示）；" +
+                "个别机器上出现白屏、工具栏点不动或快捷键失灵时，打开兼容模式用单文本编辑器——" +
+                "它支持自定义快捷键与 Tab 补全。",
+        )
 
         Spacer(Modifier.height(6.dp))
         SettingsSubLabel("调试模式")
@@ -2017,6 +2177,93 @@ internal val AUTO_ADOPT_LIMIT_CHOICES: List<Int> = listOf(0, 1, 3, 5, 10)
 internal fun clampAutoAdoptDailyLimit(raw: Int): Int = raw.coerceIn(0, 10)
 
 /**
+ * F-34：管家时间输入。
+ *
+ * 底层 `steward/settings.json` 的 `morningTime` / `eveningTime` 本来就是任意 `HH:mm`，
+ * 只是界面一直只给 4/5 个固定胶囊。这里保留胶囊当「常用值」，另给一行自定义输入：
+ * 填 `HH:mm` 回车或点「用这个时间」生效，非法输入就地标红，不写盘。
+ *
+ * 抽成纯函数是为了能测（[parseStewardTimeInput]）：写坏了不落盘，退出后仍回到原值。
+ */
+internal fun parseStewardTimeInput(raw: String): String? {
+    val match = Regex("""^(\d{1,2}):(\d{2})$""").matchEntire(raw.trim()) ?: return null
+    val hour = match.groupValues[1].toIntOrNull() ?: return null
+    val minute = match.groupValues[2].toIntOrNull() ?: return null
+    if (hour !in 0..23 || minute !in 0..59) return null
+    return "%02d:%02d".format(hour, minute)
+}
+
+/** 一组礼物时间：常用值胶囊 + 「关」+ 自定义 `HH:mm` 输入。 */
+@Composable
+private fun StewardTimeRow(
+    title: String,
+    presets: List<String>,
+    enabled: Boolean,
+    time: String,
+    onPick: (String) -> Unit,
+    onOff: () -> Unit,
+) {
+    var draft by remember(time) { mutableStateOf(time) }
+    var invalid by remember { mutableStateOf(false) }
+
+    fun applyDraft() {
+        val parsed = parseStewardTimeInput(draft)
+        if (parsed == null) {
+            invalid = true
+        } else {
+            invalid = false
+            draft = parsed
+            onPick(parsed)
+        }
+    }
+
+    SettingsSubLabel(title)
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (preset in presets) {
+            EditorChip(
+                label = preset,
+                active = enabled && time == preset,
+                onClick = { draft = preset; invalid = false; onPick(preset) },
+            )
+        }
+        EditorChip(label = "关", active = !enabled, onClick = { invalid = false; onOff() })
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ChromeTextField(
+            value = draft,
+            onValueChange = { draft = it; invalid = false },
+            placeholder = "HH:mm",
+            modifier = Modifier
+                .width(88.dp)
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                        applyDraft()
+                        true
+                    } else {
+                        false
+                    }
+                },
+        )
+        ChromeTextLink("用这个时间", onClick = { applyDraft() })
+        if (invalid) {
+            Text(
+                "要写成 HH:mm，例如 08:15",
+                style = LocalTrellisTokens.current.type.meta,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+/**
  * 管家：早晚两次主动问候的时间、自动采纳与每日上限、每周自动排周计划。
  *
  * 不摆「开关 AI」这种大词 —— 关掉某个仪式就是关掉那一条消息；通知开关
@@ -2026,60 +2273,31 @@ internal fun clampAutoAdoptDailyLimit(raw: Int): Int = raw.coerceIn(0, 10)
 @Composable
 private fun StewardSection(runtime: AppRuntime) {
     val settings = runtime.stewardSettings
-    val status = buildString {
-        append(if (settings.morningEnabled) "晨 " + settings.morningTime else "晨 关")
-        append(" · ")
-        append(if (settings.eveningEnabled) "晚 " + settings.eveningTime else "晚 关")
-    }
-    SettingsSection(title = "管家", status = status) {
-        SettingsSubLabel("晨间问候")
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            for (time in listOf("07:30", "08:00", "08:30", "09:00", "10:00")) {
-                EditorChip(
-                    label = time,
-                    active = settings.morningEnabled && settings.morningTime == time,
-                    onClick = {
-                        runtime.updateStewardSettings(
-                            settings.copy(morningEnabled = true, morningTime = time),
-                        )
-                    },
-                )
-            }
-            EditorChip(
-                label = "关",
-                active = !settings.morningEnabled,
-                onClick = { runtime.updateStewardSettings(settings.copy(morningEnabled = false)) },
-            )
-        }
+    // F-29：页头状态不再重复两组胶囊里已经写着的「晨 xx:xx · 晚 xx:xx」。
+    SettingsSection(title = "管家") {
+        // F-34：固定胶囊只是常用值，底层支持任意 HH:mm——两组都补「自定义」输入行。
+        StewardTimeRow(
+            title = "晨间问候",
+            presets = listOf("07:30", "08:00", "08:30", "09:00", "10:00"),
+            enabled = settings.morningEnabled,
+            time = settings.morningTime,
+            onPick = { time ->
+                runtime.updateStewardSettings(settings.copy(morningEnabled = true, morningTime = time))
+            },
+            onOff = { runtime.updateStewardSettings(settings.copy(morningEnabled = false)) },
+        )
 
         Spacer(Modifier.height(6.dp))
-        SettingsSubLabel("晚间收尾")
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            for (time in listOf("21:30", "22:00", "22:30", "23:00")) {
-                EditorChip(
-                    label = time,
-                    active = settings.eveningEnabled && settings.eveningTime == time,
-                    onClick = {
-                        runtime.updateStewardSettings(
-                            settings.copy(eveningEnabled = true, eveningTime = time),
-                        )
-                    },
-                )
-            }
-            EditorChip(
-                label = "关",
-                active = !settings.eveningEnabled,
-                onClick = { runtime.updateStewardSettings(settings.copy(eveningEnabled = false)) },
-            )
-        }
+        StewardTimeRow(
+            title = "晚间收尾",
+            presets = listOf("21:30", "22:00", "22:30", "23:00"),
+            enabled = settings.eveningEnabled,
+            time = settings.eveningTime,
+            onPick = { time ->
+                runtime.updateStewardSettings(settings.copy(eveningEnabled = true, eveningTime = time))
+            },
+            onOff = { runtime.updateStewardSettings(settings.copy(eveningEnabled = false)) },
+        )
 
         Spacer(Modifier.height(6.dp))
         SettingsSubLabel("自动采纳")
@@ -2218,13 +2436,29 @@ private fun SettingsSection(
         // 以前用图表区的 dataMuted：浅色主题下 12sp 灰字只有 2.99:1，17 段标题几乎看不清（R0 F-01）。
         ChromeSectionHeader(title) {
             if (status != null) {
+                // F-29：页头状态最多一行、最长 420dp，长账号名/长模型名会被省略号吃掉。
+                // 鼠标悬停时放宽到 3 行把全文露出来（不弹浮层：设置页在全站最外层，
+                // 且 Popup 在部分平台会盖不住 WebView 之类的重量级面板）。
+                var hovered by remember(status) { mutableStateOf(false) }
                 Text(
                     status,
                     style = tokens.type.meta,
                     color = tokens.colors.ink3,
-                    maxLines = 1,
+                    maxLines = if (hovered) 3 else 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 420.dp),
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .pointerInput(status) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    when (awaitPointerEvent().type) {
+                                        PointerEventType.Enter -> hovered = true
+                                        PointerEventType.Exit -> hovered = false
+                                        else -> Unit
+                                    }
+                                }
+                            }
+                        },
                 )
             }
             if (action != null) {
@@ -2333,11 +2567,14 @@ private fun DevDataSection(runtime: AppRuntime) {
     val wipeScope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<WipeScope?>(null) }
     var typed by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf<String?>(null) }
+    // F-24：结果分两类显示——删掉了多少（摘要），以及哪些没删掉/为什么（单独一块红字）。
+    // 以前把失败原因拼进同一行，读起来像是「文件列表里多了一项」。
+    var headline by remember { mutableStateOf<String?>(null) }
+    var failures by remember { mutableStateOf<List<String>>(emptyList()) }
 
     SettingsSection(
         title = "危险区 · 清除数据（开发者）",
-        status = note ?: "不可恢复",
+        status = headline ?: "不可恢复",
     ) {
         DangerGroup {
             SettingsStatusLine(
@@ -2381,6 +2618,12 @@ private fun DevDataSection(runtime: AppRuntime) {
                     "activity 下的分类与同步设置。全部清空后建议重启应用。",
             )
         }
+        // 结果摘要 → 失败明细（分开渲染；失败项每条一行，不再塞进「删了 N 项」后面）。
+        headline?.let { SettingsStatusLine(it, error = failures.isNotEmpty()) }
+        if (failures.isNotEmpty()) {
+            SettingsSubLabel("没删掉的部分")
+            failures.forEach { reason -> SettingsStatusLine(reason, error = true) }
+        }
     }
 
     val scope = pending
@@ -2399,7 +2642,10 @@ private fun DevDataSection(runtime: AppRuntime) {
                         },
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text(DataWipe.targets(runtime.home, scope).joinToString("\n") { it.relativeOrName() })
+                    // F-24：不再列原始相对路径（plans/plan.db.bak-…），改成人能读的类别名。
+                    for (label in wipeTargetLabels(runtime.home, DataWipe.targets(runtime.home, scope))) {
+                        Text("· " + label)
+                    }
                     if (scope == WipeScope.All) {
                         Spacer(Modifier.height(8.dp))
                         Text("保留 " + DataWipe.preservedPaths(runtime.home, scope).joinToString("、"))
@@ -2423,11 +2669,8 @@ private fun DevDataSection(runtime: AppRuntime) {
                     onClick = {
                         wipeScope.launch {
                             val result = runtime.clearData(scope)
-                            note = if (result.ok) {
-                                "已删除 " + result.deleted.size + " 项"
-                            } else {
-                                "删了 " + result.deleted.size + " 项，失败 " + result.failed.size + " 项：" + result.failed.joinToString("、")
-                            }
+                            headline = wipeResultHeadline(result)
+                            failures = result.failed
                             pending = null
                             typed = ""
                         }
@@ -2439,6 +2682,49 @@ private fun DevDataSection(runtime: AppRuntime) {
             },
         )
     }
+}
+
+/**
+ * F-24：清空数据的目标 → 人能读的类别名。
+ *
+ * 确认框以前直接列 `plans/plan.db.bak-20261123`、`knowledge/graph.cache.json` 这种相对路径，
+ * 用户没法判断「这到底会删什么」。这里按 [DataWipe] 的固定目标表给中文名；
+ * 拿不到对应名字时只显示文件名（不再整条路径），至少不露出内部目录结构。
+ */
+internal fun wipeTargetLabel(relativePath: String): String {
+    val path = relativePath.trim().replace('\\', '/').trimEnd('/')
+    return when {
+        path.startsWith("plans/plan.db") -> "学习计划库（含备份）"
+        path == "plans/docs" -> "计划文档"
+        path == "plans/categories.json" -> "计划分类"
+        path == "plans/sessions.json" -> "计划与周计划会话的绑定"
+        path == "plans/auto-completions.json" -> "自动完成记录"
+        path == "chat" -> "会话记录"
+        path == "steward/digests" -> "管家每日摘要"
+        path == "steward/memory.jsonl" -> "管家记忆"
+        path == "steward/checkpoints.json" -> "管家仪式记录"
+        path == "knowledge/notes" -> "知识库笔记"
+        path == "knowledge/concepts.json" -> "概念库"
+        path == "knowledge/graph.user.json" -> "知识网络（手动整理的部分）"
+        path == "knowledge/graph.cache.json" -> "知识网络 AI 建议缓存"
+        path.startsWith("activity/activity.db") -> "活动记录与任务归因（含备份）"
+        path == "exams/attempts.jsonl" -> "练习作答记录"
+        else -> path.substringAfterLast('/')
+    }
+}
+
+/** [wipeTargetLabel] 的批量版：按类别去重（`plan.db` 与它的 5 个备份只算一行）。 */
+internal fun wipeTargetLabels(home: java.io.File, targets: List<java.io.File>): List<String> =
+    targets.map {
+        // 正常都在 home 下；越界（理论上不会）就退回文件名，绝不抛异常把确认框弄坏。
+        wipeTargetLabel(runCatching { it.relativeTo(home).path }.getOrDefault(it.name))
+    }.distinct()
+
+/** F-24：清空结果摘要。只报数量，失败原因由界面单独一块列。 */
+internal fun wipeResultHeadline(result: WipeResult): String = when {
+    result.failed.isEmpty() -> "已删除 " + result.deleted.size + " 项"
+    result.deleted.isEmpty() -> "什么也没删掉（" + result.failed.size + " 项没删成）"
+    else -> "已删除 " + result.deleted.size + " 项；另有 " + result.failed.size + " 项没删掉"
 }
 
 /**
@@ -2458,7 +2744,8 @@ private fun DangerGroup(content: @Composable ColumnScope.() -> Unit) {
             .clip(shape)
             .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.18f))
             .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f), shape)
-            .padding(horizontal = tokens.space.m, vertical = tokens.space.s),
+            // A-27：卡片内边距统一到 TokenSpace（16），不再和别处 12/18 混用。
+            .padding(horizontal = tokens.space.l, vertical = tokens.space.m),
         verticalArrangement = Arrangement.spacedBy(2.dp),
         content = content,
     )

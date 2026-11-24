@@ -103,7 +103,8 @@ internal fun KnowledgeGraphLeftPanel(
                 color = extra.dataMuted,
             )
             ChromeTextLink(
-                if (aiBusy) "✦ AI 整理中…" else "✦ AI 整理分类",
+                // 评审 D-34：全站统一叫「AI 整理」（这里只做分类，但不再另起「AI 整理分类」这种第三写法）。
+                if (aiBusy) "✦ AI 整理中…" else "✦ AI 整理",
                 onClick = onAiOrganize,
                 enabled = aiEnabled && !aiBusy,
             )
@@ -382,7 +383,7 @@ internal fun KnowledgeGraphSuggestionPanel(
             Text(message, style = tokens.type.meta, color = extra.warning)
         }
         if (pending.isEmpty) {
-            KnowledgeHint("暂时没有待确认建议。AI 建议会在整理笔记或点「AI 整理分类」后出现；确认前不会改分类树。")
+            KnowledgeHint("暂时没有待确认建议。AI 建议会在整理笔记或点「AI 整理」后出现；确认前不会改分类树。")
         } else {
             if (pending.categories.isNotEmpty()) {
                 GraphSectionLabel("归类建议（${pending.categories.size}）")

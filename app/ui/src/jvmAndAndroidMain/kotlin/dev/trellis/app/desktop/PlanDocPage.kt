@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -214,12 +215,19 @@ private fun PlanDocPreview(
                 }
             }
             ListSidebarSplitter()
-            // 正文：和笔记页同一套缩进 —— 左 18dp；右栏可见时不留右边距（右栏自己贴窗口右边界）。
+            // 评审 D-30：正文列和笔记页同一档（1120dp）限宽居中；本页也是 flush 页，
+            // 左栏仍贴导航栏，窄窗下正文照旧吃满剩余宽度。
+            Box(Modifier.weight(1f).fillMaxHeight()) {
             Column(
-                Modifier.weight(1f).fillMaxHeight().padding(
-                    start = 18.dp,
-                    end = if (MarkdownSidebarState.visible) 0.dp else 4.dp,
-                ),
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .widthIn(max = PrimaryPageContentMaxWidthDp.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .padding(
+                        start = 18.dp,
+                        end = if (MarkdownSidebarState.visible) 0.dp else 4.dp,
+                    ),
             ) {
                 Box(
                     Modifier
@@ -251,6 +259,7 @@ private fun PlanDocPreview(
                         }
                     }
                 }
+            }
             }
             // 右栏：只有目录（计划文档没有概念，也没有 AI 整理）；收起态留一条窄边，和笔记页一致。
             val showSidebar = MarkdownSidebarState.visible
@@ -290,7 +299,6 @@ private fun PlanDocPreview(
                         },
                         onExpandAll = { collapsedOutline = emptySet() },
                         onJump = { item -> jumpTo(item) },
-                        onHide = { MarkdownSidebarState.visible = false },
                     )
                 }
             } else {

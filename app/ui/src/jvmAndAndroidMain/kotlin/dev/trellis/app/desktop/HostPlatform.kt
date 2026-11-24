@@ -77,6 +77,18 @@ expect object HostPlatform {
     fun choosePluginArchive(): File?
 
     /**
+     * 让用户选一个**文件夹**（文件夹同步的远端目录）。
+     *
+     * 桌面弹系统目录选择器；手机没有等价的同步 API（SAF 要 `ActivityResult`），返回 null，
+     * 界面回退成手输路径。之所以和 [chooseExportFile]/[chooseImportFiles] 分开：
+     * 那两个选的是文件，AWT 的 `FileDialog` 在多数平台上选不了目录。
+     */
+    fun chooseDirectory(title: String): File?
+
+    /** 到点/需要提醒时的一声短音；平台不支持就静默（C-25）。 */
+    fun beep()
+
+    /**
      * 「这里可以拖动」的指针图标。
      *
      * 桌面是左右箭头，手机没有 hover 这回事（返回默认图标）。

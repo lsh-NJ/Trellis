@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Row
@@ -116,18 +117,54 @@ internal fun planWeeklyPixelTasks(
     }
 }
 
+// C-18：像素条的宽度天花板。9dp 单元 + 3dp 缝，排得越宽图例被挤得越狠，所以窄窗下先降行数、
+// 再隐藏图例，别让图例被压成一条缝。
+internal const val PixelUnitDp = 9
+internal const val PixelGapDp = 3
+
+/** 右侧「N / M px · k 件」与图例至少要占的宽度（宽窗）。 */
+private const val PixelSideReserveDp = 250f
+
+/** 窄窗下只留右侧百分比时，给百分比与间距的占位。 */
+private const val PixelSideReserveCompactDp = 96f
+
+/** 窄于此宽度不再画图例，只留进度百分比（C-18：图例可折叠）。 */
+internal const val PixelLegendMinWidthDp = 560f
+
+/** C-18：这个宽度下还放得下图例吗。 */
+internal fun pixelLegendVisible(availableWidthDp: Float): Boolean =
+    availableWidthDp >= PixelLegendMinWidthDp
+
+/** C-18：给定可用宽度，像素条最多铺几个单元（先扣掉右侧文字/图例的占位）。 */
+internal fun pixelMaxUnitsForWidth(availableWidthDp: Float, showLegend: Boolean): Int {
+    val reserve = if (showLegend) PixelSideReserveDp else PixelSideReserveCompactDp
+    val usable = (availableWidthDp - reserve).coerceAtLeast(PixelUnitDp.toFloat())
+    return ((usable + PixelGapDp) / (PixelUnitDp + PixelGapDp)).toInt().coerceAtLeast(1)
+}
+
 /**
  * 周条优先用两行：它更像进度条，宽度也可以自然拉长。
  * 两行无解时退回紧凑模式（最多三行）。
+ *
+ * C-18：[maxUnits] 是当前宽度能铺下的最大格数（见 [pixelMaxUnitsForWidth]）；
+ * 两行放不下就先试三行，还是放不下才回退到原来的无上限方案
+ * （宁可挤一点，也不让整块进度消失）。
  */
-internal fun packWeeklyPixelTasks(tasks: List<PlanWeeklyPixelTask>): PixelPacking? {
+internal fun packWeeklyPixelTasks(
+    tasks: List<PlanWeeklyPixelTask>,
+    maxUnits: Int = Int.MAX_VALUE,
+): PixelPacking? {
     if (tasks.isEmpty()) return null
     val weights = tasks.map { it.weight }
-    return packPixelTasks(weights, rows = 2)
-        ?: packPixelTasksCompact(weights, maxRows = 3)
+    val candidates = sequenceOf(
+        packPixelTasks(weights, rows = 2),
+        packPixelTasksCompact(weights, maxRows = 3),
         // 极少数顺序约束把可行解堵死时，宁可牺牲“严格从左到右”，也别让整块进度消失。
-        ?: packPixelTasks(weights, rows = 3, keepSequence = false)
-        ?: packPixelTasks(weights, rows = 2, keepSequence = false)
+        packPixelTasks(weights, rows = 3, keepSequence = false),
+        packPixelTasks(weights, rows = 2, keepSequence = false),
+    ).filterNotNull()
+    if (maxUnits == Int.MAX_VALUE) return candidates.firstOrNull()
+    return candidates.firstOrNull { it.width <= maxUnits } ?: candidates.firstOrNull()
 }
 
 @Composable
@@ -136,145 +173,155 @@ internal fun PlanWeeklyPixelProgress(
     modifier: Modifier = Modifier,
 ) {
     if (tasks.isEmpty()) return
-    val packing = remember(tasks) { packWeeklyPixelTasks(tasks) } ?: return
-    val tokens = LocalTrellisTokens.current
-    val doneUnits = tasks.filter { it.state == PlanWeeklyPixelState.DONE }.sumOf { it.weight }
-    val totalUnits = tasks.sumOf { it.weight }
-    val doneTasks = tasks.count { it.state == PlanWeeklyPixelState.DONE }
-    val percent = if (totalUnits > 0) (doneUnits * 100f / totalUnits).roundToInt() else 0
-    val doneColor = tokens.colors.accent
-    // C-17：「下一件」用 accent 的浅一档，不再用警告色——它只是「接下来做这个」，不是问题。
-    val nextColor = tokens.colors.accent.copy(alpha = 0.55f)
-    val todoColor = tokens.colors.ruleStrong.copy(alpha = 0.30f)
-    val shape = RoundedCornerShape(tokens.radius.control)
-    // 任务内部连接、外轮廓和凹角都在一个 Path 里完成；这里不画单元边框。
-    val unit = 9.dp
-    val gap = 3.dp
-    val radius = 2.dp
-    val boardWidth = unit * packing.width + gap * (packing.width - 1).coerceAtLeast(0)
-    val boardHeight = unit * packing.height + gap * (packing.height - 1).coerceAtLeast(0)
-    // C-17：9dp 格子纯装饰、不可交互；这里把指针位置换算成格子 → 任务，悬停时在右侧显示标题。
-    var hoveredIndex by remember(tasks) { mutableStateOf(-1) }
-    val pitchPx = with(LocalDensity.current) { (unit + gap).toPx() }
-    val hovered = tasks.getOrNull(hoveredIndex)
+    // C-18：先量出这一行实际有多宽，再决定像素条能铺多宽、图例要不要折叠。
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val availableWidthDp = maxWidth.value
+        val showLegend = pixelLegendVisible(availableWidthDp)
+        val maxUnits = pixelMaxUnitsForWidth(availableWidthDp, showLegend)
+        val packing = remember(tasks, maxUnits) { packWeeklyPixelTasks(tasks, maxUnits) }
+            ?: return@BoxWithConstraints
+        val tokens = LocalTrellisTokens.current
+        val doneUnits = tasks.filter { it.state == PlanWeeklyPixelState.DONE }.sumOf { it.weight }
+        val totalUnits = tasks.sumOf { it.weight }
+        val doneTasks = tasks.count { it.state == PlanWeeklyPixelState.DONE }
+        val percent = if (totalUnits > 0) (doneUnits * 100f / totalUnits).roundToInt() else 0
+        val doneColor = tokens.colors.accent
+        // C-17：「下一件」用 accent 的浅一档，不再用警告色——它只是「接下来做这个」，不是问题。
+        val nextColor = tokens.colors.accent.copy(alpha = 0.55f)
+        val todoColor = tokens.colors.ruleStrong.copy(alpha = 0.30f)
+        val shape = RoundedCornerShape(tokens.radius.control)
+        // 任务内部连接、外轮廓和凹角都在一个 Path 里完成；这里不画单元边框。
+        val unit = PixelUnitDp.dp
+        val gap = PixelGapDp.dp
+        val radius = 2.dp
+        val boardWidth = unit * packing.width + gap * (packing.width - 1).coerceAtLeast(0)
+        val boardHeight = unit * packing.height + gap * (packing.height - 1).coerceAtLeast(0)
+        // C-17：9dp 格子纯装饰、不可交互；这里把指针位置换算成格子 → 任务，悬停时在右侧显示标题。
+        var hoveredIndex by remember(tasks) { mutableStateOf(-1) }
+        val pitchPx = with(LocalDensity.current) { (unit + gap).toPx() }
+        val hovered = tasks.getOrNull(hoveredIndex)
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(tokens.space.m),
-    ) {
-        Box(
-            modifier = Modifier
-                .background(tokens.colors.sunken.copy(alpha = 0.36f), shape)
-                .border(1.dp, tokens.colors.rule, shape)
-                .padding(7.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(tokens.space.m),
         ) {
-            Canvas(
+            Box(
                 modifier = Modifier
-                    .size(boardWidth, boardHeight)
-                    .pointerInput(packing, pitchPx) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                when (event.type) {
-                                    PointerEventType.Move, PointerEventType.Enter -> {
-                                        val position = event.changes.firstOrNull()?.position
-                                        if (position != null) {
-                                            val cell = PixelCell(
-                                                (position.x / pitchPx).toInt(),
-                                                (position.y / pitchPx).toInt(),
-                                            )
-                                            hoveredIndex = packing.placements
-                                                .indexOfFirst { cell in it.cells }
+                    .background(tokens.colors.sunken.copy(alpha = 0.36f), shape)
+                    .border(1.dp, tokens.colors.rule, shape)
+                    .padding(7.dp),
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .size(boardWidth, boardHeight)
+                        .pointerInput(packing, pitchPx) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    when (event.type) {
+                                        PointerEventType.Move, PointerEventType.Enter -> {
+                                            val position = event.changes.firstOrNull()?.position
+                                            if (position != null) {
+                                                val cell = PixelCell(
+                                                    (position.x / pitchPx).toInt(),
+                                                    (position.y / pitchPx).toInt(),
+                                                )
+                                                hoveredIndex = packing.placements
+                                                    .indexOfFirst { cell in it.cells }
+                                            }
                                         }
+                                        PointerEventType.Exit -> hoveredIndex = -1
                                     }
-                                    PointerEventType.Exit -> hoveredIndex = -1
                                 }
                             }
                         }
-                    }
-                    .semantics {
-                        contentDescription = "本周像素进度：完成 $doneUnits / $totalUnits 像素，" +
-                            "$doneTasks / ${tasks.size} 件任务"
-                    },
-            ) {
-                val unitPx = unit.toPx()
-                val gapPx = gap.toPx()
-                val radiusPx = radius.toPx()
-                packing.placements.forEach { placement ->
-                    val color = when (tasks[placement.taskIndex].state) {
-                        PlanWeeklyPixelState.DONE -> doneColor
-                        PlanWeeklyPixelState.NEXT -> nextColor
-                        PlanWeeklyPixelState.TODO -> todoColor
-                    }
-                    drawPath(
-                        path = roundedTaskPath(placement.cells, unitPx, gapPx, radiusPx),
-                        color = color,
-                    )
-                }
-            }
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "本周像素",
-                    style = tokens.type.control,
-                    color = tokens.colors.ink2,
-                )
-                Spacer(Modifier.width(tokens.space.s))
-                Text(
-                    "$doneUnits / $totalUnits px",
-                    style = tokens.type.meta,
-                    fontFamily = AppFonts.mono,
-                    color = tokens.colors.ink,
-                )
-                Text(
-                    "  ·  $doneTasks / ${tasks.size} 件",
-                    style = tokens.type.meta,
-                    color = tokens.colors.ink2,
-                )
-            }
-            // 图例行常驻；鼠标停在某块像素上时，这一行改显示那一件的标题（C-17）。
-            // 固定高度，悬停切换不会把卡片高度撑来撑去。
-            Box(Modifier.height(18.dp), contentAlignment = Alignment.CenterStart) {
-                if (hovered != null) {
-                    Text(
-                        "「" + hovered.title + "」 · " + approxMinutesLabel(hovered.minutes),
-                        style = tokens.type.caption,
-                        color = tokens.colors.ink2,
-                        maxLines = 1,
-                    )
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
-                    ) {
-                        WeekPixelLegendDot(doneColor)
-                        Text("完成", style = tokens.type.caption, color = tokens.colors.ink3)
-                        WeekPixelLegendDot(nextColor)
-                        Text("下一件", style = tokens.type.caption, color = tokens.colors.ink3)
-                        WeekPixelLegendDot(todoColor)
-                        Text("待做", style = tokens.type.caption, color = tokens.colors.ink3)
-                        Text(
-                            "小1 · 中2 · 大3",
-                            style = tokens.type.caption,
-                            color = tokens.colors.ink3,
-                            modifier = Modifier.padding(start = 4.dp),
+                        .semantics {
+                            contentDescription = "本周像素进度：完成 $doneUnits / $totalUnits 像素，" +
+                                "$doneTasks / ${tasks.size} 件任务"
+                        },
+                ) {
+                    val unitPx = unit.toPx()
+                    val gapPx = gap.toPx()
+                    val radiusPx = radius.toPx()
+                    packing.placements.forEach { placement ->
+                        val color = when (tasks[placement.taskIndex].state) {
+                            PlanWeeklyPixelState.DONE -> doneColor
+                            PlanWeeklyPixelState.NEXT -> nextColor
+                            PlanWeeklyPixelState.TODO -> todoColor
+                        }
+                        drawPath(
+                            path = roundedTaskPath(placement.cells, unitPx, gapPx, radiusPx),
+                            color = color,
                         )
                     }
                 }
             }
+            // C-18：窄窗下整块图例收起，只留最右边的百分比；像素条的宽度预算也随之放大。
+            if (showLegend) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "本周像素",
+                            style = tokens.type.control,
+                            color = tokens.colors.ink2,
+                        )
+                        Spacer(Modifier.width(tokens.space.s))
+                        Text(
+                            "$doneUnits / $totalUnits px",
+                            style = tokens.type.meta,
+                            fontFamily = AppFonts.mono,
+                            color = tokens.colors.ink,
+                        )
+                        Text(
+                            "  ·  $doneTasks / ${tasks.size} 件",
+                            style = tokens.type.meta,
+                            color = tokens.colors.ink2,
+                        )
+                    }
+                    // 图例行常驻；鼠标停在某块像素上时，这一行改显示那一件的标题（C-17）。
+                    // 固定高度，悬停切换不会把卡片高度撑来撑去。
+                    Box(Modifier.height(18.dp), contentAlignment = Alignment.CenterStart) {
+                        if (hovered != null) {
+                            Text(
+                                "「" + hovered.title + "」 · " + approxMinutesLabel(hovered.minutes),
+                                style = tokens.type.caption,
+                                color = tokens.colors.ink2,
+                                maxLines = 1,
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
+                            ) {
+                                WeekPixelLegendDot(doneColor)
+                                Text("完成", style = tokens.type.caption, color = tokens.colors.ink3)
+                                WeekPixelLegendDot(nextColor)
+                                Text("下一件", style = tokens.type.caption, color = tokens.colors.ink3)
+                                WeekPixelLegendDot(todoColor)
+                                Text("待做", style = tokens.type.caption, color = tokens.colors.ink3)
+                                Text(
+                                    "小1 · 中2 · 大3",
+                                    style = tokens.type.caption,
+                                    color = tokens.colors.ink3,
+                                    modifier = Modifier.padding(start = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Text(
+                "$percent%",
+                style = MaterialTheme.typography.titleMedium,
+                fontFamily = AppFonts.mono,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.colors.ink,
+            )
         }
-        Text(
-            "$percent%",
-            style = MaterialTheme.typography.titleMedium,
-            fontFamily = AppFonts.mono,
-            fontWeight = FontWeight.SemiBold,
-            color = tokens.colors.ink,
-        )
     }
 }
 

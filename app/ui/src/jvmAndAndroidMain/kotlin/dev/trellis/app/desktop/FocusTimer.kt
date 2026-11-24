@@ -5,15 +5,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -23,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,8 +88,61 @@ internal fun timerDisplaySeconds(
     else -> elapsedSeconds
 }
 
-/** 番茄钟可设 5–180 分钟（步进 5）。 */
-internal fun clampTimerMinutes(minutes: Int): Int = minutes.coerceIn(5, 180)
+/** 计时上限（分钟）：C-24 统一起步与加时两个口径。 */
+internal const val TIMER_MAX_MINUTES = 180
+
+/** 总秒数上限，和 [TIMER_MAX_MINUTES] 同一个值。 */
+private const val TIMER_MAX_SECONDS = TIMER_MAX_MINUTES * 60
+
+/** 倒计时可设 5–180 分钟（步进 5）。 */
+internal fun clampTimerMinutes(minutes: Int): Int = minutes.coerceIn(5, TIMER_MAX_MINUTES)
+
+/**
+ * C-24：「+N 分钟」之后的总秒数，同样夹在 [TIMER_MAX_SECONDS] 以内。
+ *
+ * 以前只 clamp 起步的分钟数，加时是无界的：25 分钟连点 40 次「+5」就变成 225 分钟，
+ * 大数字显示 `3:45:00`，和「倒计时最多 180 分钟」自相矛盾。
+ */
+internal fun extendedTimerSeconds(currentTotalSeconds: Int, addMinutes: Int): Int =
+    (currentTotalSeconds + addMinutes.coerceAtLeast(0) * 60).coerceIn(0, TIMER_MAX_SECONDS)
+
+/**
+ * B-09 运行时兜底：这次「开计时」请求该怎么处理。
+ *
+ * 第一波已经把任务页按钮在计时中禁掉了，但入口不止一个（任务行 ⏱、计划节点、
+ * 插件动作），直接调运行时仍会走到 [AppRuntime.openNodeTimer] / [AppRuntime.openOccurrenceTimer]。
+ * 以前这些入口一进来就 `endNodeSession()` 再重置秒表——上一段已经计的时间静默消失。
+ * 现在只要有一段已经开始的计时（含暂停、到点未记入），就只把窗口亮出来，不重置。
+ */
+internal enum class TimerOpenVerdict { Fresh, KeepExisting }
+
+/**
+ * @param attached 这段计时是不是「有主的」：挂在待办任务或计划节点上。
+ *   通用计时（插件动作开的「专注 25 分钟」）没有落账目标，重新开一段只是换个标题，
+ *   保留旧行为；有主的计时被重置才会真的丢数据 / 结束上一段计划 session。
+ */
+internal fun timerOpenVerdict(
+    timerVisible: Boolean,
+    timerStarted: Boolean,
+    attached: Boolean,
+): TimerOpenVerdict =
+    if (timerVisible && timerStarted && attached) TimerOpenVerdict.KeepExisting else TimerOpenVerdict.Fresh
+
+/**
+ * C-25：倒计时到点时的系统通知文案（标题 + 正文）。
+ *
+ * 纯函数，单测钉住；真正发送由 [AppRuntime.timerTick] 调既有 [Notifier]（失败静默）。
+ * 到点时窗口里也会写「时间到」，通知只是提醒切去别的窗口的人。
+ */
+internal fun timerFinishedNotice(taskTitle: String, onPlanNode: Boolean): Pair<String, String> {
+    val what = if (taskTitle.isBlank()) "这次计时" else "「" + taskTitle + "」"
+    val next = if (onPlanNode) {
+        "可以回到计划页勾掉它，或重新排期。"
+    } else {
+        "点开计时窗，把这段投入记进去。"
+    }
+    return "Trellis · 时间到" to what + "到点了，" + next
+}
 
 internal data class TimerAdvance(val elapsedSeconds: Int, val finished: Boolean)
 
@@ -145,96 +204,110 @@ internal fun FocusTimerWindow(runtime: AppRuntime) {
     val scope = rememberCoroutineScope()
 
     Surface(color = MaterialTheme.colorScheme.background) {
-        if (runtime.timerClosePromptVisible) {
-            TimerClosePrompt(runtime)
-        } else Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = runtime.timerTaskTitle.ifBlank { "计时" },
-                style = LocalTrellisTokens.current.type.meta,
-                color = muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            // 大数字：等宽字体，避免每一秒宽度跳动。
-            Text(
-                text = formatClock(shown),
-                fontSize = 64.sp,
-                lineHeight = 68.sp,
-                fontWeight = FontWeight.Medium,
-                fontFamily = FontFamily.Monospace,
-                textAlign = TextAlign.Center,
-                color = if (finished) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            if (mode == FocusMode.Countdown && started) {
-                LinearProgressIndicator(
-                    progress = { timerProgress(elapsed, total, mode) },
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                )
-                Text(
-                    if (finished) "时间到" else "倒计时 · 共 ${clampTimerMinutes(total / 60)} 分钟",
-                    style = LocalTrellisTokens.current.type.meta,
-                    color = if (finished) MaterialTheme.colorScheme.primary else muted,
-                )
-            } else if (mode == FocusMode.Stopwatch) {
-                Text(
-                    if (finished) "已结束" else "正计时 · 没有进度条，到停为止",
-                    style = LocalTrellisTokens.current.type.meta,
-                    color = muted,
-                )
-            }
-
-            if (!started) {
-                ModeRow(runtime, mode)
-                if (mode == FocusMode.Countdown) {
-                    MinutesRow(runtime)
-                }
-                Spacer(Modifier.height(2.dp))
-                ChromeButton("开始", onClick = { runtime.startTimer() }, modifier = Modifier.fillMaxWidth())
-                // 计划节点不认「直接记 25 分钟」：session 记的是真实时间段，起点得是现在。
-                if (!runtime.timerOnPlanNode) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { scope.launch { runtime.logManualMinutes(25) } }
-                            .padding(vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
+        // C-23：窗口在 Main.kt 里改成可缩放 + 最小尺寸；这里负责两件事：
+        //  1. 大数字按可用宽度收字号 —— 系统/主题字号放大时，64sp 的 `1:00:00` 会撑破 380dp；
+        //  2. 整块内容可滚 —— 用户把窗口拖矮时，底下的按钮仍能滚到。
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            // 等宽数字宽约 0.62em，最长是 `1:00:00` 七位；留一点余量。
+            val clockFontSize = (maxWidth.value / (7f * 0.62f * fontScale))
+                .coerceIn(30f, 64f)
+                .sp
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                if (runtime.timerClosePromptVisible) {
+                    TimerClosePrompt(runtime)
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            "不计时，直接记 25 分钟",
+                            text = runtime.timerTaskTitle.ifBlank { "计时" },
                             style = LocalTrellisTokens.current.type.meta,
                             color = muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+
+                        // 大数字：等宽字体，避免每一秒宽度跳动。
+                        Text(
+                            text = formatClock(shown),
+                            fontSize = clockFontSize,
+                            lineHeight = clockFontSize * 1.06f,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace,
+                            textAlign = TextAlign.Center,
+                            color = if (finished) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        if (mode == FocusMode.Countdown && started) {
+                            LinearProgressIndicator(
+                                progress = { timerProgress(elapsed, total, mode) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            )
+                            Text(
+                                if (finished) "时间到" else "倒计时 · 共 ${clampTimerMinutes(total / 60)} 分钟",
+                                style = LocalTrellisTokens.current.type.meta,
+                                color = if (finished) MaterialTheme.colorScheme.primary else muted,
+                            )
+                        } else if (mode == FocusMode.Stopwatch) {
+                            Text(
+                                if (finished) "已结束" else "正计时 · 没有进度条，到停为止",
+                                style = LocalTrellisTokens.current.type.meta,
+                                color = muted,
+                            )
+                        }
+
+                        if (!started) {
+                            ModeRow(runtime, mode)
+                            if (mode == FocusMode.Countdown) {
+                                MinutesRow(runtime)
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            ChromeButton("开始", onClick = { runtime.startTimer() }, modifier = Modifier.fillMaxWidth())
+                            // 计划节点不认「直接记 25 分钟」：session 记的是真实时间段，起点得是现在。
+                            if (!runtime.timerOnPlanNode) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { scope.launch { runtime.logManualMinutes(25) } }
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "不计时，直接记 25 分钟",
+                                        style = LocalTrellisTokens.current.type.meta,
+                                        color = muted,
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ChromeButton(
+                                    if (runtime.timerRunning) "暂停" else if (finished) "再来一轮" else "继续",
+                                    onClick = {
+                                        if (finished) runtime.restartTimer() else runtime.toggleTimerPause()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    filled = true,
+                                )
+                                if (mode == FocusMode.Countdown) {
+                                    ChromeButton("+5 分钟", onClick = { runtime.extendTimer(5) }, modifier = Modifier.weight(1f), filled = false)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ChromeButton(
+                                    label = "结束并记入",
+                                    onClick = { scope.launch { runtime.stopTimerAndLog() } },
+                                    modifier = Modifier.weight(1f),
+                                    filled = true,
+                                )
+                                // 关窗前先确认：已经计过的时长不能静默丢掉（待办记分钟、计划节点落 session）。
+                                ChromeButton("关闭", onClick = { runtime.requestCloseTimer() }, modifier = Modifier.weight(1f), filled = false)
+                            }
+                        }
                     }
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChromeButton(
-                        if (runtime.timerRunning) "暂停" else if (finished) "再来一轮" else "继续",
-                        onClick = {
-                            if (finished) runtime.restartTimer() else runtime.toggleTimerPause()
-                        },
-                        modifier = Modifier.weight(1f),
-                        filled = true,
-                    )
-                    if (mode == FocusMode.Countdown) {
-                        ChromeButton("+5 分钟", onClick = { runtime.extendTimer(5) }, modifier = Modifier.weight(1f), filled = false)
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ChromeButton(
-                        label = "结束并记入",
-                        onClick = { scope.launch { runtime.stopTimerAndLog() } },
-                        modifier = Modifier.weight(1f),
-                        filled = true,
-                    )
-                    // 关窗前先确认：已经计过的时长不能静默丢掉（待办记分钟、计划节点落 session）。
-                    ChromeButton("关闭", onClick = { runtime.requestCloseTimer() }, modifier = Modifier.weight(1f), filled = false)
                 }
             }
         }
@@ -333,33 +406,43 @@ private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MinutesRow(runtime: AppRuntime) {
     val minutes = runtime.timerMinutes
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SmallStep("−") { runtime.bumpTimerMinutes(-5) }
-        Text(
-            "番茄钟 $minutes 分钟",
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.width(112.dp),
-            textAlign = TextAlign.Center,
-        )
-        SmallStep("+") { runtime.bumpTimerMinutes(5) }
-        Spacer(Modifier.weight(1f))
-        for (preset in listOf(15, 25, 45)) {
-            Box(
-                modifier = Modifier
-                    .height(26.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
-                    .clickable { runtime.chooseTimerMinutes(preset) }
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("$preset′", style = LocalTrellisTokens.current.type.meta)
+    // C-23：原来 −/「番茄钟 N 分钟」/+/15′/25′/45′ 六个控件挤一行，窗口 380dp 时
+    // 大字号必溢出。改成两行：上面调分钟数，下面预设用 FlowRow 自动换行。
+    // C-24：术语统一叫「倒计时」，不再和「番茄钟」混着用。
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SmallStep("−") { runtime.bumpTimerMinutes(-5) }
+            Text(
+                "倒计时 $minutes 分钟",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.Center,
+            )
+            SmallStep("+") { runtime.bumpTimerMinutes(5) }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (preset in listOf(15, 25, 45)) {
+                Box(
+                    modifier = Modifier
+                        .height(26.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
+                        .clickable { runtime.chooseTimerMinutes(preset) }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("$preset′", style = LocalTrellisTokens.current.type.meta)
+                }
             }
         }
     }

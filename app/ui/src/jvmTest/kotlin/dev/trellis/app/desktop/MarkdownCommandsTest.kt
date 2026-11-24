@@ -152,7 +152,8 @@ class MarkdownCommandsTest {
             assertTrue(hint.keys.isNotBlank(), "菜单行缺按键：" + hint.action)
         }
         assertEquals(1, hints.count { it.action == "保存" })
-        assertEquals(1, hints.count { it.action == "Tab / Shift+Tab 缩进" })
+        // 评审 D-21：动作名不再复读按键，缩进这条改叫「缩进 / 取消缩进」。
+        assertEquals(1, hints.count { it.action == "缩进 / 取消缩进" })
     }
 
     @Test

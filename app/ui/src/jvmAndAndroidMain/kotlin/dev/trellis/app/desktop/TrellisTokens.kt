@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -239,14 +240,52 @@ private fun tokenColors(scheme: ColorScheme, extra: ExtraColors): TokenColors {
 }
 
 /**
+ * 主题字族 → 实际字体（A-29）。
+ *
+ * 主题包的 `type.labelFamily / titleFamily / displayFamily` 以前**通过了校验却完全不生效**：
+ * [ChromeStyle] 把值收下了，[tokenType] 却一律用 `FontFamily.Default`。现在它们真的落到
+ * 字号角色上，但按「这一档主要排什么」分开：
+ *  - label → caption / meta / control（小标、计数、控件文字）；
+ *  - title → title / page（卡片标题、页标题）；
+ *  - display → stat（KPI 大数字、读数）。
+ *
+ * 为什么正文（body / read）不跟主题换：中文长文可读性优先。包里只有 Barlow Condensed
+ * 与 IBM Plex Mono，都没有 CJK 字形，中文会回退系统字体；小标/标题里数字与英文得到
+ * 主题的「编辑感」，正文则保持系统字体。这也是 `docs/examples/bento-style.md` 里
+ * 「宿主换字族与字号」承诺的落点。
+ */
+internal fun themeFontFamily(name: String): FontFamily = when (name) {
+    "mono" -> AppFonts.families.mono
+    "serif" -> AppFonts.families.serif
+    "condensed" -> AppFonts.families.condensed
+    // default 与任何未知值都退回系统字体（ThemePacks 已经校验过，这里只是保底）。
+    else -> FontFamily.Default
+}
+
+/**
+ * A-30：控件视觉尺寸必须容得下字级行高。
+ *
+ * 主题缩放（`ChromeStyle.scale` 1.2）× 系统字号（`fontScale` 1.15）下，固定 20dp 的
+ * 勾选框 / 28dp 的 chip 会把 ✓ 和标签裁掉。这里把 token 行高按系统字号换算成 dp，
+ * 与设计下限取大者作为视觉最小尺寸；组件用 `defaultMinSize` 承接，内容变大时只长不裁。
+ */
+internal fun textFittingMinHeight(style: TextStyle, fontScale: Float, floor: Dp): Dp {
+    val lineHeight = with(Density(1f, fontScale)) { style.lineHeight.toDp() }
+    return maxOf(floor, lineHeight)
+}
+
+/**
  * 字号角色。`chrome.scale` 是主题包给的整页缩放（0.85–1.2），乘在字号和行高上。
  *
- * 中文字面量一律 `FontFamily.Default`：包里那两个字体（Barlow Condensed、IBM Plex Mono）
- * 都没有 CJK 字形，拿它们排中文会掉回系统字体但数字/英文仍是等宽，混排看起来是碎的。
- * 只有 [TokenType.code] 用等宽（代码、时间戳，那里没有中文）。
+ * 字族由主题的三档声明决定（见 [themeFontFamily]）：label / title / display 各管一档；
+ * 正文固定系统字体，[TokenType.code] 固定等宽。中文在 mono / condensed 里没有字形时
+ * 按平台回退，只影响数字与拉丁字母的观感，不影响可读性。
  */
 internal fun tokenType(chrome: ChromeStyle): TokenType {
     val s = chrome.scale
+    val labelFamily = themeFontFamily(chrome.labelFamily)
+    val titleFamily = themeFontFamily(chrome.titleFamily)
+    val displayFamily = themeFontFamily(chrome.displayFamily)
     fun role(
         size: Int,
         line: Int,
@@ -264,16 +303,17 @@ internal fun tokenType(chrome: ChromeStyle): TokenType {
         fontFeatureSettings = features,
     )
     return TokenType(
-        caption = role(11, 16),
+        caption = role(11, 16, family = labelFamily),
         // A-26：meta / control 大量用于「3 条」「12 分钟」「7/12」这类**会变的数字**，
         // 比例字宽下每换一个数字整行就轻微抖一下。tnum 只改数字字形，中文标签不受影响。
-        meta = role(12, 18, features = "tnum"),
-        control = role(13, 20, FontWeight.Medium, features = "tnum"),
+        meta = role(12, 18, family = labelFamily, features = "tnum"),
+        control = role(13, 20, FontWeight.Medium, family = labelFamily, features = "tnum"),
+        // 正文固定系统字体：中文长文不跟主题换族（A-29 的取舍，见 themeFontFamily）。
         body = role(14, 22),
-        title = role(16, 24, FontWeight.SemiBold),
-        page = role(20, 28, FontWeight.SemiBold),
+        title = role(16, 24, FontWeight.SemiBold, family = titleFamily),
+        page = role(20, 28, FontWeight.SemiBold, family = titleFamily),
         // 等宽数字：读数变化时字宽不跳（KPI、进度、时长）。
-        stat = role(28, 34, FontWeight.SemiBold, features = "tnum"),
+        stat = role(28, 34, FontWeight.SemiBold, family = displayFamily, features = "tnum"),
         read = role(16, 28),
         code = role(13, 20, FontWeight.Normal, AppFonts.mono),
     )

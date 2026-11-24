@@ -190,20 +190,45 @@ internal object MarkdownSidebarState {
     }
 }
 
-/** 目录面板：标题行（折叠全部/展开全部/收起）+ 标题树。 */
+/**
+ * 目录里的标题总数（评审 D-27）。
+ *
+ * 以前面板头部显示的是「当前可见行数」，折叠起来数字就变小，用户以为标题被删了；
+ * 计数应该是文档里到底有几个标题（拍平后含子级）。
+ */
+internal fun countOutlineItems(roots: List<OutlineItem>): Int =
+    roots.sumOf { item -> 1 + countOutlineItems(item.children) }
+
+/**
+ * 目录面板：一行头部（目录 + 总数 + 一个展开/折叠开关）+ 标题树（评审 D-27）。
+ *
+ * 头部从 4 个元素收到 3 个：计数改成标题总数；「全部收起 / 全部展开」并成一个开关
+ * （全部展开过就显示「折叠全部」，否则「展开全部」）；面板自己的「×」删掉——
+ * 收起入口统一走页头「目录」chip 与右栏顶部箭头，不再有第三个冗余入口。
+ *
+ * [title] 非空时在树顶插一行「文档标题」（评审 D-31）：笔记标题存在 frontmatter 里、
+ * 不在正文，目录原本看不到它；把它显式列出来，让「标题 + 正文标题」是同一棵树。
+ */
 @Composable
 internal fun MarkdownOutlinePanel(
     roots: List<OutlineItem>,
     collapsed: Set<Int>,
     modifier: Modifier = Modifier,
+    /** 文档标题（笔记标题）；null = 只画正文标题（计划文档页不传）。 */
+    title: String? = null,
     onToggle: (OutlineItem) -> Unit = {},
     onCollapseAll: () -> Unit = {},
     onExpandAll: () -> Unit = {},
     onJump: (OutlineItem) -> Unit = {},
-    onHide: () -> Unit = {},
+    /** 点文档标题那一行：把焦点交回标题输入框（评审 D-31）。 */
+    onJumpTitle: (() -> Unit)? = null,
 ) {
     val tokens = LocalTrellisTokens.current
     val rows = remember(roots, collapsed) { flattenOutline(roots, collapsed) }
+    // 头部计数用「标题总数」（含子级、含文档标题），不随折叠变化（评审 D-27）。
+    val headingCount = remember(roots) { countOutlineItems(roots) } + if (title != null) 1 else 0
+    // 一个开关替代两个按钮：还有展开中的节点就叫「折叠全部」，否则叫「展开全部」。
+    val anyExpanded = rows.any { row -> row.hasChildren && row.expanded }
     Column(modifier.fillMaxHeight()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
@@ -217,17 +242,17 @@ internal fun MarkdownOutlinePanel(
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                rows.size.toString(),
+                headingCount.toString(),
                 style = tokens.type.caption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
             )
             Spacer(Modifier.weight(1f))
-            OutlineIconAction("全部收起", onCollapseAll)
-            OutlineIconAction("全部展开", onExpandAll)
-            OutlineIconAction("×", onHide)
+            OutlineIconAction(if (anyExpanded) "折叠全部" else "展开全部") {
+                if (anyExpanded) onCollapseAll() else onExpandAll()
+            }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        if (roots.isEmpty()) {
+        if (roots.isEmpty() && title == null) {
             Text(
                 "正文里还没有标题。\n用 # 写一个小标题，这里就会出现目录。",
                 style = tokens.type.meta,
@@ -245,9 +270,39 @@ internal fun MarkdownOutlinePanel(
                     bottom = 6.dp,
                 ),
             ) {
+                // 文档标题排在正文标题之前（评审 D-31）：目录 =「标题 + 正文标题」一整棵树。
+                if (title != null && onJumpTitle != null) {
+                    item(key = "note-title") {
+                        OutlineTitleRow(title = title, onJump = onJumpTitle)
+                    }
+                }
                 items(rows, key = { it.item.offset }) { row -> OutlineRowView(row, onToggle, onJump) }
             }
         }
+    }
+}
+
+/** 目录顶部的文档标题行（笔记标题，不在正文里；点击把焦点交回标题输入框）。 */
+@Composable
+private fun OutlineTitleRow(title: String, onJump: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ControlShape)
+            .clickable(onClick = onJump)
+            .padding(start = 4.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spacer(Modifier.width(16.dp))
+        Text(
+            inlineMarkdown(title, showLinkUrl = false),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
     }
 }
 

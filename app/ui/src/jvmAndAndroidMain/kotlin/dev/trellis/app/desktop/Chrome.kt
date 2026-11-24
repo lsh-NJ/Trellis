@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +42,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,7 +89,16 @@ internal fun ChromeSegmented(
                         },
                     )
                     .hoverable(interaction)
-                    .clickable(interactionSource = interaction, indication = null) { onSelect(index) }
+                    // A-31：分段是「单选」，用 selectable（role=Tab、selected 态进语义树），
+                    // 不再用无语义的 clickable；键盘空格/回车能切换，读屏能报「已选中」。
+                    .selectable(
+                        selected = selected,
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) },
+                    )
+                    .semantics { stateDescription = if (selected) "已选中" else "未选中" }
                     // A-17：分段也是单选命中区，原来 compact 密度下只有 28dp；统一到 ≥40dp。
                     .defaultMinSize(minHeight = tokens.rows.active.coerceAtLeast(MinHitTarget))
                     .padding(horizontal = tokens.space.l, vertical = 4.dp),
@@ -152,6 +167,50 @@ private fun controlBorder(): Color {
     }
 }
 
+/**
+ * B-10：按钮的配色（纯函数，可单测）。
+ *
+ * 以前禁用只是把文字压到 0.4 alpha，底还是满色主色 —— 看起来像「能点但颜色怪」，
+ * 用户点下去没反应才知道是禁用的。现在禁用态整块降为中性：
+ *  - 实心按钮：`surfaceVariant` 凹底 + 发丝线描边；
+ *  - 文字：`ink3` 角色（≥4.5:1，不用 alpha 压暗，A-05 的规则同样适用于禁用态）。
+ * 危险按钮在禁用时也不再是红色（不可执行的动作不该继续报警）。
+ */
+internal data class ButtonPaint(val background: Color, val text: Color)
+
+internal fun chromeButtonPaint(
+    enabled: Boolean,
+    filled: Boolean,
+    destructive: Boolean,
+    pressed: Boolean,
+    hovered: Boolean,
+    scheme: androidx.compose.material3.ColorScheme,
+    tokens: TokenColors,
+): ButtonPaint {
+    if (!enabled) {
+        return ButtonPaint(
+            background = if (filled) scheme.surfaceVariant else Color.Transparent,
+            text = tokens.ink3,
+        )
+    }
+    val accent = if (destructive) scheme.error else scheme.primary
+    val background = when {
+        filled && pressed -> accent.copy(alpha = 0.82f)
+        filled && hovered -> accent.copy(alpha = 0.92f)
+        !filled && pressed -> accent.copy(alpha = 0.12f)
+        !filled && hovered -> accent.copy(alpha = 0.06f)
+        filled -> accent
+        else -> Color.Transparent
+    }
+    val text = when {
+        destructive && filled -> scheme.onError
+        destructive -> accent
+        filled -> scheme.onPrimary
+        else -> accent
+    }
+    return ButtonPaint(background = background, text = text)
+}
+
 @Composable
 internal fun ChromeButton(
     label: String,
@@ -169,27 +228,28 @@ internal fun ChromeButton(
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val accent = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    val background = when {
-        filled && pressed -> accent.copy(alpha = 0.82f)
-        filled && hovered -> accent.copy(alpha = 0.92f)
-        !filled && pressed -> accent.copy(alpha = 0.12f)
-        !filled && hovered -> accent.copy(alpha = 0.06f)
-        filled -> accent
-        else -> Color.Transparent
-    }
-    val foreground = when {
-        destructive && filled -> MaterialTheme.colorScheme.onError
-        destructive -> accent
-        filled -> MaterialTheme.colorScheme.onPrimary
-        else -> accent
+    val tokens = LocalTrellisTokens.current
+    val paint = chromeButtonPaint(
+        enabled = enabled,
+        filled = filled,
+        destructive = destructive,
+        pressed = pressed,
+        hovered = hovered,
+        scheme = MaterialTheme.colorScheme,
+        tokens = tokens.colors,
+    )
+    val border = when {
+        // B-10：禁用态的边界用发丝线，明确「现在不可执行」，又不会像主色描边那样抢眼。
+        !enabled -> tokens.colors.rule
+        filled -> paint.background
+        else -> controlBorder()
     }
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = ControlHeight)
             .clip(ControlShape)
-            .background(background)
-            .border(1.dp, if (filled) background else controlBorder(), ControlShape)
+            .background(paint.background)
+            .border(1.dp, border, ControlShape)
             .chromeFocusRing(focused)
             .clickable(
                 interactionSource = interaction,
@@ -197,13 +257,13 @@ internal fun ChromeButton(
                 enabled = enabled,
                 onClick = onClick,
             )
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = tokens.space.l, vertical = tokens.space.s),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (enabled) foreground else foreground.copy(alpha = 0.4f),
+            color = paint.text,
             fontFamily = if (mono) AppFonts.mono else null,
         )
     }
@@ -259,20 +319,38 @@ internal fun ChromeCheckbox(
     val tokens = LocalTrellisTokens.current
     val shape = RoundedCornerShape(tokens.radius.control)
     val hit = tokens.rows.active.coerceAtLeast(MinHitTarget)
+    // A-30：方框原来写死 20dp，主题 1.2 × 系统字号 1.15 时 ✓（meta 行高≈24.8dp）会被裁掉。
+    // 现在方框边长取「20dp 与 ✓ 行高的较大者」，字号再大也只长不裁。
+    val visualSide = textFittingMinHeight(
+        style = tokens.type.meta,
+        fontScale = LocalDensity.current.fontScale,
+        floor = 20.dp,
+    )
     Box(
-        modifier = modifier.size(hit).clickable(enabled = enabled, onClick = onCheckedChange),
+        modifier = modifier
+            .size(hit)
+            // A-31：勾选框是「开关」，用 toggleable（role=Checkbox、checked 态进语义树）；
+            // 空格/回车可以切换，读屏会报「已勾选/未勾选」。以前是无 role 的 clickable。
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = { onCheckedChange() },
+            )
+            .semantics { stateDescription = if (checked) "已勾选" else "未勾选" },
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(20.dp)
+                // 只给下限，不锁死高度：大字号下跟随文字行高。
+                .defaultMinSize(minWidth = visualSide, minHeight = visualSide)
                 .clip(shape)
                 .background(if (checked) tokens.colors.accentSoft else tokens.colors.surface)
                 .border(1.dp, if (checked) tokens.colors.accent else tokens.colors.ink3, shape),
             contentAlignment = Alignment.Center,
         ) {
             if (checked) {
-                Text("✓", style = tokens.type.meta, color = tokens.colors.onAccentSoft)
+                Text("✓", style = tokens.type.meta, color = tokens.colors.onAccentSoft, maxLines = 1)
             }
         }
     }
@@ -367,11 +445,11 @@ internal fun ChromeSecondaryHeader(
                 color = MaterialTheme.colorScheme.primary,
             )
         }
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(tokens.space.s))
         Column(Modifier.weight(1f)) {
             Text(title, style = tokens.type.page, color = tokens.colors.ink)
             if (subtitle != null) {
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(tokens.space.xs))
                 Text(
                     subtitle,
                     style = tokens.type.meta,
@@ -445,7 +523,7 @@ internal fun ChromeTextLink(
             text = label,
             style = tokens.type.control,
             color = when {
-                !enabled -> tokens.colors.ink3.copy(alpha = 0.5f)
+                !enabled -> tokens.colors.ink3
                 danger -> tokens.colors.danger
                 else -> tokens.colors.accent
             },
@@ -482,9 +560,10 @@ internal fun ChromeChip(
         else -> Color.Transparent
     }
     // 视觉 28dp 居中，上下各补 (命中区-28)/2 的透明垫片。
-    val visualHeight = 28.dp
+    // A-30：28dp 是**下限**不是固定高度 —— 主题 1.2 × 系统字号 1.15 时文字行高已经超过 28dp，
+    // 固定高度会把标签上下裁掉；改成「最小高度 + 上下内边距」，字号再大 chip 跟着长高。
     val hit = tokens.rows.active.coerceAtLeast(MinHitTarget)
-    val pad = ((hit - visualHeight) * 0.5f).coerceAtLeast(0.dp)
+    val pad = ((hit - 28.dp) * 0.5f).coerceAtLeast(0.dp)
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = hit)
@@ -496,18 +575,19 @@ internal fun ChromeChip(
             )
             .chromeFocusRing(focused, tokens.radius.pill)
             .padding(vertical = pad)
-            .height(visualHeight)
+            .defaultMinSize(minHeight = 28.dp)
             .clip(shape)
             .background(background)
             .border(1.dp, if (selected) tokens.colors.accentSoft else tokens.colors.rule, shape)
-            .padding(horizontal = tokens.space.m),
+            .padding(horizontal = tokens.space.m, vertical = tokens.space.xs),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = tokens.type.control,
             color = when {
-                !enabled -> tokens.colors.ink3.copy(alpha = 0.5f)
+                // 禁用/其余文字都不压 alpha（A-05 的规则同样适用于状态文字）。
+                !enabled -> tokens.colors.ink3
                 selected -> tokens.colors.onAccentSoft
                 else -> tokens.colors.ink2
             },
@@ -584,7 +664,7 @@ internal fun ChromeListRow(
                     text = title,
                     style = tokens.type.control,
                     color = when {
-                        !enabled -> tokens.colors.ink3.copy(alpha = 0.5f)
+                        !enabled -> tokens.colors.ink3
                         selected -> tokens.colors.onAccentSoft
                         else -> tokens.colors.ink
                     },

@@ -19,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -103,9 +102,22 @@ internal fun GoalScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 
     if (showCreate) {
         CreateGoalDialog(
+            // C-26：校验失败/后端拒绝时不关弹窗、输入不清空，错误写在弹窗里；
+            // 只有真的建成（runtime 返回新目标 id）才关。
             onSubmit = { title, kind, success, deadline ->
-                runtime.createGoal(title = title, kind = kind, intent = "", success = success, deadline = deadline)
-                showCreate = false
+                val created = runtime.createGoal(
+                    title = title,
+                    kind = kind,
+                    intent = "",
+                    success = success,
+                    deadline = deadline,
+                )
+                if (created != null) {
+                    showCreate = false
+                    null
+                } else {
+                    runtime.goalMessage ?: "目标没建成，检查一下输入。"
+                }
             },
             onDismiss = { showCreate = false },
         )
@@ -114,8 +126,17 @@ internal fun GoalScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         AddMilestoneDialog(
             goalTitle = goal.title,
             onSubmit = { title, deadline ->
+                // C-26：里程碑接口不返回结果，用「目标下的里程碑条数变没变」判断成功，
+                // 失败时保留弹窗和输入，把错误就地显示。
+                val before = runtime.goals.firstOrNull { it.id == goal.id }?.milestones.orEmpty().size
                 runtime.addGoalMilestone(goal.id, title, deadline)
-                milestoneFor = null
+                val after = runtime.goals.firstOrNull { it.id == goal.id }?.milestones.orEmpty().size
+                if (after > before) {
+                    milestoneFor = null
+                    null
+                } else {
+                    runtime.goalMessage ?: "里程碑没加上，检查一下输入。"
+                }
             },
             onDismiss = { milestoneFor = null },
         )
@@ -219,16 +240,20 @@ private fun MilestoneRow(milestone: MilestoneView, runtime: AppRuntime) {
                 else runtime.completeGoalMilestone(milestone.id)
             },
         )
+        // C-27：长标题要能被省略，不能把「删除」挤出屏幕。
         Text(
             milestone.title,
             style = tokens.type.body,
             color = if (done) colors.ink3 else colors.ink,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         milestone.deadline?.let {
             Spacer(Modifier.width(tokens.space.s))
-            Text(it, style = tokens.type.caption, color = colors.ink3)
+            Text(it, style = tokens.type.caption, color = colors.ink3, maxLines = 1)
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(tokens.space.s))
         // danger = true：删除是破坏性动作，用 error 色和普通文字链区分。
         ChromeTextLink("删除", danger = true, onClick = { confirmDelete = true })
     }
@@ -271,8 +296,16 @@ private fun PlanRow(plan: LearningPlanInfo, runtime: AppRuntime) {
             .padding(vertical = tokens.space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(plan.title, style = tokens.type.body, color = colors.ink)
-        Spacer(Modifier.weight(1f))
+        // C-27：计划名同样可能很长，给标题 weight + 省略，状态固定在右侧。
+        Text(
+            plan.title,
+            style = tokens.type.body,
+            color = colors.ink,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(tokens.space.s))
         // 状态用中文：卡片上直接露 `active` 会被当成没翻译的漏网字段（验收 P1）。
         Text(planStatusLabel(plan.status), style = tokens.type.caption, color = colors.ink3)
     }
@@ -287,15 +320,33 @@ private fun planStatusLabel(status: String): String = when (status) {
     else -> status
 }
 
+/**
+ * C-26：目标/里程碑弹窗的本地校验。
+ *
+ * 标题必填；截止日期可以留空，写了就必须是 `YYYY-MM-DD`（后端也只认这个）。
+ * 返回 null 表示可以提交；校验失败时调用点把文案显示在弹窗里并保留输入。
+ */
+internal fun goalFormError(title: String, deadline: String): String? {
+    if (title.isBlank()) return "标题不能为空。"
+    val trimmed = deadline.trim()
+    if (trimmed.isNotEmpty() && runCatching { java.time.LocalDate.parse(trimmed) }.isFailure) {
+        return "截止日期要写成 YYYY-MM-DD（例如 2027-05-01）。"
+    }
+    return null
+}
+
 @Composable
 private fun CreateGoalDialog(
-    onSubmit: (title: String, kind: String, success: String, deadline: String?) -> Unit,
+    /** 成功返回 null；失败返回要就地显示的错误文案（C-26）。 */
+    onSubmit: (title: String, kind: String, success: String, deadline: String?) -> String?,
     onDismiss: () -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("goal") }
     var success by remember { mutableStateOf("") }
     var deadline by remember { mutableStateOf("") }
+    // C-26：错误在弹窗内就地显示，弹窗不因为校验失败而关闭/清空输入。
+    var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新建目标") },
@@ -329,13 +380,25 @@ private fun CreateGoalDialog(
                     label = { Text("截止日期（可选，2027-05-01）") },
                     singleLine = true,
                 )
+                error?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         },
         confirmButton = {
             ChromeTextLink(
                 "建好",
                 onClick = {
-                    if (title.isNotBlank()) onSubmit(title.trim(), kind, success.trim(), deadline.trim().ifBlank { null })
+                    val localError = goalFormError(title, deadline)
+                    error = if (localError != null) {
+                        localError
+                    } else {
+                        onSubmit(title.trim(), kind, success.trim(), deadline.trim().ifBlank { null })
+                    }
                 },
             )
         },
@@ -346,11 +409,14 @@ private fun CreateGoalDialog(
 @Composable
 private fun AddMilestoneDialog(
     goalTitle: String,
-    onSubmit: (title: String, deadline: String?) -> Unit,
+    /** 成功返回 null；失败返回要就地显示的错误文案（C-26）。 */
+    onSubmit: (title: String, deadline: String?) -> String?,
     onDismiss: () -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
     var deadline by remember { mutableStateOf("") }
+    // C-26：错误就地显示；失败时弹窗保留、输入不清空。
+    var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("给「$goalTitle」加里程碑") },
@@ -368,13 +434,25 @@ private fun AddMilestoneDialog(
                     label = { Text("截止日期（可选）") },
                     singleLine = true,
                 )
+                error?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         },
         confirmButton = {
             ChromeTextLink(
                 "加上",
                 onClick = {
-                    if (title.isNotBlank()) onSubmit(title.trim(), deadline.trim().ifBlank { null })
+                    val localError = goalFormError(title, deadline)
+                    error = if (localError != null) {
+                        localError
+                    } else {
+                        onSubmit(title.trim(), deadline.trim().ifBlank { null })
+                    }
                 },
             )
         },

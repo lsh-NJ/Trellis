@@ -517,9 +517,11 @@ internal data class ChromeStyle(
     // 得先自洽，主题包才有东西可覆盖。
     val cardRadius: Int = 8,
     val controlRadius: Int = 4,
+    /** 小标/计数/控件文字用什么字族（A-29：经 [themeFontFamily] 落到 caption/meta/control）。 */
     val labelFamily: String = "default",
+    /** 卡片标题/页标题用什么字族（A-29：落到 title/page）。 */
     val titleFamily: String = "default",
-    /** 大数字（Stat、KPI、图表读数）用什么字族；样片这里用 condensed。 */
+    /** 大数字（Stat、KPI、图表读数）用什么字族；样片这里用 condensed（A-29：落到 stat）。 */
     val displayFamily: String = "default",
     val scale: Float = 1f,
 )

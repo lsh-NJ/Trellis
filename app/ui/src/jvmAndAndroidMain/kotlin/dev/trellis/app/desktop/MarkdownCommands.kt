@@ -533,33 +533,60 @@ internal fun markdownWebviewMenuJson(): String {
     fun items(list: List<ShortcutHint>): String = list.joinToString(prefix = "[", postfix = "]") { hint ->
         "{\"action\":" + jsonQuote(hint.action) + ",\"keys\":" + jsonQuote(hint.keys) + "}"
     }
-    val note = "「。。。」AI 补全只在单文本编辑器可用（可在设置 → 编辑器切换）；" +
-        "当前编辑器不支持自定义键位。"
+    // 评审 D-20：这份浮层只是**快捷键参考**（WebView 里没有可点的命令通道），
+    // 明确告诉用户格式命令去页头「格式」面板点，不把说明书当操作面板。
+    val note = "这份清单只是快捷键参考；要插入格式命令，点页头「格式」。" +
+        "「。。。」AI 补全只在单文本编辑器可用（可在设置 → 编辑器切换）；" +
+        "当前编辑器不支持自定义键位；正文左侧标记里普通段落显示为小圆点。"
     return "[{\"title\":\"页面\",\"items\":" + items(hints.filter { !it.owned }) + "}," +
         "{\"title\":\"编辑器\",\"items\":" + items(hints.filter { it.owned }) + "}," +
         "{\"title\":" + jsonQuote(note) + ",\"items\":[]}]"
 }
 
 /**
- * 编辑器自己处理的按键，和页面级快捷键一起显示在一张清单里（名称叫「菜单」）。
+ * 单文本（Compose）编辑器的快捷键清单，按「格式快捷键 / 编辑操作 / 页面」分组（评审 D-21）。
+ *
+ * 三条口径（评审 D-21）：
+ *  - **动作名只写动作**，不在动作里夹按键（`Tab / Shift+Tab 缩进` → `缩进 / 取消缩进`），
+ *    按键统一放右边的键帽列；
+ *  - **手势与快捷键分开**：`/`、`↑ ↓`、`Esc`、`Tab` 这些是按键手势，单列一组，
+ *    不和 17 条「命令 + 快捷键」混排；
+ *  - **去重**：同一「动作 + 按键」只保留一条（R2 之前清单里同一行出现过两次）。
  *
  * 编辑器键位从生效注册表来（[markdownShortcutHintLines]）：用户改过键位后清单立刻跟着变，
- * 不会出现「说明书写的和按键对不上」。页面级快捷键不归编辑器分发，固定列在后面。
+ * 不会出现「说明书写的和按键对不上」。页面级快捷键不归编辑器分发，固定列在最后一组。
+ */
+internal fun markdownShortcutHintGroups(
+    bindings: List<MarkdownBinding> = defaultMarkdownBindings,
+): List<Pair<String, List<ShortcutHint>>> = listOf(
+    // 格式命令的快捷键：顺序跟 markdownCommands 走，菜单和斜杠菜单同序。
+    "格式快捷键" to markdownShortcutHintLines(bindings),
+    "编辑操作" to listOf(
+        // 撤销/重做由单文本编辑器自己维护（评审 D-13），不占用户可覆盖的注册表键位。
+        ShortcutHint(action = "撤销", keys = platformShortcutLabel("Ctrl/Cmd+Z")),
+        ShortcutHint(action = "重做", keys = platformShortcutLabel("Ctrl/Cmd+Shift+Z")),
+        ShortcutHint(action = "缩进 / 取消缩进", keys = "Tab / Shift+Tab"),
+        // 评审 D-06：`。。。` 是 AI 补全槽位的语法，单文本的「菜单」里也写一句。
+        ShortcutHint(action = "AI 补全这一行（行尾先输入 。。。）", keys = "Tab"),
+        ShortcutHint(action = "在光标处打开命令菜单", keys = "/"),
+        ShortcutHint(action = "在命令菜单里选择", keys = "↑ ↓ · 回车"),
+        ShortcutHint(action = "自动续写列表 / 引用", keys = "回车"),
+        ShortcutHint(action = "关掉命令菜单或这份菜单", keys = "Esc"),
+    ),
+    "页面" to listOf(
+        ShortcutHint(action = "保存", keys = platformShortcutLabel("Ctrl/Cmd+S"), owned = false),
+        ShortcutHint(action = "新建笔记", keys = platformShortcutLabel("Ctrl/Cmd+N"), owned = false),
+        ShortcutHint(action = "打开 / 关闭这份菜单", keys = platformShortcutLabel("Ctrl/Cmd+/"), owned = false),
+    ),
+).map { (title, hints) ->
+    // 去重放在这里：分组之间/组内都不允许出现同一「动作 + 按键」。
+    title to hints.distinctBy { hint -> hint.action + "|" + hint.keys }
+}
+
+/**
+ * 拍平的快捷键清单：页头菜单里按顺序列出所有分组。
+ *
+ * 保留平铺形态是为了「菜单里有没有这条」这类断言好写；分组标题见 [markdownShortcutHintGroups]。
  */
 internal fun markdownShortcutHints(bindings: List<MarkdownBinding> = defaultMarkdownBindings): List<ShortcutHint> =
-    buildList {
-        addAll(markdownShortcutHintLines(bindings))
-        // 撤销/重做由单文本编辑器自己维护（评审 D-13），不占用户可覆盖的注册表键位。
-        add(ShortcutHint(action = "撤销", keys = platformShortcutLabel("Ctrl/Cmd+Z")))
-        add(ShortcutHint(action = "重做", keys = platformShortcutLabel("Ctrl/Cmd+Shift+Z")))
-        add(ShortcutHint(action = "保存", keys = platformShortcutLabel("Ctrl/Cmd+S"), owned = false))
-        add(ShortcutHint(action = "新建笔记", keys = platformShortcutLabel("Ctrl/Cmd+N"), owned = false))
-        add(ShortcutHint(action = "打开 / 关闭这份菜单", keys = platformShortcutLabel("Ctrl/Cmd+/"), owned = false))
-        add(ShortcutHint(action = "在光标处打开命令菜单", keys = "/"))
-        // 评审 D-06：`。。。` 是 AI 补全槽位的语法，单文本的「菜单」里也写一句。
-        add(ShortcutHint(action = "AI 补全（行尾输入 。。。 后按 Tab）", keys = "Tab"))
-        add(ShortcutHint(action = "在命令菜单里选择", keys = "↑ ↓ · 回车"))
-        add(ShortcutHint(action = "自动续写列表 / 引用", keys = "回车"))
-        add(ShortcutHint(action = "Tab / Shift+Tab 缩进", keys = "Tab / Shift+Tab"))
-        add(ShortcutHint(action = "关掉命令菜单或这份菜单", keys = "Esc"))
-    }
+    markdownShortcutHintGroups(bindings).flatMap { it.second }

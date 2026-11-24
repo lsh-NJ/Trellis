@@ -53,7 +53,9 @@ internal fun PracticeScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
             ChromeSecondaryHeader(
                 title = "练习",
                 subtitle = exercise?.let { it.kind.displayName + " · " + it.subjectLabel }
-                    ?: "只显示刚接受的那一道题",
+                    // E-34：空态副标题和正文以前互斥（副标题说「只显示刚接受的那一道题」，
+                    // 正文说「现在没有在练的题」）。空态就直说没有在练的题。
+                    ?: "没有在练的题",
                 onBack = { runtime.closePractice() },
             )
             Spacer(Modifier.height(tokens.space.l))
@@ -85,6 +87,16 @@ internal fun PracticeScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
         }
     }
 }
+
+/**
+ * E-34：练习页的「来源」文案。
+ *
+ * 以前直接把 `sourcePath` 印上屏：内置题是题库里的文件名，外部题库那版是用户
+ * 机器上的绝对路径（`/Users/…/exams/xxx.jsonl`），既难看又泄露本机目录。
+ * 现在只报「题库」，有页码就补页码；具体文件路径留给诊断/日志。
+ */
+internal fun practiceSourceLabel(sourcePage: Int?): String =
+    if (sourcePage == null) "来源：题库" else "来源：题库 · 第 " + sourcePage + " 页"
 
 @Composable
 private fun ExerciseCard(runtime: AppRuntime, exercise: Exercise) {
@@ -152,7 +164,8 @@ private fun ExerciseCard(runtime: AppRuntime, exercise: Exercise) {
             if (!exercise.kind.isObjective) {
                 SelfReportRow(runtime)
             }
-            ChromeButton(label = "回到会话", onClick = { runtime.closePractice() })
+            // E-34：这里原来还有一个「回到会话」按钮，和页头的返回箭头重复；
+            // 二级页统一由页头返回（ChromeSecondaryHeader），卡内不再放第二个出口。
         }
     }
 }
@@ -210,7 +223,8 @@ private fun AnswerPanel(runtime: AppRuntime, exercise: Exercise) {
         }
         Spacer(Modifier.height(tokens.space.xs))
         Text(
-            "来源：${exercise.sourcePath}" + (exercise.sourcePage?.let { " · 第 $it 页" } ?: ""),
+            // E-34：不再把 `sourcePath` 印上屏（外部题库那版是用户机器上的绝对路径）。
+            practiceSourceLabel(exercise.sourcePage),
             style = tokens.type.caption,
             color = colors.ink3,
         )

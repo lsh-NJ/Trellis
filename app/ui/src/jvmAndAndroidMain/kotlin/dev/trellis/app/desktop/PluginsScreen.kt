@@ -115,7 +115,8 @@ fun PluginsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         if (plugins.isEmpty()) {
             // 空态也要给同一个主按钮：页头那个离得远，内容区空着只会让人以为没救。
             // 不能在这里 return：插件全删光的时候，回收站恰恰是最该看见的东西。
-            Text("没有插件在跑。")
+            // F-25：空态说「这页能做什么」，不再用插件作者视角解释内部文件名。
+            Text("还没有装插件。插件能给应用加卡片、主题和设置项。")
             Spacer(Modifier.height(8.dp))
             ChromeButton(
                 label = if (installing) "安装中…" else "安装插件…",
@@ -124,7 +125,7 @@ fun PluginsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "插件是一个 .zip 压缩包：里面至少要有 manifest.json 和入口文件（main.dsl.json 或 main.js）。",
+                "点「安装插件…」选一个 .zip 压缩包即可；压缩包里需要带插件清单（manifest.json）和入口文件。",
                 style = tokens.type.meta,
             )
         }

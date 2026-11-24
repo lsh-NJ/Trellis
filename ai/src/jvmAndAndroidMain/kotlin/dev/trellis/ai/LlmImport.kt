@@ -44,7 +44,14 @@ object LlmImport {
         model: String = LlmConfigLoader.DEFAULT_MODEL,
     ): LlmImportResult {
         val text = raw.removePrefix("\uFEFF").trim()
-        if (text.isEmpty()) return fail("先粘贴 API key，或者一整段 JSON 配置。")
+        if (text.isEmpty()) {
+            // F-23：本地推理服务（Ollama 等）不需要 key，只填地址也要能导入。
+            return if (isLocalEndpoint(endpoint)) {
+                build(endpoint, "", model)
+            } else {
+                fail("先粘贴 API key，或者一整段 JSON 配置。")
+            }
+        }
 
         if (text.startsWith("{")) return fromJson(text, endpoint, model)
 
@@ -64,11 +71,14 @@ object LlmImport {
         fun pick(vararg names: String): String? = names.firstNotNullOfOrNull { name ->
             root[name]?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }?.trim()?.takeIf { it.isNotEmpty() }
         }
-        val key = pick("apiKey", "api_key", "key", "token")
-            ?: return fail("JSON 里没有 apiKey 字段。")
+        // F-23：先取 endpoint——本地服务允许 JSON 里不写 apiKey。
         val endpoint = pick("endpoint", "baseUrl", "base_url", "url") ?: fallbackEndpoint
+        val key = pick("apiKey", "api_key", "key", "token")
+        if (key == null && !isLocalEndpoint(endpoint)) {
+            return fail("JSON 里没有 apiKey 字段。")
+        }
         val model = pick("model") ?: fallbackModel
-        return build(endpoint, key, model)
+        return build(endpoint, key.orEmpty(), model)
     }
 
     /** `https://... sk-xxx [model]`：从服务商文档里复制的那一行。 */
@@ -76,9 +86,12 @@ object LlmImport {
         val parts = line.split(Regex("\\s+")).filter { it.isNotBlank() }
         val endpoint = parts.getOrNull(0) ?: fallbackEndpoint
         val key = parts.getOrNull(1)
-            ?: return fail("只有地址、没有 key：把 key 一起粘进来（地址 和 key 之间留个空格）。")
+        // F-23：本地服务可以只贴地址，没有第二段也算合法。
+        if (key == null && !isLocalEndpoint(endpoint)) {
+            return fail("只有地址、没有 key：把 key 一起粘进来（地址 和 key 之间留个空格）。")
+        }
         val model = parts.getOrNull(2) ?: fallbackModel
-        return build(endpoint, key, model)
+        return build(endpoint, key.orEmpty(), model)
     }
 
     private fun fromKey(key: String, endpoint: String, model: String): LlmImportResult =
@@ -92,11 +105,45 @@ object LlmImport {
         if (key.any { it.isWhitespace() }) {
             return fail("key 里不能有空格或换行 —— 复制的时候可能多带了一段。")
         }
-        if (key.length < 8) {
-            return fail("key 太短了（" + key.length + " 个字符），看起来不像一个完整的 key。")
+        val cleanKey = key.trim()
+        if (cleanKey.isEmpty()) {
+            // F-23：本地服务（Ollama / vLLM / LM Studio）本来就不校验 key，
+            // 空 key 是正常配置；只有远端服务缺 key 才是错。
+            if (!isLocalEndpoint(normalized)) {
+                return fail("key 不能为空：只有本地服务（localhost / 127.0.0.1 / [::1] / 0.0.0.0）可以不填 key。")
+            }
+        } else if (cleanKey.length < 8) {
+            return fail("key 太短了（" + cleanKey.length + " 个字符），看起来不像一个完整的 key。")
         }
         if (model.isBlank()) return fail("model 不能为空。")
-        return LlmImportResult(LlmConfig(normalized, key, model.trim()))
+        return LlmImportResult(LlmConfig(normalized, cleanKey, model.trim()))
+    }
+
+    /**
+     * 这个地址是不是**本机**的推理服务（F-23）。
+     *
+     * 本机服务（Ollama / vLLM / LM Studio）不校验 API key，所以「空 key」对它们是正常配置；
+     * 远端服务缺 key 一定是配置错了。抽成纯函数是为了能测：界面与 [LlmConfigLoader]
+     * 的「已配置」判定都用同一份口径，避免一边允许保存、一边又显示未配置。
+     *
+     * 认 `localhost` / `127.0.0.1` / `[::1]` / `0.0.0.0`（带端口、带路径都行）；
+     * 域名里含 "localhost" 不算（`notlocalhost.evil.com` 不是本机）。
+     */
+    fun isLocalEndpoint(endpoint: String): Boolean {
+        var rest = endpoint.trim()
+        rest = rest.substringAfter("://", rest)
+        // query/fragment 不是 host 的一部分（`http://localhost?x=1` 以前会把 ?x=1 算进 host）。
+        rest = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+        // user:pass@ 也不属于 host（`http://user:pass@localhost` 以前因两个冒号判成非本地）。
+        rest = rest.substringAfterLast('@')
+        val host = when {
+            // IPv6 带方括号：[::1] 或 [::1]:11434
+            rest.startsWith("[") -> rest.removePrefix("[").substringBefore("]")
+            // IPv4/域名带端口：host:port（未加括号时最多出现一个冒号）
+            rest.count { it == ':' } == 1 -> rest.substringBefore(':')
+            else -> rest
+        }.trim().trimEnd('.').lowercase() // localhost. 的尾点等价
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0.0.0.0"
     }
 
     /**

@@ -70,7 +70,8 @@ internal fun LlmImportDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "粘贴 API key，或服务商给的一整段配置。导入后立刻生效，不用重启。",
+                    "粘贴 API key，或服务商给的一整段配置。导入后立刻生效，不用重启。" +
+                        "本地模型（Ollama 等）不用 key，只贴地址就行。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -132,7 +133,8 @@ internal fun LlmImportDialog(
             ChromeButton(
                 label = "导入",
                 onClick = { submit() },
-                enabled = raw.isNotBlank(),
+                // F-23：本地预设（Ollama 等）不需要 key，空输入也能导入。
+                enabled = raw.isNotBlank() || LlmImport.isLocalEndpoint(preset.endpoint),
             )
         },
         dismissButton = {

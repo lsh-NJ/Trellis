@@ -47,8 +47,10 @@ object LlmConfigLoader {
         val key = System.getenv(ENV_KEY) ?: fromFile?.key
         val thinking = envThinking() ?: fromFile?.thinking
 
-        if (key.isNullOrBlank()) return null
-        return LlmConfig(endpoint, key, model, thinking)
+        // F-23：本地推理服务（Ollama 等）不需要 key，空 key 也照样算「已配置」；
+        // 远端服务空 key 仍然视为未配置（和以前一致）。
+        if (key.isNullOrBlank() && !LlmImport.isLocalEndpoint(endpoint)) return null
+        return LlmConfig(endpoint, key.orEmpty(), model, thinking)
     }
 
     /**
@@ -60,9 +62,12 @@ object LlmConfigLoader {
      */
     fun fromFile(home: File = defaultHome()): LlmConfig? {
         val fromFile = readFile(File(home, "llm.json")) ?: return null
-        val key = fromFile.key?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val endpoint = fromFile.endpoint?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_ENDPOINT
+        val key = fromFile.key?.trim().orEmpty()
+        // F-23：本地服务空 key 也算已配置；远端服务空 key 仍当作没有配置。
+        if (key.isEmpty() && !LlmImport.isLocalEndpoint(endpoint)) return null
         return LlmConfig(
-            endpoint = fromFile.endpoint?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_ENDPOINT,
+            endpoint = endpoint,
             apiKey = key,
             model = fromFile.model?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_MODEL,
             thinking = fromFile.thinking,
@@ -73,6 +78,8 @@ object LlmConfigLoader {
     fun source(home: File = defaultHome()): String = when {
         !System.getenv(ENV_KEY).isNullOrBlank() -> "环境变量"
         File(home, "llm.json").isFile -> "llm.json"
+        // F-23：只设了本机地址、没有 key 的环境变量也算配好了（本地模型不需要 key）。
+        System.getenv(ENV_ENDPOINT)?.let { LlmImport.isLocalEndpoint(it) } == true -> "环境变量"
         else -> "未配置"
     }
 

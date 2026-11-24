@@ -785,12 +785,12 @@ internal fun groupDocumentParagraphs(lines: List<DocumentLine>): List<DocumentPa
         var end = index
         val mergeable = line.kind != DocumentLineKind.Heading
         if (mergeable) {
-            val key = paragraphGroupKey(line.kind)
+            val key = paragraphGroupKey(line)
             while (end + 1 < lines.size) {
                 val next = lines[end + 1]
                 if (next.start >= next.end) break
                 if (next.kind == DocumentLineKind.Heading) break
-                if (paragraphGroupKey(next.kind) != key) break
+                if (paragraphGroupKey(next) != key) break
                 end++
             }
         }
@@ -800,10 +800,11 @@ internal fun groupDocumentParagraphs(lines: List<DocumentLine>): List<DocumentPa
     return paragraphs
 }
 
-private fun paragraphGroupKey(kind: DocumentLineKind): String = when (kind) {
+private fun paragraphGroupKey(line: DocumentLine): String = when (val kind = line.kind) {
     DocumentLineKind.Heading -> "heading"
     DocumentLineKind.Paragraph -> "paragraph"
-    DocumentLineKind.BulletItem -> "bullet"
+    // 任务清单和普通无序列表分成两组：gutter 标记不同（☑ / •），混在一段会只剩首行符号。
+    DocumentLineKind.BulletItem -> if (line.isTask) "task" else "bullet"
     DocumentLineKind.OrderedItem -> "ordered"
     DocumentLineKind.Quote -> "quote"
     DocumentLineKind.CodeFence, DocumentLineKind.CodeContent -> "code"
@@ -815,7 +816,8 @@ private fun paragraphGroupKey(kind: DocumentLineKind): String = when (kind) {
 /** gutter 里显示的段落标记。 */
 internal fun paragraphMarker(line: DocumentLine): String = when (line.kind) {
     DocumentLineKind.Heading -> "H" + line.headingLevel.coerceIn(1, 6)
-    DocumentLineKind.BulletItem -> "\u2022"
+    // 评审 D-29：任务清单和段落式编辑器（Tiptap）统一用 ☑，普通无序列表仍是 •。
+    DocumentLineKind.BulletItem -> if (line.isTask) "\u2611" else "\u2022"
     DocumentLineKind.OrderedItem -> "\u2630"
     DocumentLineKind.Quote -> "\u258D"
     DocumentLineKind.CodeFence, DocumentLineKind.CodeContent -> "{ }"

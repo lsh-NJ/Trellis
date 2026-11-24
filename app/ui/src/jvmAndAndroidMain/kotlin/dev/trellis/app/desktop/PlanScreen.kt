@@ -36,7 +36,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -433,7 +432,7 @@ private fun PlanRhythmCard(runtime: AppRuntime) {
                     add(
                         "周复盘已生成：" +
                             report.reviewedWeeks.joinToString("、") { planWeekHumanLabel(it, runtime.planWeekCards) } +
-                            "（可在对话里让 AI 讲一遍）",
+                            "（可在对话里让管家讲一遍）",
                     )
                 }
                 if (report.poolRemaining > 0) add("待安排还剩 " + report.poolRemaining + " 个")
@@ -625,12 +624,13 @@ private fun PlanSimulatedBanner(runtime: AppRuntime) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "模拟时间 · " + simulated,
+                    // C-16：调试横幅也走同一套单日写法，不再摆 `2026-11-24` 的 ISO 日期。
+                    "模拟时间 · " + monthDayLabel(simulated.toString()),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    "真实时间 " + java.time.LocalDate.now() +
+                    "真实时间 " + monthDayLabel(java.time.LocalDate.now().toString()) +
                         "；计划相关的结算、补周、复盘、铺天都按模拟日期走。这只是调试工具，不要在上面决定真实计划。",
                     style = tokens.type.meta,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -686,6 +686,7 @@ private fun PlanErrorBanner(message: String, onDismiss: () -> Unit) {
  */
 @Composable
 private fun PlanSettingsDialog(runtime: AppRuntime) {
+    val tokens = LocalTrellisTokens.current
     var confirmAbandon by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val planTitle = runtime.planTitle ?: ""
@@ -705,14 +706,23 @@ private fun PlanSettingsDialog(runtime: AppRuntime) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedButton(onClick = { runtime.bumpPlanDailyDraft(-5) }) { Text("−") }
+                    // C-28：换宿主控件，别在弹窗里混一块 M3 OutlinedButton。
+                    ChromeButton(
+                        label = "−",
+                        filled = false,
+                        onClick = { runtime.bumpPlanDailyDraft(-5) },
+                    )
                     Text(
                         runtime.planDailyDraft.toString(),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text("分钟", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = { runtime.bumpPlanDailyDraft(5) }) { Text("+") }
+                    ChromeButton(
+                        label = "+",
+                        filled = false,
+                        onClick = { runtime.bumpPlanDailyDraft(5) },
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(30, 45, 60, 90, 120).forEach { minutes ->
@@ -732,8 +742,15 @@ private fun PlanSettingsDialog(runtime: AppRuntime) {
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                // 危险区放在最后、和上面的「改数字」隔开：放弃/删除都不可撤销。
-                Spacer(Modifier.height(4.dp))
+                // C-28：危险操作收进独立的「危险区」分区：和上面「改数字」用分隔线断开，
+                // 标题写明这是不可撤销的动作，不再混在正文里。
+                Spacer(Modifier.height(6.dp))
+                HorizontalDivider(color = tokens.colors.rule)
+                Text(
+                    "危险区",
+                    style = tokens.type.caption,
+                    color = MaterialTheme.colorScheme.error,
+                )
                 if (planAbandoned) {
                     Text(
                         "删除这个计划",
@@ -1031,7 +1048,7 @@ private fun PlanReviewNudge(runtime: AppRuntime) {
 /**
  * C-06：计划文档的页内只读浮层（替代原来跳知识库页）。
  *
- * 只读、不编辑：改文档仍然跟 AGENT 说。这里用 `runtime.planDocStore` 直接读文件，
+ * 只读、不编辑：改文档仍然跟管家说。这里用 `runtime.planDocStore` 直接读文件，
  * 不碰 AppRuntime 的 `openPlanDocs`（那条路会切 `currentTab`，是这次要去掉的跳转）。
  * 计划文档的完整版仍在知识库「计划文档」分类里（那里有目录/全文）；这个浮层只解决
  * 「点一下就回来、不迷路」。
@@ -1231,10 +1248,17 @@ private fun PlanWeekQueueCard(runtime: AppRuntime) {
             )
         }
         if (runtime.planQueueUnits.isEmpty()) {
+            // C-22/C-30：同一张卡里只留一句空态 + 一个动作；称呼统一「管家」，不再写 AGENT。
             Text(
-                "这一周还没有节点；在对话里让 AGENT 排本周，或先看别的周。",
+                "这一周还没有节点。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(2.dp))
+            ChromeButton(
+                label = "去对话里让管家排",
+                filled = false,
+                onClick = { runtime.currentTab = TAB_CHAT },
             )
             return@Column
         }

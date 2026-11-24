@@ -93,4 +93,14 @@ actual object HostPlatform {
      * 不会调到这里；返回 null 让调用方安静跳过。
      */
     actual fun choosePluginArchive(): File? = null
+
+    /**
+     * 手机没有等价的同步文件夹选择 API（SAF 的目录授权要走 `ActivityResult`，
+     * 共享层拿不到）；返回 null，设置页据此回退成「手输路径」。
+     */
+    actual fun chooseDirectory(title: String): File? = null
+
+    actual fun beep() {
+        // 手机端到点提醒走系统通知/震动由壳决定；共享层出声会抢 AudioFocus，这里不响。
+    }
 }

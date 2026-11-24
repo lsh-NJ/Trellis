@@ -696,8 +696,27 @@ class AppRuntime private constructor() {
     val timerStarted: Boolean
         get() = timerElapsedSeconds > 0 || timerRunning || timerFinished
 
-    /** 从任务行点 ⏱ 进来：默认番茄钟 25 分钟，等人点「开始」。 */
+    /**
+     * B-09 运行时兜底：已经有开始的计时时，这次「开计时」只把窗口亮出来。
+     *
+     * 第一波已经在任务页把按钮禁掉了，但入口不止一个（任务行 ⏱、计划节点、插件动作），
+     * 直接调运行时仍会进来。以前进来就先 `endNodeSession()` 再清零秒表，上一段已经计的
+     * 时间会静默丢——计划节点还可能因此结束掉上一段 session。现在只亮窗 + 记一句原因，
+     * 什么都不重置；想换目标得先「结束并记入」或「关闭」上一段。
+     */
+    private fun keepExistingTimer(): Boolean {
+        val attached = timerNodeTarget != null || timerTaskId != null
+        if (timerOpenVerdict(timerVisible, timerStarted, attached) != TimerOpenVerdict.KeepExisting) return false
+        timerVisible = true
+        val title = timerTaskTitle.ifBlank { "上一段计时" }
+        planMessage = "计时窗还在计「" + title + "」：先结束并记入，或关掉它，再开新的（这段计时没有被重置）。"
+        appendAppLog("B-09 计时入口被运行时拦住：已有计时「" + title + "」未结束")
+        return true
+    }
+
+    /** 从任务行点 ⏱ 进来：默认倒计时 25 分钟，等人点「开始」。 */
     fun openTimer(task: Task) {
+        if (keepExistingTimer()) return
         endNodeSession()
         timerClosePromptVisible = false
         timerRunningBeforeClosePrompt = false
@@ -784,6 +803,14 @@ class AppRuntime private constructor() {
     }
 
     fun startTimer() {
+        // B-09：已经有一段「有主的」计时在跑（或暂停、到点没记入）时不再清零重来。
+        // 正常入口（窗口里的「开始」/「再来一轮」）不会踩到这里：前者 timerStarted=false，
+        // 后者 finished=true 走 restartTimer 的显式重置分支。
+        val attached = timerNodeTarget != null || timerTaskId != null
+        if (timerVisible && timerStarted && !timerFinished && attached) {
+            timerVisible = true
+            return
+        }
         timerTotalSeconds = if (timerMode == FocusMode.Countdown) timerMinutes * 60 else 0
         timerElapsedSeconds = 0
         timerFinished = false
@@ -802,15 +829,15 @@ class AppRuntime private constructor() {
         timerRunning = !timerRunning
     }
 
-    /** 番茄钟加时：总时长变长，接着跑。 */
+    /** 倒计时加时：总时长变长，接着跑；C-24 起加时也夹在 180 分钟上限内。 */
     fun extendTimer(minutes: Int) {
         if (timerMode != FocusMode.Countdown) return
-        timerTotalSeconds += minutes * 60
+        timerTotalSeconds = extendedTimerSeconds(timerTotalSeconds, minutes)
         timerFinished = false
         timerRunning = true
     }
 
-    /** 每秒被窗口里的协程调一次。倒计时到 0 就停住并置 finished。 */
+    /** 每秒被窗口里的协程调一次。倒计时到 0 就停住、置 finished，并发一条到点通知（C-25）。 */
     fun timerTick(seconds: Int = 1) {
         if (!timerRunning) return
         val step = advanceTimer(timerElapsedSeconds, seconds, timerTotalSeconds, timerMode)
@@ -818,6 +845,13 @@ class AppRuntime private constructor() {
         if (step.finished) {
             timerFinished = true
             timerRunning = false
+            // C-25：到点提醒。提示音每次都响（前台也能提醒），系统通知只在不在前台时发，
+            // 避免用户正看着窗口还被通知中心打扰（审查 P2）。两者失败都静默。
+            val (title, body) = timerFinishedNotice(timerTaskTitle, timerOnPlanNode)
+            HostPlatform.beep()
+            if (!windowFocused) {
+                notifyWithTarget(title, body, if (timerOnPlanNode) NotifyTarget.Plan else NotifyTarget.Chat)
+            }
         }
     }
 
@@ -1072,6 +1106,8 @@ class AppRuntime private constructor() {
      * 明明「在这道题上花多久」比「在这个任务上花多久」更值得记。
      */
     internal fun openOccurrenceTimer(planId: String, occurrenceId: String, title: String) {
+        // B-09：上一段计时没结束就不换目标，也不重置秒表。
+        if (keepExistingTimer()) return
         endNodeSession()
         timerClosePromptVisible = false
         timerRunningBeforeClosePrompt = false
@@ -1096,6 +1132,8 @@ class AppRuntime private constructor() {
      * 收掉上一次节点计时——否则这一段会被记到上一个计划节点头上。
      */
     internal fun prepareTimer(label: String, minutes: Int) {
+        // B-09：动作入口同样不许静默结束上一段计时。
+        if (keepExistingTimer()) return
         endNodeSession()
         timerClosePromptVisible = false
         timerRunningBeforeClosePrompt = false
@@ -1164,6 +1202,24 @@ class AppRuntime private constructor() {
     /** 正在跑一轮（流式回答或工具循环）；界面据此禁用输入。 */
     var chatBusy by mutableStateOf(false)
         private set
+
+    /**
+     * E-25：点过「调整一下」的建议行 id 集合。
+     *
+     * 建议卡以前点完「调整一下」仍然保持 Open、三个动作都能再点一遍，用户不知道
+     * 那句话到底有没有带进输入框。这里记下「已经带进输入框、等用户补完再发」的行，
+     * 卡片据此显示「调整中」，不再给重复按钮。只活在本次进程里：重启后回到 Open
+     * 可再点一次，不会把建议永久锁死。
+     */
+    internal var adjustingProposalLineIds by mutableStateOf<Set<Long>>(emptySet())
+        private set
+
+    /** 建议已被采纳/放弃时清掉「调整中」标记（卡片已经进入结果态）。 */
+    private fun clearAdjustingProposal(lineId: Long) {
+        if (lineId in adjustingProposalLineIds) {
+            adjustingProposalLineIds = adjustingProposalLineIds - lineId
+        }
+    }
 
     /**
      * 当前在哪一页。
@@ -1437,7 +1493,7 @@ class AppRuntime private constructor() {
             planTitle = planTitle.ifBlank { "这个计划" },
             subject = exercise.subjectLabel,
             exerciseId = exercise.id,
-            title = "学完「" + occurrence.title + "」，练一道题？",
+            title = "练一道题？",
             detail = buildString {
                 append("题库里有匹配「" + exercise.subject + "」的练习，只显示这一道；做完就回会话。")
                 masteryOf(practiceAttempts, exercise.subject)?.let {
@@ -1445,8 +1501,9 @@ class AppRuntime private constructor() {
                 }
             },
         )
-        val text = "学完「" + occurrence.title + "」了。" +
-            "题库里有匹配「" + exercise.subject + "」的练习，现在练一道吗？"
+        // E-35：正文只留引子。以前这句把卡里的标题/说明整段又重复了一遍
+        //（「题库里有匹配…现在练一道吗？」），同一件事在屏幕上出现两次。
+        val text = "学完「" + occurrence.title + "」了。"
         if (appendStewardLine(StewardRuntime.STEWARD_SESSION_ID, text, practice = proposal)) {
             stewardStore.appendMemory(
                 StewardMemoryEvent(
@@ -2632,6 +2689,7 @@ class AppRuntime private constructor() {
         // E-22：把结构化结果一起记在这条建议行上 —— 部分失败时卡片能分「成功 N 条 / 失败 M 条」，
         // 并给出「重试失败项 / 撤销这次采纳」；不再只有一个 Adopted 布尔态。
         chat[index] = line.copy(proposalState = ProposalState.Adopted, proposalAdoption = stats)
+        clearAdjustingProposal(lineId)
         val summary = stats.summary("已采纳管家建议：")
         addChatLine(ChatRole.Receipt, summary, receiptPlanLink = true)
         refreshPlan()
@@ -2799,17 +2857,27 @@ class AppRuntime private constructor() {
         val proposal = line.proposal ?: return
         if (line.proposalState != ProposalState.Open) return
         chat[index] = line.copy(proposalState = ProposalState.Dismissed)
+        clearAdjustingProposal(lineId)
         runCatching {
             stewardRuntime.rememberProposalDecision(clock.today(), adopted = false, summary = proposal.title)
         }
         persistChat()
     }
 
-    /** 「调整一下」：把协商的话带进输入框，用户补完后半句再发。 */
+    /**
+     * 「调整一下」：把协商的话带进输入框，用户补完后半句再发。
+     *
+     * E-25：以前草稿只有一句「这条建议我想调整一下：」，没有建议标题，发出去模型也
+     * 不知道在说哪张卡（尤其会话里前后有好几条建议时）。现在把建议标题一起带上，
+     * 并把这张卡标成「调整中」—— 不再允许重复点「调整一下 / 一键采纳」。
+     */
     internal fun negotiateStewardProposal(lineId: Long) {
         val line = chat.firstOrNull { it.id == lineId } ?: return
-        if (line.proposal == null) return
-        askInChat("这条建议我想调整一下：")
+        val proposal = line.proposal ?: return
+        if (line.proposalState != ProposalState.Open) return
+        if (lineId in adjustingProposalLineIds) return
+        adjustingProposalLineIds = adjustingProposalLineIds + lineId
+        askInChat("我想调整这条建议：「" + proposal.title + "」——")
     }
 
     /** 确保「管家」那段常驻会话存在：可以删，但下次启动会再建一个空壳。 */
@@ -4982,7 +5050,8 @@ class AppRuntime private constructor() {
         chat += ChatLine(
             nextChatLineId++,
             ChatRole.Assistant,
-            proposal.title,
+            // E-35：标题由卡片自己渲染，这一行不再重复一遍标题。
+            "",
             now,
             practiceProposal = proposal,
         )
@@ -5373,9 +5442,18 @@ class AppRuntime private constructor() {
     var planRearrangeHintIsError by mutableStateOf(false)
         private set
 
-    /** 侧栏里可拖的节点数：本周逾期 + 更早欠账。 */
+    /**
+     * 侧栏里可拖的节点数：本周逾期 + 更早欠账 + 待安排池（C-29）。
+     *
+     * 以前只算前两类，抽屉里明明还有「待安排」一段，按钮上却是「⇄ 重排 · 3」。
+     * 现在三段同源（和 [PlanRearrangeDrawer] 里实际列出来的行一致）。
+     */
     val planRearrangeCount: Int
-        get() = planOverdue?.let { it.thisWeek.size + it.backlog.size } ?: 0
+        get() = planRearrangeTotalCount(
+            thisWeek = planOverdue?.thisWeek?.size ?: 0,
+            backlog = planOverdue?.backlog?.size ?: 0,
+            pool = planPool.size,
+        )
 
     /**
      * 计划设置弹窗是否打开。
@@ -8404,3 +8482,12 @@ internal fun undoHostChanges(changes: List<HostChange>, current: HostSnapshot): 
     }
     return current.copy(uiPrefs = prefs, cardLayout = layout, pluginCardStyles = styles)
 }
+
+/**
+ * C-29：「重排」按钮上的数字 = 抽屉里真正能拖的三段之和。
+ *
+ * 以前运行时只加本周逾期 + 更早欠账，漏了「待安排」那一段：抽屉里明明还列着
+ * 可以拖进某天的单元，按钮上却不计数。抽成纯函数，UI 与测试共用同一口径。
+ */
+internal fun planRearrangeTotalCount(thisWeek: Int, backlog: Int, pool: Int): Int =
+    thisWeek.coerceAtLeast(0) + backlog.coerceAtLeast(0) + pool.coerceAtLeast(0)

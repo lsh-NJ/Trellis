@@ -116,10 +116,11 @@ internal fun AppTheme(
  * tnum（A-26：会变的数字不抖）与 0 字距（中文标签不被拉丁字距撑开）都由 token 的
  * `role()` 统一带上，这里不再重复写一份，也不会再漏。
  *
- * 主题仍然只决定整体缩放（[ChromeStyle.scale]），字族固定系统字体：
- * 中文界面不跟着主题换字族（Bento 的窄体/等宽样片在中文里必然回退系统字体，
- * 屏幕会变成「中文系统字体 + 数字英文等宽」的混排）。等宽只留给本来就该等宽的
- * [TokenType.code]（代码、时间戳、计时器数字）。
+ * 字族（A-29）：主题包的 labelFamily / titleFamily / displayFamily 现在真的生效——
+ * [tokenType] 把三档分别落到「小标/控件」「标题/页标题」「大数字读数」上。主题包里只有
+ * Barlow Condensed 与 IBM Plex Mono（都没有 CJK 字形），所以中文在这些档位按平台回退、
+ * 数字与拉丁字母保留主题观感；正文（body/read）固定系统字体，中文长文可读性优先。
+ * 等宽只留给本来就该等宽的 [TokenType.code]（代码、时间戳、计时器数字）。
  */
 internal fun typographyFor(chrome: ChromeStyle): Typography {
     val type = tokenType(chrome)

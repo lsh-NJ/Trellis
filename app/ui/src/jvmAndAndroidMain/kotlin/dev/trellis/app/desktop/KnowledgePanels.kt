@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -57,6 +60,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -145,6 +149,9 @@ internal fun KnowledgeSnackbar(
     isError: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    /** 可选的动作（评审 D-23：导出的文件「在文件夹中显示」）。 */
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     val tokens = LocalTrellisTokens.current
     val scheme = MaterialTheme.colorScheme
@@ -170,6 +177,19 @@ internal fun KnowledgeSnackbar(
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.width(10.dp))
+        // 动作按钮（评审 D-23）：与 × 同排，只在调用方给了回调时出现。
+        if (actionLabel != null && onAction != null) {
+            Text(
+                actionLabel,
+                style = tokens.type.meta,
+                color = scheme.primary,
+                modifier = Modifier
+                    .clip(ControlShape)
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         Text(
             "×",
             style = tokens.type.meta,
@@ -406,8 +426,12 @@ internal fun PlanDocListRow(
 /**
  * 知识库左栏的「计划文档」分类：计划与草稿都能直接点开（只读，见 [PlanDocPage]）。
  *
- * 计划文档原来只能从计划页跳进来，且是二级页；现在这里有常驻入口，所以分类要一直露出
- * 「还没有计划文档」的空态，用户才知道这个分类存在。行多了限高内滚，别把下面的笔记列表挤没。
+ * 评审 D-32：以前不管有没有内容都永久占两行（分类标题 + 「还没有计划文档」空态），
+ * 行也永远不选中。现在：
+ *  - **空的时候只占一行**：`计划文档 · 暂无` 合成一行，不再多占一行空态；
+ *  - **有内容时可折叠**：点分类标题收起/展开，默认展开但用户可以把它折走，把空间还给笔记列表；
+ *  - 计划行标「只读」：点开是整页只读预览（选择态在只读页里无法回显，用文案说明这个行为，
+ *    而不是让一行看起来能选中却永远不高亮）。
  */
 @Composable
 internal fun PlanDocListSection(
@@ -416,22 +440,47 @@ internal fun PlanDocListSection(
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tokens = LocalTrellisTokens.current
+    val empty = plans.isEmpty() && drafts.isEmpty()
+    // 有内容时才允许折叠；空态固定一行，不记折叠状态（没有可折的东西）。
+    var expanded by remember(plans.size, drafts.size) { mutableStateOf(true) }
     Column(modifier) {
-        Text(
-            "计划文档",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
-        )
-        if (plans.isEmpty() && drafts.isEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (empty) Modifier else Modifier.clickable { expanded = !expanded })
+                .padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                "还没有计划文档",
-                style = LocalTrellisTokens.current.type.meta,
+                "计划文档",
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
             )
-            return@Column
+            if (empty) {
+                // 评审 D-32：空态压到同一行，只留一句「暂无」，不占第二行。
+                Text(
+                    "· 暂无",
+                    style = tokens.type.meta,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            } else {
+                Text(
+                    (plans.size + drafts.size).toString(),
+                    style = tokens.type.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (expanded) "▾" else "▸",
+                    style = tokens.type.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
+        if (empty || !expanded) return@Column
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -443,6 +492,7 @@ internal fun PlanDocListSection(
                 PlanDocListRow(
                     label = entry.label,
                     selected = false,
+                    meta = "只读",
                     onClick = { onOpen(entry.id) },
                 )
             }
@@ -451,7 +501,7 @@ internal fun PlanDocListSection(
                 PlanDocListRow(
                     label = entry.label,
                     selected = false,
-                    meta = "草稿",
+                    meta = "草稿 · 只读",
                     onClick = { onOpen(entry.id) },
                 )
             }
@@ -545,9 +595,14 @@ internal fun NoteConceptPanel(
     onAddConcept: (String) -> Unit,
     onRestoreConcept: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** 空态「AI 整理」按钮；null = 页面没接（不画假按钮）。 */
+    onAiOrganize: (() -> Unit)? = null,
 ) {
     var input by remember { mutableStateOf("") }
     val tokens = LocalTrellisTokens.current
+    // D-28：空态里的「手动添加」要真的把焦点交给输入框（以前写「在下面加」但输入框在视觉上很远）。
+    val inputFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
     // 「已移除（仅本篇）」默认收起；刚移除一个概念时，标题旁边闪一下亮色「＋1」。
     var showRemoved by remember { mutableStateOf(false) }
     var pulseVisible by remember { mutableStateOf(false) }
@@ -579,11 +634,14 @@ internal fun NoteConceptPanel(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.weight(1f))
-            Text(
-                concepts.size.toString(),
-                style = tokens.type.caption,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // 评审 D-28：0 个概念时不显示「0」——计数只有非空才有意义。
+            if (concepts.isNotEmpty()) {
+                Text(
+                    concepts.size.toString(),
+                    style = tokens.type.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         // 评审 D-16：× 的真实语义是「从本篇移除标注」，不是删概念库。
         // 面板上直接写清楚，避免用户以为点一下概念就没了（概念库数据在 concepts.json）。
@@ -596,12 +654,28 @@ internal fun NoteConceptPanel(
             )
         }
         if (concepts.isEmpty()) {
+            // 评审 D-28：空态不再只留一句「在下面加」——给两个**真按钮**：
+            // 「AI 整理」真的跑整理，「手动添加」把焦点交给下面的输入框。
             Text(
-                "这篇还没有概念。点页头「AI 整理」让模型补，也可以在下面加。",
+                "这篇还没有概念：可以让 AI 从正文里抽一轮，也可以直接手动加。",
                 style = tokens.type.meta,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
             )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onAiOrganize != null) {
+                    ChromeButton(label = "AI 整理", onClick = onAiOrganize, filled = true)
+                }
+                ChromeButton(
+                    label = "手动添加",
+                    onClick = { scope.launch { inputFocus.requestFocusWhenReady() } },
+                    filled = false,
+                )
+            }
         } else {
             // 概念多的时候只占一段固定高度、内部滚动，别把下面的目录挤没；
             // 添加概念输入框留在滚动区外，始终可见。
@@ -657,6 +731,7 @@ internal fun NoteConceptPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
+                .focusRequester(inputFocus)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown &&
                         (event.key == Key.Enter || event.key == Key.NumPadEnter)
@@ -1076,7 +1151,9 @@ internal fun KnowledgeSearchResults(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        concept.noteCount.toString() + " 篇",
+                        // 评审 D-33：概念没有本页详情（v1.3 起概念详情只在网络浮窗里看），
+                        // 点一行会切到网络并居中该节点——把这件事写在行上，不让点击像「莫名跳页」。
+                        concept.noteCount.toString() + " 篇 · → 网络",
                         style = tokens.type.caption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

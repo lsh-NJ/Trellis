@@ -129,8 +129,11 @@ internal fun PlanWeekTicker(runtime: AppRuntime) {
             selected != null -> Text(
                 buildString {
                     append(selected.label)
-                    if (selected.chapter.isNotBlank()) append(" · ").append(selected.chapter)
                     val range = selected.rangeLabel.ifBlank { isoWeekRangeLabel(selected.week) }
+                    // C-16：章节兜底值里可能带 ISO 周号（`2026-W44 · 11.16 – 11.22`），
+                    // 过一遍人话化；和下面括号里的区间重复时直接不显示。
+                    val chapter = planChapterLabel(selected.chapter, selected.week, range)
+                    if (chapter != null) append(" · ").append(chapter)
                     if (range.isNotBlank()) append("（").append(range).append("）")
                     if (selected.placeholder) append(" · 本周还没排") else if (!selected.scheduled) append(" · 还没排到天")
                 },
@@ -509,6 +512,41 @@ internal fun planWeekHumanLabel(week: String, cards: List<PlanWeekCard>): String
 /** C-21：时长统一成「约 N 分钟」。 */
 internal fun approxMinutesLabel(minutes: Int): String = "约 " + minutes + " 分钟"
 
+/**
+ * C-16：周卡上「这一周在讲什么」的那一小段文字（[PlanWeekCard.chapter]）。
+ *
+ * 后端在「这周没有单元」时会用承诺标签兜底，值是 `2026-W44 · 11.16 – 11.22` 这种带 ISO 周号
+ * 的组合；直接摆到刻度条上就露馅了，而且和同一行括号里的日期区间重复。这里统一：
+ *  - 以 ISO 周号开头 → 只留后面的区间（没有后缀就用 [isoWeekRangeLabel] 现算）；
+ *  - 得到的文字和旁边括号里的区间一样、或者就是周号本身 → 返回 null，调用点不再重复；
+ *  - 真正的章节名原样返回。
+ */
+internal fun planChapterLabel(chapter: String, week: String, range: String): String? {
+    val text = chapter.trim()
+    if (text.isEmpty()) return null
+    if (text == week) return null
+    val isoWeekPrefix = Regex("""^(\d{4}-W\d{2})(?:\s*·\s*(.*))?$""").find(text)
+    if (isoWeekPrefix != null) {
+        val weekRange = isoWeekRangeLabel(isoWeekPrefix.groupValues[1])
+        val rest = isoWeekPrefix.groupValues[2].trim()
+        val label = if (rest.isEmpty()) weekRange else rest
+        return label.takeIf { it.isNotBlank() && it != range }
+    }
+    return text.takeIf { it != range }
+}
+
+/**
+ * C-22：队列模式下日折叠卡的空文案。
+ *
+ * 队列模式里「本周节点」卡已经用一句空态说明这周没排，下面日卡再报一次
+ * 「这一周还没有完成记录」就是同一张卡里的两条空文案；这里让后者直接返回 null（不渲染）。
+ */
+internal fun planDayAccordionEmptyCopy(onlyCompleted: Boolean, queueEmpty: Boolean): String? = when {
+    onlyCompleted && queueEmpty -> null
+    onlyCompleted -> "这一周还没有完成记录。"
+    else -> "这一周还没有排内容。"
+}
+
 /** B-06：计划节点行的副标题带上来来源（学习计划）与统一时长写法。 */
 internal fun planNodeRowMeta(chapter: String, minutes: Int): String = buildString {
     append("学习计划")
@@ -564,11 +602,14 @@ internal fun PlanDayAccordion(
             runtime.planDays
         }
         if (days.isEmpty()) {
-            Text(
-                if (onlyCompleted) "这一周还没有完成记录。" else "这一周还没有排内容。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // C-22：队列模式的空态由上面的「本周节点」卡统一给一句，这里不再叠第二条。
+            planDayAccordionEmptyCopy(onlyCompleted, queueEmpty = runtime.planQueueUnits.isEmpty())?.let { copy ->
+                Text(
+                    copy,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         days.forEach { day ->
             val expanded = day.day == expandedDay

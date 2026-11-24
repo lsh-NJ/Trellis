@@ -93,7 +93,7 @@ class AppRuntimeTest {
         assertEquals("逾期 2 天", label)
 
         val doneLabel = dueLabel(endOfDayMs(yesterday), done = true)
-        assertEquals("原本 " + dateLabel(yesterday) + " 到期", doneLabel)
+        assertEquals("原定 " + dateLabel(yesterday) + " 到期", doneLabel)
     }
 
     @Test

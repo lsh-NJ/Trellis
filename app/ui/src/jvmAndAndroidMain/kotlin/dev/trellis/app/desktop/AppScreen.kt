@@ -1,6 +1,11 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -64,6 +71,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -217,7 +225,8 @@ private fun Pill(text: String, background: Color, foreground: Color) {
     Box(
         modifier = Modifier.clip(RoundedCornerShape(tokens.radius.control))
             .background(background)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            // A-27：小牌内边距走阶梯（10/6 → 12/4）。
+            .padding(horizontal = LocalTrellisTokens.current.space.m, vertical = LocalTrellisTokens.current.space.xs),
     ) {
         Text(text, style = tokens.type.meta, color = foreground)
     }
@@ -273,13 +282,40 @@ private fun navColors(runtime: AppRuntime): NavColors =
 private val NAV_TABS = listOf(TAB_TASKS, TAB_PLAN, TAB_KNOWLEDGE, TAB_CHAT, TAB_ACTIVITY, TAB_SETTINGS)
 
 /** 导航标签：顶栏与左栏共用一份，免得同一条页在两种形态里叫两个名字。 */
-private fun navLabel(tab: Int): String = when (tab) {
+internal fun navLabel(tab: Int): String = when (tab) {
     TAB_TASKS -> "任务"
     TAB_PLAN -> "计划"
     TAB_KNOWLEDGE -> "知识库"
     TAB_CHAT -> "对话"
     TAB_ACTIVITY -> "活动"
     else -> "设置"
+}
+
+/**
+ * A-32：导航忙碌指示——一个独立脉冲点，**标签文字保持不变**。
+ *
+ * 以前忙碌时把标签改成「对话 ···」，文字宽度一变整条导航就左右跳（左栏还会换行），
+ * 而「···」既不是进度也不是可点状态。现在忙碌只在标签/图标旁加一个呼吸点，
+ * 文案永远稳定，脉冲只负责说「正在忙」。
+ */
+@Composable
+private fun NavBusyDot(active: Boolean = true, modifier: Modifier = Modifier) {
+    val tokens = LocalTrellisTokens.current
+    val transition = rememberInfiniteTransition(label = "navBusy")
+    val pulse by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "navBusyAlpha",
+    )
+    // 不忙碌时也占同样的 6dp（只是透明）：忙碌开关不能把标签挤动 1dp。
+    Box(
+        modifier = modifier
+            .size(6.dp)
+            .alpha(if (active) pulse else 0f)
+            .clip(CircleShape)
+            .background(tokens.colors.accent),
+    )
 }
 
 /** 导航图标：同上，两种形态共用。 */
@@ -427,7 +463,13 @@ private fun TabBar(runtime: AppRuntime) {
                     onClick = { runtime.currentTab = tab },
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (tab == TAB_CHAT && runtime.chatBusy) navLabel(tab) + " ···" else navLabel(tab))
+                            // A-32：标签文字恒定（忙碌不再拼「···」），忙碌用独立脉冲点表达。
+                            Text(navLabel(tab))
+                            if (tab == TAB_CHAT) {
+                                // 位置常驻（空闲时透明），忙碌开关不会让标签左右跳。
+                                Spacer(Modifier.width(tokens.space.xs))
+                                NavBusyDot(active = runtime.chatBusy)
+                            }
                             // A-14：顶栏模式也要有未读徽标（以前只有左栏有）。
                             if (tab == TAB_CHAT && unread > 0) {
                                 Spacer(Modifier.width(tokens.space.xs))
@@ -451,6 +493,7 @@ private fun TabBar(runtime: AppRuntime) {
 @Composable
 private fun NavRail(runtime: AppRuntime) {
     val nav = navColors(runtime)
+    val tokens = LocalTrellisTokens.current
     // 导航与内容之间是一条装饰竖线，不承担边界职责：读发丝线 rule（≈1.4–1.5:1），
     // 不要读已经抬到 ≥3:1 的 outlineVariant，否则整条导航栏会变成一道硬边。
     val divider = LocalTrellisTokens.current.colors.rule
@@ -467,13 +510,14 @@ private fun NavRail(runtime: AppRuntime) {
                     strokeWidth = 1.dp.toPx(),
                 )
             }
-            .padding(vertical = 14.dp),
+            // A-27：导航留白走 TokenSpace（14/6/10 → 12/8/12），不再用奇数散值。
+            .padding(vertical = tokens.space.m),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(tokens.space.s),
     ) {
         // A-16：品牌块可点（回任务首页）、hover 有反馈、描边 ≥3:1，不再是死色块。
         BrandMark(runtime, size = 40.dp)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(tokens.space.s))
         NAV_TABS.forEach { tab -> NavRailItem(runtime, nav, tab) }
     }
 }
@@ -490,12 +534,12 @@ private fun NavRailItem(runtime: AppRuntime, nav: NavColors, tab: Int) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp)
+            .padding(horizontal = tokens.space.m)
             // A-19：导航项圆角走 token（原来写死 4dp）。
             .clip(RoundedCornerShape(tokens.radius.control))
             .background(container)
             .clickable { runtime.currentTab = tab }
-            .padding(vertical = 7.dp),
+            .padding(vertical = tokens.space.s),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -509,9 +553,19 @@ private fun NavRailItem(runtime: AppRuntime, nav: NavColors, tab: Int) {
                     modifier = Modifier.align(Alignment.TopEnd),
                 )
             }
+            // A-32：忙碌是图标角上的独立脉冲点（叠在图标上，不占布局），
+            // 标签文字永远不变、导航项高度也不变，切忙碌态不会让整栏跳一下。
+            if (tab == TAB_CHAT && runtime.chatBusy) {
+                NavBusyDot(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(top = tokens.space.xs),
+                )
+            }
         }
         Text(
-            if (tab == TAB_CHAT && runtime.chatBusy) navLabel(tab) + " ···" else navLabel(tab),
+            // A-32：标签文字恒定，忙碌不再拼「···」。
+            navLabel(tab),
             style = tokens.type.meta,
             color = content,
         )
@@ -568,6 +622,9 @@ private fun TasksTab(runtime: AppRuntime, modifier: Modifier) {
                     TaskBoardSlot(runtime)
                     TaskHeaderSlot(runtime)
                     ReportChartSlot(runtime)
+                    // B-16：清单/盘点都是「今天」，一屏常常只用到上半部分；
+                    // 补一层真数据（下周预告）把下半屏填上，不塞无意义占位。
+                    NextWeekPreviewCard(runtime)
                 }
             } else {
                 // 两栏共用**一层**滚动：原来左右两列各挂一根 verticalScroll，滚轮要看指针
@@ -586,6 +643,10 @@ private fun TasksTab(runtime: AppRuntime, modifier: Modifier) {
                             WeekProgressCard(runtime)
                             Spacer(Modifier.height(16.dp))
                             ReportChartSlot(runtime)
+                            // B-16：右栏信息下移/补齐——本周之后接「下周预告」，
+                            // 让右栏在宽屏上撑起下半屏，而不是一屏只用上半 40%。
+                            Spacer(Modifier.height(16.dp))
+                            NextWeekPreviewCard(runtime)
                         }
                     }
                 }
@@ -734,14 +795,101 @@ private fun WeekProgressCard(runtime: AppRuntime) {
         }
         Spacer(Modifier.height(tokens.space.m))
         val nextNode = runtime.todoPlanNodes.firstOrNull()?.nodes?.firstOrNull()
+        // B-09：计时窗开着就禁用（跑着会重置上一段，弹「记入/丢弃」确认时也一样）。
+        val timerButton = timerButtonUi(runtime.timerRunning || runtime.timerVisible)
         when {
-            nextNode != null -> ChromeButton(
-                label = if (runtime.timerRunning) "计时中…" else "开始计时",
-                onClick = { runtime.openNodeTimer(nextNode) },
-            )
+            nextNode != null -> {
+                ChromeButton(
+                    label = timerButton.label,
+                    // B-09：计时中禁用。再点一次会结束上一节点并重置本次计时，属于「看起来无害、
+                    // 实际丢进度」的动作；运行时的行为改动归第二波，这里先把入口挡住并说明。
+                    enabled = timerButton.enabled,
+                    onClick = { runtime.openNodeTimer(nextNode) },
+                )
+                timerButton.hint?.let { hint ->
+                    Spacer(Modifier.height(tokens.space.xs))
+                    Text(hint, style = tokens.type.meta, color = tokens.colors.ink3)
+                }
+            }
             progress.total == 0 -> Text("这一周还没排节点。", style = tokens.type.meta, color = tokens.colors.ink3)
             else -> Text("没排到具体日期的节点在计划页的待安排里。", style = tokens.type.meta, color = tokens.colors.ink3)
         }
+    }
+}
+
+/**
+ * B-09：右栏「开始计时」按钮的界面状态（纯函数，可单测）。
+ *
+ * 计时进行中时按钮必须禁用：再点一次会走 `openNodeTimer`，结束上一节点并重置计时。
+ * 禁用之外还要说明原因，否则用户只看到灰按钮，不知道去哪结束当前计时。
+ */
+internal data class TimerButtonUi(val label: String, val enabled: Boolean, val hint: String?)
+
+internal fun timerButtonUi(timerOpen: Boolean): TimerButtonUi = if (timerOpen) {
+    TimerButtonUi(
+        label = "计时中…",
+        enabled = false,
+        hint = "计时进行中：先在小窗结束或记入本次计时，再开始下一个节点。",
+    )
+} else {
+    TimerButtonUi(label = "开始计时", enabled = true, hint = null)
+}
+
+/**
+ * B-16：任务页「下周预告」的选周逻辑（纯函数，可单测）。
+ *
+ * 只取「ISO 周号晚于本周、且不是占位刻度」的第一周。周号格式固定 `yyyy-Www`，
+ * 零填充后字符串序即时间序，跨年也不会选错。
+ */
+internal fun nextWeekPreview(cards: List<PlanWeekCard>, todayWeek: String): PlanWeekCard? =
+    cards.asSequence()
+        .filter { !it.placeholder && it.week > todayWeek }
+        .minByOrNull { it.week }
+
+/**
+ * 下周预告卡（B-16 的第二信息层）。
+ *
+ * 任务页的清单/盘点都是「今天」，在宽屏上整页只占上半屏。这里用计划页已有的周数据
+ * 补一条真实的「下周」，不是硬塞的装饰：没有计划时整卡不渲染。
+ */
+@Composable
+private fun NextWeekPreviewCard(runtime: AppRuntime) {
+    val tokens = LocalTrellisTokens.current
+    val cards = runtime.planWeekCards
+    // 没有计划就不出现这张卡：空卡比没有更难看，也不该拿「无内容」区填版面。
+    if (cards.isEmpty()) return
+    val todayWeek = isoWeekOf(runtime.clock.today())
+    val preview = nextWeekPreview(cards, todayWeek)
+    BentoCard(title = "下周预告") {
+        if (preview == null) {
+            Text("下周还没排内容。", style = tokens.type.meta, color = tokens.colors.ink3)
+            Spacer(Modifier.height(tokens.space.s))
+            ChromeButton(
+                label = "去计划页安排",
+                filled = false,
+                onClick = { runtime.currentTab = TAB_PLAN },
+            )
+            return@BentoCard
+        }
+        Text(
+            preview.label + " · " + preview.rangeLabel,
+            style = tokens.type.meta,
+            color = tokens.colors.ink3,
+        )
+        Spacer(Modifier.height(tokens.space.xs))
+        Text(
+            preview.chapter,
+            style = tokens.type.body,
+            color = tokens.colors.ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(tokens.space.xs))
+        Text(
+            preview.unitCount.toString() + " 个单元 · 到计划页看细节",
+            style = tokens.type.meta,
+            color = tokens.colors.ink3,
+        )
     }
 }
 
@@ -822,31 +970,67 @@ private fun BentoCard(
                 }
                 trailing()
             }
-            Spacer(Modifier.height(14.dp))
+            // A-27：卡片内标题与正文间距 14 → 12（只有 4 的倍数与 12/16 两档）。
+            Spacer(Modifier.height(LocalTrellisTokens.current.space.m))
             content()
         }
     }
 }
 
+/**
+ * B-13：任务页空态给出的示例（点一下填进输入框，不直接创建）。
+ *
+ * 写成常量而不是散在界面里，是为了能被测试钉住「空态确实给了可点的示例」，
+ * 也方便以后统一改文案。
+ */
+internal val TaskEmptyStateExamples: List<String> = listOf(
+    "今天读完 30 页并做笔记",
+    "明天整理本周错题",
+    "周五前写完实验报告",
+)
+
+/** B-12：快捷键提示只在输入框聚焦时出现，不再常驻占一行。 */
+internal const val TaskInputShortcutHint: String = "ENTER 添加 · ESC 清空"
+
 /** 任务区：一块 bento 卡片里放清单 + 输入框，空列表时让插件说一句话。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: Boolean = true) {
     val scope = rememberCoroutineScope()
+    val tokens = LocalTrellisTokens.current
     val tasks = runtime.tasks
+    // B-13：输入框的草稿提到这一层，空态的示例按钮才能「点一下把示例填进输入框」，
+    // 而不是直接替用户建任务（建不建由用户按 ENTER 决定）。
+    var draft by remember { mutableStateOf("") }
     BentoCard(
         title = "待办",
         framed = framed,
         trailing = {
             Text(
                 tasks.count { !it.isDone }.toString() + " 条未完成",
-                style = LocalTrellisTokens.current.type.meta,
+                style = tokens.type.meta,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
     ) {
         if (tasks.isEmpty()) {
-            Text("还没有任务，在下面加一条试试。", style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(12.dp))
+            // B-13：空态不再只有一句「在下面加一条试试」。给 3 个可点示例，
+            // 点一下填进下方输入框（附带自然语言日期，交给已有时序解析），用户可以直接改。
+            Text("还没有任务。从下面的示例点一条，或在下面自己写一条：", style = tokens.type.body)
+            Spacer(Modifier.height(tokens.space.m))
+            // 示例文案长度不一，窄窗单列时要能换行，不能把三条挤成一条。
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(tokens.space.s)) {
+                TaskEmptyStateExamples.forEach { example ->
+                    ChromeChip(
+                        label = example,
+                        onClick = {
+                            draft = example
+                            runCatching { taskFocus.requestFocus() }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(tokens.space.m))
             SlotArea(
                 runtime.kernel.extensions,
                 Slots.EmptyState,
@@ -880,8 +1064,10 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
             var firstGroup = true
             groups.forEach { (label, groupTasks) ->
                 if (groupTasks.isEmpty()) return@forEach
-                if (!firstGroup) Spacer(Modifier.height(6.dp))
+                if (!firstGroup) Spacer(Modifier.height(tokens.space.s))
                 firstGroup = false
+                // B-11：分组标题（control 字级）与计数（meta 字级 + 凹陷小胶囊）分档，
+                // 不再同一样式只靠颜色区分层级。
                 GroupLabel(label, groupTasks.size)
                 groupTasks.forEach { task ->
                     HorizontalDivider(thickness = 1.dp, color = LocalTrellisTokens.current.colors.rule)
@@ -897,10 +1083,14 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
             }
 
             if (done.isNotEmpty()) {
-                if (!firstGroup) Spacer(Modifier.height(6.dp))
-                GroupLabel("已完成 · " + done.size + if (doneOpen) "（收起）" else "（展开）", null) {
-                    doneOpen = !doneOpen
-                }
+                if (!firstGroup) Spacer(Modifier.height(tokens.space.s))
+                // 「已完成」也走标题/计数分档；展开/收起改用独立折角，不再把状态拼进标题。
+                GroupLabel(
+                    text = "已完成",
+                    count = done.size,
+                    expanded = doneOpen,
+                    onClick = { doneOpen = !doneOpen },
+                )
                 if (doneOpen) {
                     done.forEach { task ->
                         HorizontalDivider(thickness = 1.dp, color = LocalTrellisTokens.current.colors.rule)
@@ -920,8 +1110,8 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
         TaskBoardPlanNodes(runtime)
         TaskBoardTodayDone(runtime)
 
-        Spacer(Modifier.height(14.dp))
-        AddTaskRow(runtime, taskFocus)
+        Spacer(Modifier.height(tokens.space.m))
+        AddTaskRow(runtime, taskFocus, draft = draft, onDraftChange = { draft = it })
 
         // 删除撤销：删完给 5 秒，条子自己会消失；不弹确认框。
         runtime.pendingDelete?.let { pending ->
@@ -962,7 +1152,8 @@ private fun TaskBoardPlanNodes(runtime: AppRuntime) {
                 .clickable { runtime.openPlanNode(group.planId) }
                 // A-17：整行可点，命中区不能只有文字那一行（约 26dp）。
                 .defaultMinSize(minHeight = MinHitTarget)
-                .padding(top = 6.dp, bottom = 2.dp),
+                // A-27：组头内边距走阶梯（6/2 → 8/4）。
+                .padding(top = tokens.space.s, bottom = tokens.space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -990,7 +1181,7 @@ private fun TaskBoardPlanNodes(runtime: AppRuntime) {
             // B-07：原来看起来像动作、其实是死文字。改成可点文字链，落到这份计划的计划页。
             ChromeTextLink(
                 label = "还有 " + group.hidden + " 个节点，去计划页看",
-                modifier = Modifier.padding(start = 10.dp, bottom = 4.dp),
+                modifier = Modifier.padding(start = tokens.space.m, bottom = tokens.space.xs),
                 onClick = { runtime.openPlanNode(group.planId) },
             )
         }
@@ -1022,13 +1213,14 @@ private fun TaskBoardTodayDone(runtime: AppRuntime) {
                 }
                 // A-17：整行可点，hit 区补到 ≥40dp。
                 .defaultMinSize(minHeight = MinHitTarget)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                // A-27：6/4 → 8/4。
+                .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
                 CheckMark(size = 16.dp)
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(tokens.space.s))
             Column(Modifier.weight(1f)) {
                 Text(
                     node.title,
@@ -1073,7 +1265,7 @@ private fun PlanNodeRowView(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChromeCheckbox(checked = false, onCheckedChange = onComplete)
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(tokens.space.s))
         Column(Modifier.weight(1f)) {
             Text(
                 text = node.title,
@@ -1106,28 +1298,57 @@ private fun PlanNodeRowView(
     }
 }
 
-/** 分组小标：标签字 + 条数。点了能折叠的会带下划线暗示。 */
+/**
+ * 分组小标：标签字 + 条数（B-11）。
+ *
+ * 以前「没有日期 2」「学习计划 3」都是同一个 labelMedium 样式，标题和计数只靠明度区分，
+ * 层级读不出来。现在分两档：
+ *  - 分组名：`type.control`（13/20/500）+ ink 墨色，是这一组的标题；
+ *  - 计数：`type.meta`（12/18/tnum）+ ink3，装在一个凹陷小胶囊里，明确是「数量」不是标题；
+ *  - 可折叠的分组额外给 ▸/▾ 折角，状态不再拼进标题文字。
+ */
 @Composable
-private fun GroupLabel(text: String, count: Int?, onClick: (() -> Unit)? = null) {
+private fun GroupLabel(
+    text: String,
+    count: Int?,
+    onClick: (() -> Unit)? = null,
+    expanded: Boolean? = null,
+) {
+    val tokens = LocalTrellisTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 2.dp)
+            .padding(top = tokens.space.s, bottom = tokens.space.xs)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = tokens.type.control,
+            color = tokens.colors.ink,
         )
         if (count != null) {
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(tokens.space.s))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(tokens.colors.sunken)
+                    .padding(horizontal = tokens.space.s, vertical = 1.dp),
+            ) {
+                Text(
+                    count.toString() + " 项",
+                    style = tokens.type.meta,
+                    // A-05：计数是文字，走 ink3（≥4.5），不用 alpha。
+                    color = tokens.colors.ink3,
+                )
+            }
+        }
+        if (expanded != null) {
+            Spacer(Modifier.width(tokens.space.xs))
             Text(
-                count.toString(),
-                style = LocalTrellisTokens.current.type.meta,
-                // A-05：计数是文字，原来 0.7 alpha 只有 3.80:1；走 ink3（≥4.5）。
-                color = LocalTrellisTokens.current.colors.ink3,
+                if (expanded) "▾" else "▸",
+                style = tokens.type.meta,
+                color = tokens.colors.ink3,
             )
         }
     }
@@ -1294,14 +1515,15 @@ internal fun Header(runtime: AppRuntime, framed: Boolean = true) {
             style = tokens.type.meta,
             color = tokens.colors.ink3,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(tokens.space.m))
         // 大字号 / 窄栏（右栏 340dp 时）四个数字横排会被挤爆：标签压成两行、数字贴边。
         // 字体缩放过一档、或者这一栏本身不够宽，就改 2×2 —— 宁可多占一行高度，也不让文字互相挤。
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val bigFont = LocalDensity.current.fontScale >= 1.2f
             val narrow = maxWidth < 420.dp
             if (bigFont || narrow) {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                // A-27：2×2 网格行距 14 → 12。
+                Column(verticalArrangement = Arrangement.spacedBy(tokens.space.m)) {
                     cells.chunked(2).forEach { pair ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                             pair.forEachIndexed { index, cell ->
@@ -1389,14 +1611,11 @@ private fun TaskRow(
 
     Row(
         modifier = Modifier.fillMaxWidth().hoverable(interaction)
-            // 完成用「面」表示（青柠淡底），比给整行字上色更轻；逾期不用面，只给红点红字。
+            // B-15：完成态不再整行铺 primaryContainer 30% 淡底（和逾期红并存时对比度不足，
+            // 读起来像禁用）。对勾 + 删除线 + 次级墨色已经足够区分，行底保持透明。
             // A-19：行圆角走 token。
             .clip(RoundedCornerShape(tokens.radius.control))
-            .background(
-                if (task.isDone) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.30f)
-                else Color.Transparent,
-            )
-            .padding(vertical = 4.dp),
+            .padding(vertical = tokens.space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 做完的行换成堆出来的对勾：完成应该像被奖励，不像被禁用（方框里打勾仍是「未完成的框」）。
@@ -1410,7 +1629,7 @@ private fun TaskRow(
         } else {
             ChromeCheckbox(checked = false, onCheckedChange = { onToggle(task) })
         }
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(tokens.space.s))
 
         Column(Modifier.weight(1f)) {
             Text(
@@ -1515,66 +1734,75 @@ private fun IconAction(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
+private fun AddTaskRow(
+    runtime: AppRuntime,
+    focus: FocusRequester,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
+    val tokens = LocalTrellisTokens.current
     var dueDate by remember { mutableStateOf<LocalDate?>(null) }
     var pickerOpen by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    // B-12：快捷键提示不再常驻一行；只有输入框拿到焦点时才出现。
+    var inputFocused by remember { mutableStateOf(false) }
     // 模拟时间下“今天/明天”要跟着应用内日期走，不能用真实墙钟。
     val today = runtime.clock.today()
     val tomorrow = today.plusDays(1)
     // 输入里带了日期（今天/周三/3 天后/9月30日）就先认出来：
     // 认出来的日期变成 chip，标题里那几个字被剪掉；手动选的日期优先。
-    val parsed = remember(text) { parseNaturalDate(text, today) }
+    val parsed = remember(draft) { parseNaturalDate(draft, today) }
     // 输入框不抢启动焦点：一启动就 focus 会把 LazyColumn 滚到页面底部，
     // 每次打开应用都像「首页没了」。Ctrl+K 或点输入框才聚焦。
 
     fun submit() {
-        if (text.isBlank()) return
+        if (draft.isBlank()) return
         val date = dueDate ?: parsed.date
-        val title = parsed.title.ifBlank { text }
-        text = ""
+        val title = parsed.title.ifBlank { draft }
+        onDraftChange("")
         dueDate = null
         scope.launch { runtime.addTask(title, date?.let { endOfDayMs(it, runtime.clock.zone) }) }
         runCatching { focus.requestFocus() }
     }
 
     Column(Modifier.widthIn(max = 620.dp).fillMaxWidth()) {
-        // 常驻 label + 快捷键提示：占位符不能兼当字段名（一输入就消失）。
+        // 常驻 label（占位符不能兼当字段名，一输入就消失）；
+        // 只有「这句输入里认出了日期」时才补一条反馈，快捷键提示见输入框聚焦时。
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "新任务",
-                style = MaterialTheme.typography.labelMedium,
+                style = tokens.type.control,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.weight(1f))
-            Text(
-                if (dueDate == null && parsed.date != null) {
-                    "写到的日期：" + shortDateLabel(parsed.date, today) + " · ENTER 添加 · ESC 清空"
-                } else {
-                    "ENTER 添加 · ESC 清空"
-                },
-                style = LocalTrellisTokens.current.type.meta,
-                fontFamily = AppFonts.mono,
-                // A-05：提示文字走 ink3 角色，不再 copy(alpha=0.8)。
-                color = LocalTrellisTokens.current.colors.ink3,
-            )
+            if (dueDate == null && parsed.date != null) {
+                Text(
+                    "写到的日期：" + shortDateLabel(parsed.date, today),
+                    style = tokens.type.meta,
+                    // A-05：提示文字走 ink3 角色，不再 copy(alpha=0.8)。
+                    color = tokens.colors.ink3,
+                )
+            }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(tokens.space.xs))
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             ChromeTextField(
-                value = text,
-                onValueChange = { text = it },
-                modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (event.key) {
-                        Key.Enter -> { submit(); true }
-                        Key.Escape -> { text = ""; dueDate = null; true }
-                        else -> false
-                    }
-                },
+                value = draft,
+                onValueChange = onDraftChange,
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focus)
+                    .onFocusChanged { inputFocused = it.isFocused }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.Enter -> { submit(); true }
+                            Key.Escape -> { onDraftChange(""); dueDate = null; true }
+                            else -> false
+                        }
+                    },
                 placeholder = "比如：周三前把方案发出去",
             )
 
@@ -1611,12 +1839,22 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
 
             Spacer(Modifier.width(8.dp))
 
-            // 一屏只留一个实心主按钮；空输入时禁用而不是报错。
+            // 一屏只留一个实心主按钮；空输入时禁用而不是报错（禁用样式见 ChromeButton 的 B-10）。
+            // A-30：不再用 Modifier.height(ControlHeight) 锁死高度——大字号下按钮自己会长。
             ChromeButton(
                 label = "添加",
-                enabled = text.isNotBlank(),
-                modifier = Modifier.height(ControlHeight),
+                enabled = draft.isNotBlank(),
                 onClick = { submit() },
+            )
+        }
+        // B-12：快捷键提示只在聚焦时出现，不占用常态版面。
+        if (inputFocused) {
+            Spacer(Modifier.height(tokens.space.xs))
+            Text(
+                TaskInputShortcutHint,
+                style = tokens.type.meta,
+                fontFamily = AppFonts.mono,
+                color = tokens.colors.ink3,
             )
         }
     }

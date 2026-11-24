@@ -154,6 +154,58 @@ actual object HostPlatform {
         return picked.takeIf { it.isFile && it.name.lowercase().endsWith(".zip") }
     }
 
+    /**
+     * 选文件夹。
+     *
+     * macOS 的 AWT `FileDialog` 默认只能选文件，要临时打开
+     * `apple.awt.fileDialogForDirectories` 才允许选中目录（选完 directory=父目录、file=目录名）；
+     * Windows/Linux 的 FileDialog 在 LOAD 模式下双击目录只会进去，所以改用 Swing 的
+     * 目录选择器（`java.desktop` 模块本来就在打包里）。headless 返回 null，界面回退手输。
+     */
+    actual fun beep() {
+        // AWT Toolkit 在 macOS/Windows/Linux 都有默认提示音；headless/失败一律静默。
+        if (java.awt.GraphicsEnvironment.isHeadless()) return
+        runCatching { java.awt.Toolkit.getDefaultToolkit().beep() }
+    }
+
+    actual fun chooseDirectory(title: String): File? {
+        if (java.awt.GraphicsEnvironment.isHeadless()) return null
+        val isMac = System.getProperty("os.name").orEmpty().startsWith("Mac")
+        return try {
+            if (isMac) {
+                val key = "apple.awt.fileDialogForDirectories"
+                val old = System.getProperty(key)
+                System.setProperty(key, "true")
+                try {
+                    val dialog = java.awt.FileDialog(
+                        null as java.awt.Frame?,
+                        title,
+                        java.awt.FileDialog.LOAD,
+                    )
+                    dialog.isVisible = true
+                    resolveChosenDirectory(dialog.directory, dialog.file)
+                } finally {
+                    // 恢复全局属性：它会影响同进程里其它文件面板的行为。
+                    if (old == null) System.clearProperty(key) else System.setProperty(key, old)
+                }
+            } else {
+                val chooser = javax.swing.JFileChooser().apply {
+                    fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
+                    isAcceptAllFileFilterUsed = false
+                    dialogTitle = title
+                }
+                if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                    chooser.selectedFile
+                } else {
+                    null
+                }
+            }
+        } catch (t: Throwable) {
+            // 系统面板打不开（无显示服务/桌面环境缺组件）不是致命错误：界面会退回手输。
+            null
+        }
+    }
+
     private fun appWindowBounds(): java.awt.Rectangle {
         val window = java.awt.Window.getWindows()
             .firstOrNull { it.isVisible && it.width > 300 && it.height > 200 }
@@ -187,4 +239,16 @@ actual object HostPlatform {
     } catch (t: Throwable) {
         null
     }
+}
+
+
+/**
+ * 把 AWT 文件面板的 (directory, file) 解成选中的目录（F-21 审查 P1）。
+ *
+ * 取消时 macOS 的 `directory` 仍是「上次浏览位置」、`file` 才是 null：先拼 `File(dir, "")`
+ * 会得到那个目录并通过 `isDirectory`，等于把用户没选的目录当成已选。必须先判 file。
+ */
+internal fun resolveChosenDirectory(directory: String?, name: String?): File? {
+    if (directory == null || name.isNullOrBlank()) return null
+    return File(directory, name).takeIf { it.isDirectory }
 }

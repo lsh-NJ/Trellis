@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -56,6 +57,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -66,6 +69,20 @@ private const val AI_FILL_TIMEOUT_MS: Long = 60_000
 
 /** 「定位」请求：等目标笔记真正载入后再选中命中处。 */
 private data class PendingReveal(val noteId: String, val start: Int, val end: Int)
+
+/** 搜索防抖窗口（评审 D-33）：输入停顿这么久之后才真正读文件、建索引。 */
+internal const val KNOWLEDGE_SEARCH_DEBOUNCE_MS: Long = 250L
+
+/**
+ * 提示条上的一次性动作（评审 D-23：导入/导出成功后「在文件夹中显示」）。
+ *
+ * [message] 记下它属于哪条提示：提示一换，旧动作就不再渲染，避免「点了执行上一次的动作」。
+ */
+internal data class KnowledgeNoticeAction(
+    val message: String,
+    val label: String,
+    val run: () -> Unit,
+)
 
 /**
  * 保存结果：页面据此决定提示文案、状态条颜色，以及能不能切走。
@@ -321,6 +338,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     val clock = runtime.clock
     // 页面根保持一个兜底焦点，键盘事件才有接收者；编辑器组成后再把焦点交给它。
     val pageFocus = remember { FocusRequester() }
+    // 标题输入框的焦点（评审 D-31：点目录里的文档标题，焦点回到标题）。
+    val titleFocus = remember { FocusRequester() }
     // 中窗及以下：右栏（本篇概念 + 目录）默认收成 36dp 窄边，别把编辑区挤成一条缝。
     // 用户点窄边的箭头仍可强行展开——展开时按 240dp 给，不按他之前拖的宽度硬撑。
     val windowWidth = currentWindowWidth()
@@ -335,6 +354,9 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     val webviewActive = resolvePlatformEditorMode(runtime.uiPrefs.editorMode) == MARKDOWN_EDITOR_WEBVIEW
     // 页面级提示条（保存/导入/删除等结果）：放在格式面板的切换回调之前，回调要用到它。
     var message by remember { mutableStateOf<String?>(null) }
+    // 提示条上的可选动作（评审 D-23：导入/导出成功后「在文件夹中显示」）。
+    // 和 message 绑定：换了一条提示，旧动作自动失效（见下面的 LaunchedEffect）。
+    var noticeAction by remember { mutableStateOf<KnowledgeNoticeAction?>(null) }
     // 页头「格式」面板的命令通道（评审 D-07/D-13）：面板点命令 → 编辑器在光标处执行。
     // 段落式（WebView）没有「从宿主插入」的桥，先声明不支持，挂上单文本编辑器后由它改成 true。
     val formatBridge = remember(webviewActive) {
@@ -362,6 +384,10 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     var revision by remember { mutableStateOf(0) }
     var savedAtMs by remember { mutableStateOf<Long?>(null) }
     var query by remember { mutableStateOf("") }
+    // 搜索防抖后的关键词（评审 D-33）：输入框里的字立刻显示，真正读文件/建索引等停手 250ms。
+    var debouncedQuery by remember { mutableStateOf("") }
+    // 搜索结果放进 state、在协程里算（评审 D-33）：以前每个键都同步重读全部笔记文件。
+    var searchHits by remember { mutableStateOf<SearchHits?>(null) }
     var deleteTarget by remember { mutableStateOf<NoteSummary?>(null) }
     // 删除后的撤销窗口（5 秒内可见）：撤销把回收站里的文件移回 notes/（评审 D-15）。
     var pendingTrashUndo by remember { mutableStateOf<PendingTrashUndo?>(null) }
@@ -414,8 +440,22 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
 
     // 概念详情 / 搜索要认识别名，所以身份表算在前面（概念库 + 索引现算）。
     val identities = remember(notes, loaded) { currentIdentities() }
-    val searchHits = remember(notes, query, loaded) {
-        if (query.isBlank()) null else store.search(query, identities = identities)
+    // 评审 D-33：搜索加 200–300ms 防抖 + 不在组合线程里读盘。
+    LaunchedEffect(query) {
+        if (query.isBlank()) {
+            debouncedQuery = ""
+        } else {
+            delay(KNOWLEDGE_SEARCH_DEBOUNCE_MS)
+            debouncedQuery = query
+        }
+    }
+    LaunchedEffect(debouncedQuery, identities, notes) {
+        val keyword = debouncedQuery.trim()
+        searchHits = if (keyword.isEmpty()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) { store.search(keyword, identities = identities) }
+        }
     }
 
     /** 正文里要高亮的名字：只取「本文概念」+ 它们的别名（见 [highlightNamesForNote]）。 */
@@ -592,7 +632,12 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         } ?: return
         try {
             writeMarkdownExport(snapshot, target)
-            message = "已导出 Markdown：" + target.name
+            // 评审 D-23：成功要说清落到哪个文件，并给「在文件夹中显示」；不再只报文件名。
+            val text = "已导出 Markdown：" + target.absolutePath
+            message = text
+            noticeAction = KnowledgeNoticeAction(text, "在文件夹中显示") {
+                HostPlatform.openFolder(target.parentFile ?: store.notesDir)
+            }
         } catch (error: Throwable) {
             message = "导出失败：" + (error.message ?: "写不进 " + target.absolutePath)
         }
@@ -786,16 +831,20 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         }
         val first = imported.first()
         notes = store.list()
+        // 评审 D-23：成功提示带上落到哪个目录，并能一键在文件夹里看到（和导出成对）。
         val messageText = if (imported.size == 1) {
-            "已导入「" + displayTitle(first.title) + "」"
+            "已导入「" + displayTitle(first.title) + "」→ " + store.notesDir.absolutePath
         } else {
-            "已导入 " + imported.size + " 篇笔记"
+            "已导入 " + imported.size + " 篇笔记 → " + store.notesDir.absolutePath
         }
         // 选中导入的第一篇也要过保存闸门：当前缓冲没存成时不静默切走（评审 D-03）。
         val selectImported = { selectedId = first.id }
         if (guardSwitch("切换到「" + displayTitle(first.title) + "」", selectImported)) {
             selectImported()
             message = messageText
+            noticeAction = KnowledgeNoticeAction(messageText, "在文件夹中显示") {
+                HostPlatform.openFolder(store.notesDir)
+            }
         }
     }
 
@@ -1066,7 +1115,11 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     LaunchedEffect(message) {
         val shown = message ?: return@LaunchedEffect
         delay(KNOWLEDGE_NOTICE_TIMEOUT_MS)
-        if (message == shown) message = null
+        if (message == shown) {
+            message = null
+            // 提示收起了，挂在它上面的动作也一起作废（评审 D-23）。
+            if (noticeAction?.message == shown) noticeAction = null
+        }
     }
 
     // 状态条的相对时间（评审 D-24）每 30 秒重算一次，页面闲置久了也不会一直显示「刚刚」。
@@ -1140,7 +1193,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             },
     ) {
         Column(Modifier.fillMaxSize()) {
-            // 页头固定：只留（AI 整理、格式、目录、导出、菜单）；页面标题由左侧导航承担，这里不再重复。
+            // 页头固定：主操作（AI 整理/格式/目录）、文件操作（导入…/导出…）、更多（⋯）三组。
             // 标题和正文一起滚，所以这些按钮不能跟着正文跑。
             // 页面本身已经贴边（AppScreen 对 flush 页不再套 20dp），页头自己留 20dp。
             Row(
@@ -1159,57 +1212,89 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             else -> headerHint
                         }
                     }
+                    // 常显说明（不依赖禁用态）：给降级成「⋯」的菜单一个 tooltip（评审 D-19）。
+                    fun tooltip(hint: String): (Boolean) -> Unit = { hovered ->
+                        headerHint = when {
+                            hovered -> hint
+                            headerHint == hint -> null
+                            else -> headerHint
+                        }
+                    }
+                    // 评审 D-19：三组之间留一点距离，让「重操作」「文件操作」「更多」有主次，
+                    // 不再四个同一权重的透明 chip 排成一排像标签。
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // 主操作组：AI 整理是重操作，描边 + 图标把它和普通开关分开。
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            EditorChip(
+                                label = if (extracting) "整理中…" else "AI 整理",
+                                active = extracting,
+                                enabled = noteReady,
+                                icon = "✦",
+                                outlined = true,
+                                onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能让 AI 整理"),
+                                onClick = {
+                                    // 缓冲没存成时不整理：整理读的是磁盘上的文件，会拿旧内容当基线。
+                                    if (persistNow() !is SaveOutcome.Failed) {
+                                        selectedId?.let { id -> organizeNote(id, force = true) }
+                                    }
+                                },
+                            )
+                            // 常驻「格式」入口（评审 D-07）：点开是 MarkdownCommands 那唯一一份命令表，
+                            // 不再依赖「空文档时出现一次就消失」的提示。
+                            EditorChip(
+                                label = "格式",
+                                active = formatOpen,
+                                enabled = noteReady,
+                                onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能插入格式"),
+                                onClick = { formatOpen = !formatOpen },
+                            )
+                            EditorChip(
+                                label = "目录",
+                                // active 用「右栏是否真的展开」而不是 visible：窄窗下两者会分叉（评审 D-09）。
+                                active = showSidebar,
+                                onClick = {
+                                    if (showSidebar) {
+                                        MarkdownSidebarState.visible = false
+                                        // 用户明确收起：清掉一次性强开，下次展开重新按当前窗口宽度判断。
+                                        railOverride = false
+                                    } else {
+                                        MarkdownSidebarState.visible = true
+                                        // 窄窗里点「目录」要真的展开右栏，否则 chip 亮了、右边还是窄边（评审 D-09）。
+                                        railOverride = true
+                                    }
+                                },
+                            )
+                        }
+                        // 文件操作组（评审 D-23）：导入/导出是成对动作，放在同一组、同样带省略号。
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            EditorChip(
+                                label = "导入…",
+                                active = false,
+                                // 导入不需要先选中笔记：它只往库里加文件。
+                                onClick = { importNotes() },
+                            )
+                            EditorChip(
+                                label = "导出…",
+                                active = false,
+                                enabled = noteReady,
+                                onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能导出"),
+                                onClick = { exportCurrentNote() },
+                            )
+                        }
+                        // 评审 D-19：菜单只是「帮助/参考」，降成 ⋯，不和主操作抢同一个权重。
                         EditorChip(
-                            label = if (extracting) "整理中…" else "AI 整理",
-                            active = extracting,
-                            enabled = noteReady,
-                            onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能让 AI 整理"),
-                            onClick = {
-                                // 缓冲没存成时不整理：整理读的是磁盘上的文件，会拿旧内容当基线。
-                                if (persistNow() !is SaveOutcome.Failed) {
-                                    selectedId?.let { id -> organizeNote(id, force = true) }
-                                }
-                            },
-                        )
-                        // 常驻「格式」入口（评审 D-07）：点开是 MarkdownCommands 那唯一一份命令表，
-                        // 不再依赖「空文档时出现一次就消失」的提示。
-                        EditorChip(
-                            label = "格式",
-                            active = formatOpen,
-                            enabled = noteReady,
-                            onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能插入格式"),
-                            onClick = { formatOpen = !formatOpen },
-                        )
-                        EditorChip(
-                            label = "目录",
-                            // active 用「右栏是否真的展开」而不是 visible：窄窗下两者会分叉（评审 D-09）。
-                            active = showSidebar,
-                            onClick = {
-                                if (showSidebar) {
-                                    MarkdownSidebarState.visible = false
-                                    // 用户明确收起：清掉一次性强开，下次展开重新按当前窗口宽度判断。
-                                    railOverride = false
-                                } else {
-                                    MarkdownSidebarState.visible = true
-                                    // 窄窗里点「目录」要真的展开右栏，否则 chip 亮了、右边还是窄边（评审 D-09）。
-                                    railOverride = true
-                                }
-                            },
-                        )
-                        EditorChip(
-                            label = "导出",
-                            active = false,
-                            enabled = noteReady,
-                            onHoverChanged = hoverHint(noteReady, "先选中或新建一篇笔记，才能导出"),
-                            onClick = { exportCurrentNote() },
-                        )
-                        EditorChip(
-                            label = "菜单",
+                            label = "⋯",
                             active = shortcutsOpen,
+                            onHoverChanged = tooltip("菜单：格式命令与快捷键"),
                             onClick = { shortcutsOpen = !shortcutsOpen },
                         )
                     }
@@ -1311,12 +1396,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             actionLabel = "新建笔记",
                             onAction = { createNote() },
                             trailing = {
-                                EditorChip(
-                                    label = "导入…",
-                                    active = false,
-                                    onClick = { importNotes() },
-                                )
-                                Spacer(Modifier.width(4.dp))
+                                // 评审 D-23：导入已挪到页头，和「导出…」成对；左栏这里只留收起。
                                 EditorChip(
                                     label = "‹",
                                     active = false,
@@ -1383,12 +1463,20 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                     ListSidebarSplitter()
                     // 主区：「标题 + 正文」一整块可滚动内容（v1.3 起概念详情改从网络浮窗看）。
                     run {
+                        // 评审 D-30：正文列自己限宽 1120dp（与计划页同一档）居中。本页是 flush 页，
+                        // 外壳不套居中列——只给正文列设上限，左栏仍贴导航栏，窄窗下正文照旧吃满。
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
                         Column(
-                            Modifier.weight(1f).fillMaxHeight().padding(
-                                start = 18.dp,
-                                // 右栏可见时正文不需要再留右边距（右栏自己贴到窗口右边界）。
-                                end = if (showSidebar) 0.dp else 4.dp,
-                            ),
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .widthIn(max = PrimaryPageContentMaxWidthDp.dp)
+                                .fillMaxWidth()
+                                .fillMaxHeight()
+                                .padding(
+                                    start = 18.dp,
+                                    // 右栏可见时正文不需要再留右边距（右栏自己贴到窗口右边界）。
+                                    end = if (showSidebar) 0.dp else 4.dp,
+                                ),
                         ) {
                             // 段落式（WebView）自己滚动，所以要「顶天立地」：标题下留一点、底栏上留一点，
                             // 高度吃满剩余空间；Compose 单文本框则跟着整页滚（需求：标题跟着正文走）。
@@ -1412,6 +1500,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                         NoteTitleField(
                                             title = title,
                                             loaded = true,
+                                            // 评审 D-31：目录里的文档标题可以点，焦点落回这个输入框。
+                                            modifier = Modifier.focusRequester(titleFocus),
                                             onTitleChange = {
                                                 title = it
                                                 revision++
@@ -1508,10 +1598,11 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 )
                             }
                         }
+                        }
                         // 右栏：本篇概念 + 目录。宽度真可拖：拖动条挂在正文与右栏之间，
                         // 宽度记在 MarkdownSidebarState（切笔记/切页回来还在，和左栏 ListSidebar 同一做法）。
                         // 窄窗展开时固定 240dp、不挂拖动条——窄窗本来就没有空间再调宽度。
-                        // 收起/展开走页头「目录」、目录面板自己的「收起」，或这一栏顶部的箭头；
+                        // 评审 D-27：收起入口统一为页头「目录」chip 和这一栏顶部的箭头（面板里的 × 已删）；
                         // 收起后留一条窄边（和左栏一致），点箭头再展开。
                         if (showSidebar) {
                             if (narrowRail) {
@@ -1545,6 +1636,12 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                     onRemoveConcept = { removeConcept(it) },
                                     onAddConcept = { addConcept(it) },
                                     onRestoreConcept = { restoreConcept(it) },
+                                    // 评审 D-28：空态里的「AI 整理」走和页头同一条路（先落盘再整理）。
+                                    onAiOrganize = {
+                                        if (persistNow() !is SaveOutcome.Failed) {
+                                            selectedId?.let { id -> organizeNote(id, force = true) }
+                                        }
+                                    },
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 HorizontalDivider(
@@ -1572,7 +1669,9 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                             pendingReveal = PendingReveal(id, item.offset, item.offset)
                                         }
                                     },
-                                    onHide = { MarkdownSidebarState.visible = false },
+                                    // 评审 D-31：目录顶部含文档标题，点了把焦点交回标题输入框。
+                                    title = displayTitle(title),
+                                    onJumpTitle = { scope.launch { titleFocus.requestFocusWhenReady() } },
                                 )
                             }
                         } else {
@@ -1602,13 +1701,28 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
 
         // 提示条与页头悬停说明都是浮层（评审 D-26/D-25）：不占布局，出现/消失不顶动正文。
         message?.let { text ->
+            // 动作只在「属于这条提示」时显示（评审 D-23）：避免旧动作跟着新提示出现。
+            val action = noticeAction?.takeIf { it.message == text }
             KnowledgeSnackbar(
                 text = text,
                 isError = messageIsProblem,
-                onDismiss = { if (message == text) message = null },
+                onDismiss = {
+                    if (message == text) {
+                        message = null
+                        if (noticeAction?.message == text) noticeAction = null
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
+                actionLabel = action?.label,
+                onAction = action?.let { act ->
+                    {
+                        act.run()
+                        message = null
+                        noticeAction = null
+                    }
+                },
             )
         }
         headerHint?.let { hint ->
@@ -1764,7 +1878,9 @@ private fun KnowledgeWritingHints(webviewActive: Boolean, onInsert: (String) -> 
             // 不能让段落式用户照着写却等不到补全。
             "输入 / 插入标题、列表、代码块；输入 [[ 标注概念（[[原文 => 概念名]]）；" +
                 "行尾输入 。。。 让 AI 补全这一行" +
-                (if (webviewActive) "（段落式编辑器不支持，切到单文本后可用）。" else "。"),
+                (if (webviewActive) "（段落式编辑器不支持，切到单文本后可用）。" else "。") +
+                // 评审 D-31：标题就是页顶那一行，导出时它会成为文件里的 H1；正文不用再写同名大标题。
+                "标题写在页顶；导出时它就是文件里的一级标题，正文里不必再写一个同名的 # 大标题。",
             style = tokens.type.meta,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1791,6 +1907,7 @@ private fun NoteTitleField(
     title: String,
     loaded: Boolean,
     onTitleChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     // 评审 D-11：笔记标题与正文 H1 原来同为 24sp（headlineSmall），「页面标题」和「一级标题」
     // 一样大，层级看不出来。这里提到 headlineMedium（28sp），正文 H1 仍是 24sp，两档拉开。
@@ -1798,7 +1915,7 @@ private fun NoteTitleField(
     BasicTextField(
         value = title,
         onValueChange = onTitleChange,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp),
         enabled = loaded,
         singleLine = true,
         textStyle = titleStyle.merge(

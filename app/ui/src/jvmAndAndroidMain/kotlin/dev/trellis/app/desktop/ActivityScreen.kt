@@ -274,7 +274,7 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
     }
 }
 
-private enum class ActivityMode { Day, Range, Rules, Task }
+internal enum class ActivityMode { Day, Range, Rules, Task }
 
 /**
  * 页头：页面标题 + 视图切换 + 日期导航。
@@ -302,7 +302,12 @@ private fun ActivityHeader(
     Column {
         ChromePageHeader(
             title = "活动",
-            subtitle = activitySubtitle(mode, selectedDay, rangeStart, rangeEnd) + " · " + syncLabel(runtime),
+            // F-35：日/任务视图的日期已经在下面日期行里，副标题不再重复一遍「今天…」，
+            // 否则紧挨着的「今天」会出现两次；范围/规则视图照旧给区间或视图名。
+            subtitle = listOfNotNull(
+                activitySubtitle(mode, selectedDay, rangeStart, rangeEnd).ifBlank { null },
+                syncLabel(runtime),
+            ).joinToString(" · "),
             // 「同步」不是视图，是页级动作：放页头右侧，不和四个视图并列（否则等于没有主次）。
             actions = { ChromeTextLink("同步", onClick = onSync) },
         )
@@ -327,8 +332,9 @@ private fun ActivityHeader(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 ChromeButton(label = "›", onClick = { onDay(selectedDay.plusDays(1)) }, filled = false)
+                // F-35：日期标签本身就以「今天」开头，按钮改成「回到今天」，不再两个「今天」并排。
                 ChromeButton(
-                    label = "今天",
+                    label = "回到今天",
                     onClick = { onDay(LocalDate.now()) },
                     filled = false,
                     enabled = selectedDay != LocalDate.now(),
@@ -356,14 +362,20 @@ private fun ActivityHeader(
     }
 }
 
-/** 页头副标题里的「现在看哪段」：日/任务视图给那天，范围视图给区间，规则视图没有日期。 */
-private fun activitySubtitle(
+/**
+ * 页头副标题里的「现在看哪段」：范围视图给区间，规则视图没有日期。
+ *
+ * F-35：日/任务视图返回空串——日期行就在页头下面一行（「今天 11月24日 周一 ‹ › 回到今天」），
+ * 副标题再写一遍「今天…」就会在同一屏出现两个「今天」。
+ */
+@Suppress("UNUSED_PARAMETER") // selectedDay 留给日/任务视图的空串语义，接口保持对称
+internal fun activitySubtitle(
     mode: ActivityMode,
     selectedDay: LocalDate,
     rangeStart: LocalDate,
     rangeEnd: LocalDate,
 ): String = when (mode) {
-    ActivityMode.Day, ActivityMode.Task -> dayLabel(selectedDay)
+    ActivityMode.Day, ActivityMode.Task -> ""
     ActivityMode.Range -> dayShortLabel(rangeStart) + " – " + dayShortLabel(rangeEnd)
     ActivityMode.Rules -> "分类规则"
 }
@@ -618,12 +630,15 @@ private fun TimelineCard(summary: DaySummary, segments: List<Segment>, onOpenDet
     val tokens = LocalTrellisTokens.current
     ActivityCard {
         Text("时间轴", style = MaterialTheme.typography.titleSmall)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "上面一条是全天概览；下面每小时一行、每格一分钟，颜色是这一分钟里占时最多的分类。点格子看这一段在干什么。",
-            style = tokens.type.meta,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        // F-35：没有数据时下面根本没有「每小时一行」，说明跟着数据一起出现，不再先描述一张空网格。
+        timelineCaption(segments.isNotEmpty())?.let { caption ->
+            Spacer(Modifier.height(4.dp))
+            Text(
+                caption,
+                style = tokens.type.meta,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(10.dp))
 
         val track = MaterialTheme.colorScheme.surfaceVariant
@@ -700,6 +715,14 @@ private const val HourMs = 3_600_000L
 private data class MinuteCell(val segment: Segment, val coverage: Float)
 
 private class MinuteRow(val hour: Int, val cells: List<MinuteCell?>)
+
+/** F-35：时间轴说明只在真有分钟网格时出现；空数据下不提「每小时一行」。 */
+internal fun timelineCaption(hasSegments: Boolean): String? =
+    if (!hasSegments) {
+        null
+    } else {
+        "上面一条是全天概览；下面每小时一行、每格一分钟，颜色是这一分钟里占时最多的分类。点格子看这一段在干什么。"
+    }
 
 /** 只列出有活动的小时，避免 24 行里大半是空白。 */
 private fun activeHourRange(dayStartMs: Long, segments: List<Segment>): IntRange? {
@@ -882,8 +905,11 @@ private fun CategoryPieCard(
     }
 
     ActivityCard {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+        // F-36：开关贴着卡片标题放（不再 fillMaxWidth + weight 把它推到 800dp 外的右边缘）；
+        // 它只影响这张图，所以和「分类占比」标题是一组，而不是孤零零挂在行尾。
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.width(14.dp))
             Checkbox(checked = hideUntracked, onCheckedChange = onHideUntrackedChange)
             Spacer(Modifier.width(2.dp))
             Text(
@@ -1570,10 +1596,12 @@ private fun formatDuration(ms: Long): String {
 
 private fun dayLabel(date: LocalDate): String {
     val today = LocalDate.now()
+    // C-16：单日日期借计划页同一套 monthDayLabel（「11月16日」），不再自己拼 M月d日。
+    val day = monthDayLabel(date.toString())
     return when (date) {
-        today -> "今天 " + date.format(DateTimeFormatter.ofPattern("M月d日")) + " " + weekdayName(date)
-        today.minusDays(1) -> "昨天 " + date.format(DateTimeFormatter.ofPattern("M月d日")) + " " + weekdayName(date)
-        else -> date.format(DateTimeFormatter.ofPattern("M月d日")) + " " + weekdayName(date)
+        today -> "今天 " + day + " " + weekdayName(date)
+        today.minusDays(1) -> "昨天 " + day + " " + weekdayName(date)
+        else -> day + " " + weekdayName(date)
     }
 }
 

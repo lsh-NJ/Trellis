@@ -201,10 +201,18 @@ internal fun EditorChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onHoverChanged: ((Boolean) -> Unit)? = null,
+    /** 可选的前置图标（评审 D-19）：主操作给一个辨识符号，不再和普通文字 chip 同权重。 */
+    icon: String? = null,
+    /**
+     * 描边（评审 D-19）：主操作（AI 整理）用描边把它和「目录/菜单」这类轻开关分开；
+     * 其余 chip 保持透明底，避免整排按钮都变成同样重的描边块。
+     */
+    outlined: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val accent = MaterialTheme.colorScheme.primary
+    val scheme = MaterialTheme.colorScheme
     // 悬停状态回报给页面（只有禁用态需要说明；启用态不需要额外文案）。
     LaunchedEffect(hovered) { onHoverChanged?.invoke(hovered) }
     Box(
@@ -215,7 +223,19 @@ internal fun EditorChip(
                     !enabled -> Color.Transparent
                     active -> accent.copy(alpha = 0.14f)
                     hovered -> accent.copy(alpha = 0.08f)
+                    outlined -> scheme.surface.copy(alpha = 0.6f)
                     else -> Color.Transparent
+                },
+            )
+            .then(
+                if (outlined) {
+                    Modifier.border(
+                        1.dp,
+                        scheme.outlineVariant.copy(alpha = if (enabled) 0.9f else 0.45f),
+                        ControlShape,
+                    )
+                } else {
+                    Modifier
                 },
             )
             // 禁用的 chip 仍要能收到 hover（不然 tooltip 永远不出现），所以 hoverable 单独挂一份。
@@ -229,17 +249,28 @@ internal fun EditorChip(
             .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            fontFamily = AppFonts.mono,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = when {
-                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                active -> MaterialTheme.colorScheme.onSurface
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
+        val tone = when {
+            !enabled -> scheme.onSurfaceVariant.copy(alpha = 0.4f)
+            active || outlined -> scheme.onSurface
+            else -> scheme.onSurfaceVariant
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!icon.isNullOrBlank()) {
+                Text(
+                    icon,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (enabled) accent else tone,
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = AppFonts.mono,
+                fontWeight = if (active || outlined) FontWeight.SemiBold else FontWeight.Normal,
+                color = tone,
+            )
+        }
     }
 }
 
@@ -269,33 +300,45 @@ internal fun ShortcutKeyCap(label: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * 「菜单」：把编辑器的格式命令和页面快捷键列在一张清单里。
+ * 「菜单」：格式命令（可点执行）+ 快捷键参考 + 左侧标记图例（评审 D-20/D-21/D-29）。
  *
- * 一行是「动作 → 按键」：先说人能看懂的动作（粗体/一级标题），按键用代码样式收在右边，
- * 不要求先记符号。macOS 上显示 ⌘ / ⇧，其它平台显示 Ctrl / Shift（见 [markdownShortcutHints]）。
+ * 以前这里只有一张只读快捷键清单，用户点不了任何东西（评审 D-20）。现在分三段：
+ *  1. **格式命令**：复用 `markdownCommands` 唯一命令表，点一条就在光标处执行（和页头「格式」
+ *     面板同一条通道；WebView 里做不到的链接/图片标灰并说明，不假装能点）；
+ *  2. **快捷键参考**：按「格式快捷键 / 编辑操作 / 页面」分组，动作名不夹按键（评审 D-21）；
+ *  3. **左侧标记图例**：正文左边 gutter 的符号说明，普通段落不画标记（评审 D-29）。
+ *
+ * 菜单与编辑器共用同一个 [LocalMarkdownFormatBridge]，所以这里的命令按钮和页头「格式」面板
+ * 行为一致，不需要在菜单里另写一套插入逻辑。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MarkdownMenuSheet(
     modifier: Modifier = Modifier,
     bindings: List<MarkdownBinding> = defaultMarkdownBindings,
+    /** 执行完一条格式命令后回调（页面用来关掉浮层）。 */
+    onCommand: () -> Unit = {},
 ) {
     val tokens = LocalTrellisTokens.current
-    val hints = remember(bindings) { markdownShortcutHints(bindings) }
-    val editorHints = remember(hints) { hints.filter { it.owned } }
-    val pageHints = remember(hints) { hints.filter { !it.owned } }
+    val scheme = MaterialTheme.colorScheme
+    val bridge = LocalMarkdownFormatBridge.current
+    val supported = bridge?.supportsFormatting == true
+    val disabledIds = bridge?.disabledCommandIds.orEmpty()
+    val hintGroups = remember(bindings) { markdownShortcutHintGroups(bindings) }
     Column(
         modifier = modifier
-            .width(380.dp)
+            .width(400.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+            .background(scheme.surface)
+            .border(1.dp, scheme.outlineVariant, RoundedCornerShape(10.dp)),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "菜单",
+                // 评审 D-20：名字不能再叫「菜单」却只有说明书——这里是命令 + 快捷键。
+                "命令与快捷键",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = AppFonts.mono,
@@ -304,32 +347,78 @@ internal fun MarkdownMenuSheet(
             Text(
                 "点空白处关闭",
                 style = tokens.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                color = scheme.onSurfaceVariant.copy(alpha = 0.7f),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
         Column(
             Modifier
-                .heightIn(max = 460.dp)
+                .heightIn(max = 500.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            MenuSection("编辑器", editorHints)
-            MenuSection("页面", pageHints)
+            // ---- 1. 格式命令（可点执行）----
+            MenuSectionLabel("格式命令")
+            Text(
+                if (supported) {
+                    "点一条命令，插入到当前光标处；和页头「格式」面板同一份命令表。"
+                } else {
+                    "当前编辑面还没接上命令通道；可以在正文里敲 / 使用同一份命令表。"
+                },
+                style = tokens.type.meta,
+                color = if (supported) scheme.onSurfaceVariant else scheme.error,
+            )
+            for ((_, commands) in markdownCommandGroups()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (command in commands) {
+                        val blocked = command.id in disabledIds
+                        FormatPanelChip(
+                            label = command.label,
+                            hint = if (blocked) command.hint + "（手打）" else command.hint,
+                            enabled = supported && !blocked,
+                            onClick = {
+                                bridge?.requestCommand(command)
+                                onCommand()
+                            },
+                        )
+                    }
+                }
+            }
+            // ---- 2. 快捷键参考（分组，评审 D-21）----
+            for ((title, hints) in hintGroups) {
+                MenuSection(title, hints)
+            }
+            // ---- 3. 左侧标记图例（评审 D-29）----
+            MenuSectionLabel("左侧标记图例")
+            Text(
+                "H1–H6 标题 · • 列表 · ☑ 任务 · ▍ 引用 · { } 代码 · ▦ 表格 · ∑ 公式 · AI 块；" +
+                    "普通段落不画标记。优先看光标所在的那一段。",
+                style = tokens.type.meta,
+                color = scheme.onSurfaceVariant,
+            )
         }
     }
 }
 
 @Composable
-private fun MenuSection(title: String, hints: List<ShortcutHint>) {
+private fun MenuSectionLabel(title: String) {
     val tokens = LocalTrellisTokens.current
     Text(
         title,
         style = tokens.type.meta,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 8.dp, bottom = 3.dp),
+        modifier = Modifier.padding(top = 10.dp, bottom = 3.dp),
     )
+}
+
+@Composable
+private fun MenuSection(title: String, hints: List<ShortcutHint>) {
+    if (hints.isEmpty()) return
+    MenuSectionLabel(title)
     for (hint in hints) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 3.dp),
@@ -364,7 +453,7 @@ internal fun MarkdownMenuOverlay(
         Box(
             modifier = Modifier.clickable(interactionSource = sheet, indication = null, onClick = {}),
         ) {
-            MarkdownMenuSheet(bindings = bindings)
+            MarkdownMenuSheet(bindings = bindings, onCommand = onClose)
         }
     }
 }
