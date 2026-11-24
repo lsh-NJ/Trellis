@@ -25,8 +25,9 @@ import dev.trellis.ui.ExtraColors
  * 和 M3 的关系：**不是替代，是收敛**。`MaterialTheme.colorScheme` 仍然由主题包
  * 决定（[TokenColors] 只是把它的语义重新命名成设计角色，再加两个它没有的：
  * 发丝线 [TokenColors.rule] 与必须过 3:1 的 [TokenColors.ruleStrong]）；
- * 字号角色是 M3 Typography 的目标值，批 2 会把 `Typography` 接到这张表上，
- * 现在先把表钉住，免得又出现「文档写 20/28、代码里 11sp」的漂移。
+ * 字号角色是 M3 Typography 的**唯一来源**（A-09）：`AppTheme.typographyFor` 把每个
+ * M3 角色映射到 [TokenType] 的一档，界面里不管读 `MaterialTheme.typography.*` 还是
+ * `tokens.type.*`，看到的都是这张表，不会再出现「文档写 20/28、代码里 11sp」的漂移。
  *
  * 卡片边界这条线的语义在 2026-11-22 R0 清算时定死在配色装配层：
  * `ColorScheme.outlineVariant` = 卡片边界（对表面与页面底 ≥3:1，宿主卡片直接读它），
@@ -244,7 +245,7 @@ private fun tokenColors(scheme: ColorScheme, extra: ExtraColors): TokenColors {
  * 都没有 CJK 字形，拿它们排中文会掉回系统字体但数字/英文仍是等宽，混排看起来是碎的。
  * 只有 [TokenType.code] 用等宽（代码、时间戳，那里没有中文）。
  */
-private fun tokenType(chrome: ChromeStyle): TokenType {
+internal fun tokenType(chrome: ChromeStyle): TokenType {
     val s = chrome.scale
     fun role(
         size: Int,
@@ -257,6 +258,9 @@ private fun tokenType(chrome: ChromeStyle): TokenType {
         fontWeight = weight,
         fontSize = (size * s).sp,
         lineHeight = (line * s).sp,
+        // A-09/A-26：字距归零写在**这张唯一字号表**里。以前 M3 typography 另抄一份 0 字距，
+        // 现在 M3 由 token 派生（见 AppTheme.typographyFor），中文标签的字距修复只需维护一处。
+        letterSpacing = 0.sp,
         fontFeatureSettings = features,
     )
     return TokenType(

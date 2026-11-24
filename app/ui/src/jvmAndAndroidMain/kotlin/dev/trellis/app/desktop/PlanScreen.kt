@@ -49,8 +49,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -124,10 +127,15 @@ internal fun PlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     )
 
     var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    // C-06：计划文档改成**页内浮层**打开。原来点「计划文档」会切到知识库页，
+    // 想回计划得自己点导航，且回来时周/天选中态全要重新找；页内浮层不离开计划页。
+    var docOpen by remember { mutableStateOf(false) }
+    var docPlanId by remember { mutableStateOf<String?>(null) }
+    var docWeek by remember { mutableStateOf<String?>(null) }
     Box(
         modifier = modifier.onGloballyPositioned { coordinates -> rootOrigin = coordinates.positionInRoot() },
     ) {
-        // 右栏 / 抽屉的显示条件看**窗口**宽度：本页被外壳限宽成 1120dp（还得减左右各 20dp 内边距），
+        // 右栏 / 抽屉的显示条件看**窗口**宽度：本页是 flush 页，外壳不套 1120 列，正文列自己限宽 1120dp（再减本页左右各 20dp 内边距），
         // 1440pt 的窗口里 maxWidth 最多 1080dp，拿页面宽度判永远够不到 medium 断点。
         val windowWidthDp = currentWindowWidth().value
         // 抽屉打开时内容永远让开 296dp：盖在日期格上会让「拖到某天」的落点被遮住（现场复现过）。
@@ -156,13 +164,33 @@ internal fun PlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
                 ) {
                 // 页头：计划页此前没有页标题，左边 232dp 的列表里孤零零一个「计划」。
                 // 计划级动作（重排 / 计划设置）从周卡标题行搬到页头右上角，和周卡内容解耦。
-                item { PlanHeader(runtime) }
+                item {
+                    PlanHeader(
+                        runtime = runtime,
+                        onOpenPlanDoc = {
+                            // C-06 第 1 步：把目标计划记在页面状态里，浮层自己读文档，
+                            // 不再走 AppRuntime.openPlanDocs（那条路会切 currentTab）。
+                            runtime.planFocusId?.let { id ->
+                                docPlanId = id
+                                docWeek = null
+                                docOpen = true
+                            }
+                        },
+                    )
+                }
                 // 错误提示条：不随 refreshPlan 消失，用户点「知道了」才收。
                 runtime.planNotice?.let { notice -> item { PlanErrorBanner(notice) { runtime.dismissPlanNotice() } } }
                 if (runtime.isSimulatingTime) item { PlanSimulatedBanner(runtime) }
+                // C-12：周日/欠复盘的提醒提到页头附近——原来复盘卡埋在 7 张日卡后面，
+                // 周日打开计划页根本看不到「该总结了」。
+                if (planReviewNeedsTopNudge(runtime.planPendingReviewWeek, runtime.planReviewableWeek)) {
+                    item { PlanReviewNudge(runtime) }
+                }
                 if (runtime.planRhythmHasNews) item { PlanRhythmCard(runtime) }
 
-                if (runtime.planTitle == null) {
+                // C-10：库打不开时即使上一轮还有 planTitle 残留，也要进错误态——
+                // 继续渲染旧周数据会让用户以为「刷新成功、只是没计划」。
+                if (runtime.planDbError != null || runtime.planTitle == null) {
                     item { PlanEmpty(runtime) }
                 } else {
                     // 阶段进度只在宽屏右栏常驻（见下方 PlanStageRail）：这里不再重复一条阶段条。
@@ -195,6 +223,18 @@ internal fun PlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         PlanDragGhost(dragController, rootOrigin)
     }
     if (runtime.planSettingsOpen) PlanSettingsDialog(runtime)
+    // C-06：页内只读浮层。打开期间用户仍能看见/操作后面的计划页，关掉就回到原位置。
+    if (docOpen) {
+        docPlanId?.let { planId ->
+            PlanDocDialog(
+                runtime = runtime,
+                planId = planId,
+                selectedWeek = docWeek,
+                onSelectWeek = { docWeek = it },
+                onClose = { docOpen = false },
+            )
+        }
+    }
 }
 
 /**
@@ -388,7 +428,13 @@ private fun PlanRhythmCard(runtime: AppRuntime) {
             )
             val extras = buildList {
                 if (report.reviewedWeeks.isNotEmpty()) {
-                    add("周复盘已生成：" + report.reviewedWeeks.joinToString("、") + "（可在对话里让 AI 讲一遍）")
+                    // C-05：复盘周不再直接露 2026-W44，翻成「第 N 周（11.16 – 11.22）」，
+                    // 和刻度条、周卡、复盘卡用同一套周号口径。
+                    add(
+                        "周复盘已生成：" +
+                            report.reviewedWeeks.joinToString("、") { planWeekHumanLabel(it, runtime.planWeekCards) } +
+                            "（可在对话里让 AI 讲一遍）",
+                    )
                 }
                 if (report.poolRemaining > 0) add("待安排还剩 " + report.poolRemaining + " 个")
             }
@@ -797,7 +843,7 @@ private fun PlanSettingsDialog(runtime: AppRuntime) {
  * ChromeTextLink / ChromeButton / DropdownMenu。
  */
 @Composable
-private fun PlanHeader(runtime: AppRuntime) {
+private fun PlanHeader(runtime: AppRuntime, onOpenPlanDoc: () -> Unit) {
     val tokens = LocalTrellisTokens.current
     val focusedAbandoned = runtime.planAll
         .firstOrNull { it.id == runtime.planFocusId }
@@ -807,20 +853,27 @@ private fun PlanHeader(runtime: AppRuntime) {
         // A-21：一级页保留「计划」标题；副标题就是当前计划名（原来标题下另起一行的 planTitle 已并入这里，
         // 不再重复一遍）。没有计划时副标题说明空态。
         title = "计划",
-        subtitle = (runtime.planTitle ?: "还没有计划") + if (focusedAbandoned) " · 已放弃" else "",
+        // C-10：计划库打不开时不能再说「还没有计划」——那是把错误伪装成空态。
+        subtitle = when {
+            runtime.planDbError != null -> "计划库打不开"
+            else -> (runtime.planTitle ?: "还没有计划") + if (focusedAbandoned) " · 已放弃" else ""
+        },
         actions = {
+            // C-08：「目标」是页面导航，不该依附「当前有计划」——计划全部结束/一份都没有时，
+            // 目标页仍然要能进（里程碑、归档目标都还在）。
+            val activeGoals = runtime.goals.count { it.status == "active" }
+            ChromeTextLink(
+                if (activeGoals > 0) "目标 · $activeGoals" else "目标",
+                onClick = { runtime.openGoalScreen() },
+            )
             if (runtime.planTitle != null) {
-                val activeGoals = runtime.goals.count { it.status == "active" }
-                ChromeTextLink(
-                    if (activeGoals > 0) "目标 · $activeGoals" else "目标",
-                    onClick = { runtime.openGoalScreen() },
-                )
                 Spacer(Modifier.width(tokens.space.s))
                 // 主操作：唯一带边框的动作，和两条文字链区分开；▤ 是「文档」的旧式符号，不引入图标依赖。
+                // C-06：打开的是页内只读浮层，不再切到知识库页。
                 ChromeButton(
                     label = "▤ 计划文档",
                     filled = false,
-                    onClick = { runtime.openPlanDocs(runtime.planFocusId) },
+                    onClick = onOpenPlanDoc,
                 )
                 Spacer(Modifier.width(tokens.space.s))
                 Box {
@@ -858,25 +911,218 @@ private fun PlanHeader(runtime: AppRuntime) {
     )
 }
 
+/**
+ * C-10：计划库打不开时，页面此前和「一份计划都没有」长得一模一样（都是 PlanEmpty），
+ * 还劝用户「去对话里安排」——用户会以为数据没了。错误态必须说清三件事：
+ * 打不开、原因、怎么重试；并给诊断页入口（诊断页在设置/诊断二级页，不归本页改）。
+ */
 @Composable
 private fun PlanEmpty(runtime: AppRuntime) {
+    val dbError = runtime.planDbError
+    if (dbError != null) {
+        val tokens = LocalTrellisTokens.current
+        PlanCard {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "计划库打不开",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Text(
+                    "不是「没有计划」：库文件在，但这次没打开成功，所以下面的内容读不出来。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    dbError,
+                    style = tokens.type.caption,
+                    fontFamily = AppFonts.mono,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // planMessage 里通常也带一句「计划库打不开：…」；错误态已经把原因写清楚了，
+                // 这里只在它说的是别的事（例如「先在计划页建一份计划」）时才补一行。
+                runtime.planMessage
+                    ?.takeIf { !it.startsWith("计划库打不开") }
+                    ?.let { message ->
+                        Text(
+                            message,
+                            style = tokens.type.meta,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 重试走 refreshPlan：AppRuntime 内部会重新 learningPlan() 打开库并刷新错误态。
+                    ChromeButton(label = "重试", filled = false, onClick = { runtime.refreshPlan() })
+                    // 诊断页是设置页底部的二级页（AppScreen 渲染），这里只跳过去；返回会落到设置页。
+                    ChromeTextLink("打开诊断页", onClick = { runtime.currentTab = TAB_DIAG })
+                }
+            }
+        }
+        return
+    }
     PlanCard {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("没有正在进行的计划", style = MaterialTheme.typography.titleMedium)
             Text(
-                runtime.planMessage ?: "在对话里说「我想学 xx，帮我排个计划」，管理员会把周次和单元排好，然后这里就有内容了。",
+                // B-14：全站统一叫「管家」（任务页空态已经是这个称呼）。
+                runtime.planMessage ?: "在对话里说「我想学 xx，帮我排个计划」，管家会把周次和单元排好，然后这里就有内容了。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
             // 空态必须有一个动作：原来只有两句说明，看完了也不知道下一步点哪。
-            ChromeButton(
-                label = "去对话里安排",
-                filled = false,
-                onClick = { runtime.currentTab = TAB_CHAT },
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChromeButton(
+                    label = "去对话里安排",
+                    filled = false,
+                    onClick = { runtime.currentTab = TAB_CHAT },
+                )
+                // C-08：一份计划都没有时「目标」仍然要能进（页头也有，这里给空态一个就地入口）。
+                ChromeTextLink("看目标", onClick = { runtime.openGoalScreen() })
+            }
+        }
+    }
+}
+
+/** C-12：页头顶条只在「有旧周欠复盘」或「今天是本周最后一天」时出现。 */
+internal fun planReviewNeedsTopNudge(pendingWeek: String?, reviewableWeek: String?): Boolean =
+    pendingWeek != null || reviewableWeek != null
+
+/**
+ * C-12：周复盘提醒条。
+ *
+ * 周复盘卡本身已经移到日卡之前（见 `WeekDetail`），但周日打开计划页时用户先看到的是
+ * 周刻度/像素条；再给一条紧贴页头的提醒，保证「该总结了」在首屏可见。
+ */
+@Composable
+private fun PlanReviewNudge(runtime: AppRuntime) {
+    val tokens = LocalTrellisTokens.current
+    val pendingWeek = runtime.planPendingReviewWeek
+    val reviewableWeek = runtime.planReviewableWeek
+    val scope = rememberCoroutineScope()
+    PlanCard {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("周复盘", style = tokens.type.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                if (pendingWeek != null) {
+                    ChromeTextLink("生成复盘", onClick = { runtime.generatePlanReview() })
+                } else if (reviewableWeek != null) {
+                    ChromeTextLink(
+                        "生成本周总结",
+                        onClick = { scope.launch { runtime.generateWeekReview(reviewableWeek) } },
+                    )
+                }
+            }
+            Text(
+                when {
+                    // C-05：欠账周也写成「第 N 周（区间）」，不露 ISO 周号。
+                    pendingWeek != null -> planWeekHumanLabel(pendingWeek, runtime.planWeekCards) + " 已经结束，复盘还没生成。"
+                    reviewableWeek != null -> "今天是这周最后一天：不用等周一，可以先把这一周的总结做了。"
+                    else -> ""
+                },
+                style = MaterialTheme.typography.bodyMedium,
             )
         }
     }
+}
+
+/**
+ * C-06：计划文档的页内只读浮层（替代原来跳知识库页）。
+ *
+ * 只读、不编辑：改文档仍然跟 AGENT 说。这里用 `runtime.planDocStore` 直接读文件，
+ * 不碰 AppRuntime 的 `openPlanDocs`（那条路会切 `currentTab`，是这次要去掉的跳转）。
+ * 计划文档的完整版仍在知识库「计划文档」分类里（那里有目录/全文）；这个浮层只解决
+ * 「点一下就回来、不迷路」。
+ */
+@Composable
+private fun PlanDocDialog(
+    runtime: AppRuntime,
+    planId: String,
+    selectedWeek: String?,
+    onSelectWeek: (String?) -> Unit,
+    onClose: () -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    // 浮层可能在计划页打开前出现（测试/极端时序）：lateinit 未初始化时按「没有文档」处理。
+    val store = runCatching { runtime.planDocStore }.getOrNull()
+    val weeks = remember(planId) {
+        store?.let { runCatching { it.weeks(planId) }.getOrDefault(emptyList()) } ?: emptyList()
+    }
+    val markdown = remember(planId, selectedWeek) {
+        store?.let {
+            runCatching {
+                if (selectedWeek == null) it.read(planId) else it.readWeek(planId, selectedWeek)
+            }.getOrNull()
+        }
+    }
+    val planTitle = runtime.planAll.firstOrNull { it.id == planId }?.title
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = {
+            Text(
+                if (selectedWeek == null) "计划文档" else "计划文档 · " + planWeekHumanLabel(selectedWeek, runtime.planWeekCards),
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 560.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (planTitle != null) {
+                    Text(
+                        planTitle,
+                        style = tokens.type.meta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChromeTextLink(
+                        label = "总览",
+                        onClick = { onSelectWeek(null) },
+                    )
+                    weeks.forEach { week ->
+                        ChromeTextLink(
+                            // 周标签也用「第 N 周（区间）」口径，和页面其它地方一致。
+                            label = planWeekHumanLabel(week, runtime.planWeekCards),
+                            onClick = { onSelectWeek(week) },
+                        )
+                    }
+                }
+                HorizontalDivider(color = tokens.colors.rule)
+                val body = markdown.orEmpty()
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 460.dp)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (body.isBlank()) {
+                        Text(
+                            if (selectedWeek == null) "这份计划还没有计划文档。" else "这一周还没有计划文档。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "要写或改，直接跟管家说；文档是给「先想清楚再排」用的，不在这里编辑。",
+                            style = tokens.type.meta,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        MarkdownText(body, showLinkUrl = false)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            ChromeButton(label = "关闭", onClick = onClose)
+        },
+    )
 }
 
 /**
@@ -954,8 +1200,10 @@ private fun WeekDetail(runtime: AppRuntime, controller: PlanDragController) {
     PlanCard {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (runtime.planScheduleMode == "queue") PlanWeekQueueCard(runtime)
-            PlanDayAccordion(runtime, controller, onlyCompleted = runtime.planScheduleMode == "queue")
+            // C-12：复盘卡提到 7 张日卡**之前**——它原来在整周折叠卡的末尾，周日打开页面
+            // 根本滚不到；现在先看结论（这周做得怎么样/要不要补），再看每天细节。
             PlanReviewSection(runtime)
+            PlanDayAccordion(runtime, controller, onlyCompleted = runtime.planScheduleMode == "queue")
         }
     }
 }
@@ -1057,7 +1305,13 @@ private fun PlanReviewSection(runtime: AppRuntime) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // 块一：选中周已经生成的复盘。
             if (review != null) {
-                ReviewBlockTitle("周复盘", tokens)
+                // C-05：复盘卡标题带人话周号，不再只写「周复盘」让人对不上是哪一周。
+                val reviewWeekLabel = selectedWeek?.takeIf { it.isNotBlank() }
+                    ?.let { planWeekHumanLabel(it, runtime.planWeekCards) }
+                ReviewBlockTitle(
+                    if (reviewWeekLabel.isNullOrBlank()) "周复盘" else "周复盘 · " + reviewWeekLabel,
+                    tokens,
+                )
                 Text(review.narrative, style = MaterialTheme.typography.bodyMedium)
                 if (review.facts.isNotEmpty()) {
                     review.facts.forEach { fact ->
@@ -1097,7 +1351,8 @@ private fun PlanReviewSection(runtime: AppRuntime) {
                     ChromeTextLink("生成复盘", onClick = { runtime.generatePlanReview() })
                 }
                 Text(
-                    "（" + isoWeekRangeLabel(pendingWeek) + "）那一周已经结束，复盘还没生成。点「生成复盘」补一份。",
+                    // C-05：这里的周号同样走人话标签（第 N 周 + 日期区间）。
+                    planWeekHumanLabel(pendingWeek, runtime.planWeekCards) + " 已经结束，复盘还没生成。点「生成复盘」补一份。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -1134,21 +1389,53 @@ private fun ReviewBlockTitle(text: String, tokens: TrellisTokens) {
     )
 }
 
-/** 页内的卡片壳：跟首页同一套卡片样式（圆角/填充/描边都听 [LocalCardStyle]）。 */
+/**
+ * 页内的卡片壳：跟首页同一套卡片样式（圆角/填充/描边/硬阴影都听 [LocalCardStyle]）。
+ *
+ * A-18：这里以前永远画 1dp 描边、也不画硬阴影（只在硬阴影模式缩进 4dp），
+ * 所以「扁平无边框」和「贴纸」两种样式在计划卡上都不生效。现在按 `style.border` /
+ * `style.hardShadow` 走，和宿主卡片（SlotArea.SlotCard）同一套画法。
+ */
 @Composable
 private fun PlanCard(content: @Composable () -> Unit) {
     val style = LocalCardStyle.current
     val shape = RoundedCornerShape(style.radius)
     val container = if (style.filled) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
-    Column(
+    val shadowColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             // 版心宽度由外层 LazyColumn 的 PrimaryPageContentMaxWidthDp 统一限，卡片不再叠加 widthIn（A-08）。
-            .clip(shape)
-            .background(container)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(18.dp),
+            // 硬阴影要留出右下角 4dp，否则会画到邻居卡片上。
+            .then(if (style.hardShadow) Modifier.padding(end = 4.dp, bottom = 4.dp) else Modifier),
     ) {
-        content()
+        if (style.hardShadow) {
+            Box(
+                Modifier.matchParentSize().drawBehind {
+                    drawRoundRect(
+                        color = shadowColor,
+                        topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
+                        size = Size(size.width, size.height),
+                        cornerRadius = CornerRadius(style.radius.toPx()),
+                    )
+                },
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(container)
+                .then(
+                    if (style.border) {
+                        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(18.dp),
+        ) {
+            content()
+        }
     }
 }

@@ -911,20 +911,45 @@ internal fun markdownHeadingStyle(level: Int, base: androidx.compose.ui.text.Tex
     // TextUnit.Unspecified 的 value 是 NaN：没有字号时退回 16sp（和 bodyLarge 一致）。
     val rawSize = base.fontSize.value
     val baseSize = if (rawSize.isNaN() || rawSize <= 0f) 16.sp else rawSize.sp
-    val scale = when (level) {
-        1 -> 1.50f
-        2 -> 1.31f
-        3 -> 1.16f
-        4 -> 1.10f
-        5 -> 1.04f
-        else -> 1.00f
-    }
-    val size = baseSize * scale
+    val size = baseSize * markdownHeadingScale(level)
     return base.copy(
         fontSize = size,
         lineHeight = size * 1.32f,
         fontWeight = FontWeight.Bold,
     )
+}
+
+/** 每级标题相对正文的字号系数（渲染层和编辑器投影共用同一份阶梯）。 */
+internal fun markdownHeadingScale(level: Int): Float = when (level) {
+    1 -> 1.50f
+    2 -> 1.31f
+    3 -> 1.16f
+    4 -> 1.10f
+    5 -> 1.04f
+    else -> 1.00f
+}
+
+/**
+ * 单文本编辑器里标题行的行高（单位 sp，评审 D-11）。
+ *
+ * 编辑器是**一个** `BasicTextField`，行高原本由正文的 `textStyle.lineHeight = 26sp` 一刀切：
+ * H1 是 24sp，只剩 2sp 余量，标题和上一段挤在一起（评审实测「H1 锁死 26sp、无段前距」）。
+ * 单文本框没有块级 `margin`，所以用 `ParagraphStyle.lineHeight` 把标题行单独撑高：
+ * 行高 = 标题自身行高（字号 × 1.32）+ 一级标题该有的段前留白。多出来的空间由
+ * `LineHeightStyle` 上下均分，标题与上一段之间就有了呼吸距离。
+ *
+ * 纯函数（返回 sp 数值）方便单测：每一级都必须比正文行高高、且级别越高留白越多。
+ */
+internal fun editorHeadingLineHeightSp(level: Int, baseSizeSp: Float): Float {
+    val contentSize = baseSizeSp * markdownHeadingScale(level)
+    // 和 [headingTopSpacing] 对齐：一级标题 14、二级 10、三级 8、其余 6（再乘在行高里）。
+    val extraTop = when (level) {
+        1 -> 14f
+        2 -> 10f
+        3 -> 8f
+        else -> 6f
+    }
+    return contentSize * 1.32f + extraTop
 }
 
 /** 标题上方留白：级别越高离上一段越远，读起来才知道「新的一节开始了」。 */

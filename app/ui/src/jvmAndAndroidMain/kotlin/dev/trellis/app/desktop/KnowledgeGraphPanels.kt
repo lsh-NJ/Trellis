@@ -121,7 +121,8 @@ internal fun KnowledgeGraphLeftPanel(
             }
             if (roots.isNotEmpty() || unclassified.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
-                Text("分类树", style = tokens.type.meta, color = extra.dataMuted)
+                // 评审 A-04：区段标题是 12sp 小字，必须用文字角色 ink3（dataMuted 只有 ~3:1）。
+                Text("分类树", style = tokens.type.meta, color = tokens.colors.ink3)
                 roots.forEach { root ->
                     GraphHitRow(node = root, onClick = { onCenterNode(root.key) })
                 }
@@ -307,10 +308,12 @@ internal fun GraphHitRow(node: GraphNode, onClick: () -> Unit) {
 
 @Composable
 internal fun KnowledgeHint(text: String) {
+    val tokens = LocalTrellisTokens.current
     Text(
         text,
-        style = LocalTrellisTokens.current.type.meta,
-        color = LocalExtraColors.current.dataMuted,
+        style = tokens.type.meta,
+        // 评审 A-04：小字提示按文字门槛取色（dataMuted 是图表色，浅色下约 3:1）。
+        color = tokens.colors.ink3,
     )
 }
 
@@ -324,8 +327,10 @@ internal fun KnowledgeGraphHintCard(title: String, hint: String) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        val tokens = LocalTrellisTokens.current
         Text(title, style = MaterialTheme.typography.titleSmall)
-        Text(hint, style = LocalTrellisTokens.current.type.meta, color = LocalExtraColors.current.dataMuted)
+        // 评审 A-04：说明文字同样走 ink3，不用图表色 dataMuted。
+        Text(hint, style = tokens.type.meta, color = tokens.colors.ink3)
     }
 }
 

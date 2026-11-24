@@ -25,6 +25,66 @@ data class StewardProposal(
 enum class ProposalState { Open, Adopted, Dismissed }
 
 /**
+ * 一次采纳的结构化结果（E-22）。
+ *
+ * 以前执行完只留一个 `ProposalState.Adopted`：哪怕 3 条里只成功 1 条，卡片上也写「已采纳」，
+ * 用户既不知道哪几条没成、也没法只重试失败项或撤销。这里把事实一次记全：
+ * - [moved]/[placed]：真的改成功的条数（挪动 / 补排分开）；
+ * - [failedIndexes]：没成功的几条在 `proposal.changes` 里的下标（重试时只跑这几条）；
+ * - [failures]：与失败项一一对应的人话原因（后端返回的错误，不贴堆栈）；
+ * - [undoTokens]：每条成功命令的撤销 token，撤销时逐条 `undoLast`（过期了照实提示）。
+ *
+ * 纯数据、能落盘（ChatStore 手写 encode/parse），旧会话读不到就是 null。
+ */
+data class ProposalAdoptionResult(
+    /**
+     * 这次采纳改的是哪份计划（E-22 审查 P2）。
+     *
+     * 重试/撤销时如果用户已经切到别的计划，不能再拿 `planFocusId` 猜：撤销 token 属于
+     * 原来那份计划，猜错会撤销失败、重试更可能把改动落到错误的计划上。
+     */
+    val planId: String? = null,
+    val moved: Int = 0,
+    val placed: Int = 0,
+    val failures: List<String> = emptyList(),
+    val failedIndexes: List<Int> = emptyList(),
+    val undoTokens: List<String> = emptyList(),
+) {
+    /** 真正改动成功的条数。 */
+    val succeeded: Int get() = moved + placed
+
+    /** 没成功的条数（等于失败原因条数；旧数据兜底看 failedIndexes）。 */
+    val failed: Int get() = if (failures.isNotEmpty()) failures.size else failedIndexes.size
+
+    /** 全部成功（含「一条都没失败」的旧数据）。 */
+    val complete: Boolean get() = failed == 0
+
+    /** 部分失败：有成功也有失败 —— 这种结果不能再写成笼统的「已采纳」。 */
+    val partial: Boolean get() = succeeded > 0 && failed > 0
+
+    /** 人话摘要（回执/卡片共用）：成功几条、失败几条，失败原因另起一行。 */
+    fun summary(prefix: String): String = buildString {
+        append(prefix)
+        if (complete) {
+            append(describeSucceeded()).append("。")
+            return@buildString
+        }
+        append("成功 ").append(succeeded).append(" 条")
+        if (succeeded > 0) append("（").append(describeSucceeded()).append("）")
+        append("、失败 ").append(failed).append(" 条。")
+        if (failures.isNotEmpty()) append("没成的原因：").append(failures.take(3).joinToString("；"))
+        if (failures.size > 3) append(" 等 ").append(failures.size).append(" 条")
+    }
+
+    private fun describeSucceeded(): String = when {
+        moved > 0 && placed > 0 -> "挪了 " + moved + " 件、补排了 " + placed + " 个"
+        moved > 0 -> "挪了 " + moved + " 件"
+        placed > 0 -> "补排了 " + placed + " 个"
+        else -> "没有改动"
+    }
+}
+
+/**
  * 自动采纳的准入判断：开关打开、应用不在前台、今天还没到上限。
  *
  * 用户把管家的权限放开到「无限重排」以后，`autoAdoptDailyLimit = 0` 表示不限条数；

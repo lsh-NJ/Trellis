@@ -89,6 +89,15 @@ internal class MarkdownFormatBridge {
     var canUndo by mutableStateOf(false)
     var canRedo by mutableStateOf(false)
 
+    /**
+     * 段落式编辑器里「切到单文本」的入口（评审 D-06）。
+     *
+     * `。。。` AI 补全只有单文本编辑器实现；段落式做不到就不装作能做：WebView 里给一条
+     * 说明 + 这个回调，由页面把它接到 `runtime.updateEditorMode(MARKDOWN_EDITOR_COMPOSE)`。
+     * 页面没接（null）时 WebView 只显示说明、不显示按钮。
+     */
+    var onSwitchToCompose: (() -> Unit)? = null
+
     fun requestCommand(command: MarkdownCommand) {
         pendingCommand = command
     }

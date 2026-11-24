@@ -156,6 +156,8 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
                 proposalState = ProposalState.entries
                     .firstOrNull { it.name == line["proposalState"]?.jsonPrimitive?.content }
                     ?: ProposalState.Open,
+                // E-22：采纳结果（成功/失败清单 + 撤销 token）。旧会话没有这个对象，读成 null。
+                proposalAdoption = line["proposalAdoption"]?.jsonObject?.let { parseAdoption(it) },
                 practiceProposal = line["practice"]?.jsonObject?.let { parsePractice(it) },
                 practiceState = PracticeProposalState.entries
                     .firstOrNull { it.name == line["practiceState"]?.jsonPrimitive?.content }
@@ -231,6 +233,25 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
             title = root["title"]?.jsonPrimitive?.content.orEmpty(),
             detail = root["detail"]?.jsonPrimitive?.content.orEmpty(),
             changes = changes,
+        )
+    }
+
+    /**
+     * E-22：采纳结果的读侧。
+     *
+     * 缺字段一律按空处理（旧会话本来就不该有这个对象）；只有整对象为空/缺 token 才退化成
+     * 「有结果但没明细」的形态，绝不能因为一段旧 JSON 把整段会话判坏。
+     */
+    private fun parseAdoption(root: JsonObject): ProposalAdoptionResult {
+        fun strings(name: String): List<String> = root[name]?.jsonArray
+            ?.mapNotNull { (it as? JsonPrimitive)?.content } ?: emptyList()
+        return ProposalAdoptionResult(
+            planId = root["planId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() },
+            moved = root["moved"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+            placed = root["placed"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0,
+            failures = strings("failures"),
+            failedIndexes = strings("failedIndexes").mapNotNull { it.toIntOrNull() },
+            undoTokens = strings("undoTokens"),
         )
     }
 
@@ -316,6 +337,28 @@ internal class ChatStore(home: File, private val log: (String) -> Unit = {}) {
                         }
                         if (line.proposalState != ProposalState.Open) {
                             put("proposalState", line.proposalState.name)
+                        }
+                        // E-22：采纳明细只写给真采纳过的行；没有结果的行（旧会话/未采纳）不写字段。
+                        line.proposalAdoption?.let { adoption ->
+                            put(
+                                "proposalAdoption",
+                                buildJsonObject {
+                                    adoption.planId?.let { put("planId", it) }
+                                    if (adoption.moved > 0) put("moved", adoption.moved)
+                                    if (adoption.placed > 0) put("placed", adoption.placed)
+                                    if (adoption.failures.isNotEmpty()) {
+                                        putJsonArray("failures") { adoption.failures.forEach { add(it) } }
+                                    }
+                                    if (adoption.failedIndexes.isNotEmpty()) {
+                                        putJsonArray("failedIndexes") {
+                                            adoption.failedIndexes.forEach { add(it.toString()) }
+                                        }
+                                    }
+                                    if (adoption.undoTokens.isNotEmpty()) {
+                                        putJsonArray("undoTokens") { adoption.undoTokens.forEach { add(it) } }
+                                    }
+                                },
+                            )
                         }
                         line.practiceProposal?.let { practice ->
                             put(

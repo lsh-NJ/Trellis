@@ -5,19 +5,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import dev.trellis.kernel.slot.SlotBadge
 import dev.trellis.kernel.slot.SlotProgress
 import dev.trellis.kernel.slot.SlotStat
 import dev.trellis.kernel.slot.SlotTextSize
-import dev.trellis.kernel.slot.SlotTone
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -249,7 +245,8 @@ private fun SlotCard(
                 },
             ),
         ) {
-            Column(Modifier.padding(12.dp)) {
+            // A-20/A-27：卡片内边距与宿主卡片统一到 18dp（原来 12dp，同屏两种边距）。
+            Column(Modifier.padding(SlotCardContentPadding)) {
                 when (contribution) {
                     is ComposeSlot -> contribution.content()
                     is TextSlot -> TextSlotView(contribution.title, contribution.body)
@@ -335,7 +332,7 @@ private fun SlotCardBody(slot: TemplateSlot, card: RenderedCard) {
                 SlotTextSize.LARGE -> MaterialTheme.typography.titleLarge
                 SlotTextSize.NORMAL -> MaterialTheme.typography.titleMedium
             },
-            color = toneColor(slot.titleTone),
+            color = slotToneColor(slot.titleTone),
         )
     }
 
@@ -344,7 +341,7 @@ private fun SlotCardBody(slot: TemplateSlot, card: RenderedCard) {
             Text(
                 stat.value,
                 style = MaterialTheme.typography.headlineSmall,
-                color = toneColor(stat.tone),
+                color = slotToneColor(stat.tone),
             )
             if (stat.unit.isNotEmpty()) {
                 Text(
@@ -381,7 +378,7 @@ private fun SlotCardBody(slot: TemplateSlot, card: RenderedCard) {
         Text(
             card.body,
             style = MaterialTheme.typography.bodyMedium,
-            color = toneColor(slot.bodyTone),
+            color = slotToneColor(slot.bodyTone),
         )
     }
 
@@ -397,7 +394,7 @@ private fun SlotCardBody(slot: TemplateSlot, card: RenderedCard) {
 /** 一个小标签。底色是语气色的淡化版，所以换主题时不会撞色。 */
 @Composable
 private fun BadgeView(badge: SlotBadge) {
-    val color = toneColor(badge.tone)
+    val color = slotToneColor(badge.tone)
     Box(
         Modifier
             .background(color.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
@@ -405,21 +402,6 @@ private fun BadgeView(badge: SlotBadge) {
     ) {
         Text(badge.text, style = MaterialTheme.typography.labelSmall, color = color)
     }
-}
-
-/**
- * 语气 -> 颜色。
- *
- * 从主题里取，所以深色模式自动跟着变。
- * 成功色 M3 没有对应语义槽，只能自己定一个：这是宿主该操心的事，不是插件的。
- */
-@Composable
-private fun toneColor(tone: SlotTone): Color = when (tone) {
-    SlotTone.MUTED -> MaterialTheme.colorScheme.onSurfaceVariant
-    SlotTone.ACCENT -> MaterialTheme.colorScheme.primary
-    SlotTone.DANGER -> MaterialTheme.colorScheme.error
-    SlotTone.SUCCESS -> Color(0xFF2E7D32)
-    SlotTone.DEFAULT -> MaterialTheme.colorScheme.onSurface
 }
 
 /**
@@ -439,26 +421,14 @@ private fun SlotButtons(
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (action in slot.actions) {
-            OutlinedButton(
+            // A-20：不再用 M3 OutlinedButton（40dp 高度 + 默认内边距 + 写死成功色），
+            // 改吃宿主控件 SlotButton：命中区/内边距/圆角与宿主一致，语气色跟主题。
+            SlotButton(
+                label = action.label,
+                tone = action.tone,
                 enabled = onAction != null && !running && action.disabledReason.isEmpty(),
-                colors = when (action.tone) {
-                    SlotTone.DANGER -> ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    )
-                    SlotTone.ACCENT -> ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    )
-                    SlotTone.MUTED -> ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    SlotTone.SUCCESS -> ButtonDefaults.outlinedButtonColors(
-                        contentColor = Color(0xFF2E7D32),
-                    )
-                    SlotTone.DEFAULT -> ButtonDefaults.outlinedButtonColors()
-                },
                 onClick = {
-                    val handler = onAction ?: return@OutlinedButton
+                    val handler = onAction ?: return@SlotButton
                     running = true
                     feedback = ""
                     scope.launch {
@@ -471,9 +441,7 @@ private fun SlotButtons(
                         }
                     }
                 },
-            ) {
-                Text(action.label)
-            }
+            )
         }
     }
 

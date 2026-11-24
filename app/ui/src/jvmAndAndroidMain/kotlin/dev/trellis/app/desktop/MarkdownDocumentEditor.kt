@@ -146,6 +146,8 @@ internal fun MarkdownDocumentEditor(
     var hadFocus by remember(noteId) { mutableStateOf(false) }
     // 行内补全建议只在正文有焦点时出现（像代码编辑器的 inline suggestion）。
     var editorFocused by remember(noteId) { mutableStateOf(false) }
+    // 正文下方空白区上次点击的时间：用来区分「单击 = 移光标」与「双击 = 另起一段」（评审 D-12）。
+    var lastBlankClickAtMs by remember(noteId) { mutableStateOf(0L) }
 
     // 撤销/重做栈（评审 D-13）：只记「改字前」的文本 + 选区，换笔记时随 remember(noteId) 重建。
     val history = remember(noteId) { MarkdownHistory() }
@@ -800,6 +802,8 @@ internal fun MarkdownDocumentEditor(
                 modifier = Modifier
                     .fillMaxWidth()
                     // 空文档 / 正文末尾以下的空白也要能点进去写（不然点页面空白处没反应）。
+                    // 评审 D-12：点在最后一行下方只把光标移到文末，**不插换行**（文本没变就不会
+                    // 触发自动保存，也不会在撤销栈里多一帧）；另起一段用回车。
                     .heightIn(min = 280.dp)
                     .pointerInput(field.text) {
                         awaitEachGesture {
@@ -813,9 +817,9 @@ internal fun MarkdownDocumentEditor(
                             } else {
                                 0f
                             }
-                            if (down.position.y > contentBottom + 8.dp.toPx()) {
+                            if (isBelowTextBottom(down.position.y, contentBottom, 8.dp.toPx())) {
                                 down.consume()
-                                apply(newParagraphAtEnd(field))
+                                apply(caretAtEnd(field))
                                 focus.requestFocus()
                             }
                         }
@@ -846,7 +850,7 @@ internal fun MarkdownDocumentEditor(
             )
             if (field.text.isEmpty()) {
                 Text(
-                    "开始写吧。敲 / 插入标题、列表；Ctrl/Cmd+/ 看菜单。",
+                    "开始写吧。敲 / 插入标题、列表；行尾写 。。。 让 AI 补全；Ctrl/Cmd+/ 看菜单。",
                     style = paragraphStyle,
                     color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
                 )
@@ -882,16 +886,28 @@ internal fun MarkdownDocumentEditor(
             )
         }
     }
-    // 正文末尾以下的空白：点一下就另起一段（不用再把光标拖到底、按回车）。
+    // 正文末尾以下的空白：单击只把光标放到文末，双击才另起一段（评审 D-12）。
+    // 单击不再追加换行/触发保存；想直接写新段落用回车或双击这块空白。
     Box(
         Modifier
             .fillMaxWidth()
             .height(120.dp)
             .pointerInput(field.text) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    apply(newParagraphAtEnd(field))
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    // 用时间差自己判双击：这块空白是编辑器外的普通 Box，拿不到平台的
+                    // 「双击」语义，而 detectTapGestures 会把单击延迟到双击超时之后。
+                    val now = System.currentTimeMillis()
+                    val doubleClick = now - lastBlankClickAtMs < 400L
+                    lastBlankClickAtMs = now
+                    if (doubleClick) {
+                        apply(newParagraphAtEnd(field))
+                        lastBlankClickAtMs = 0L
+                    } else {
+                        apply(caretAtEnd(field))
+                    }
                     focus.requestFocus()
+                    down.consume()
                 }
             },
     )
@@ -980,6 +996,7 @@ private fun buildDocumentEditText(
         addStyle(style, range.first, range.last + 1)
     }
 
+    val baseSizeSp = baseStyle.fontSize.value.takeIf { value -> !value.isNaN() && value > 0f } ?: 16f
     for ((range, level) in projection.headings) {
         val heading = markdownHeadingStyle(level, baseStyle)
         add(
@@ -988,6 +1005,20 @@ private fun buildDocumentEditText(
                 fontSize = heading.fontSize,
                 fontWeight = heading.fontWeight ?: FontWeight.Bold,
             ),
+        )
+        // 评审 D-11：标题行独立行高 + 段前距。整篇只有一个 BasicTextField，块级 margin 没有，
+        // 所以用段落样式把这一行撑高——多出来的空间由 LineHeightStyle 居中分配，标题不再
+        // 顶死在正文的 26sp 行高上（级别越高留白越多，见 [editorHeadingLineHeightSp]）。
+        addStyle(
+            ParagraphStyle(
+                lineHeight = editorHeadingLineHeightSp(level, baseSizeSp).sp,
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Center,
+                    trim = LineHeightStyle.Trim.None,
+                ),
+            ),
+            range.first,
+            range.last + 1,
         )
     }
     for (range in projection.quotes) {

@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +80,8 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -366,6 +370,17 @@ private fun ChatSessionList(
             placeholder = "搜索会话",
             modifier = Modifier.fillMaxWidth(),
         )
+        // E-14：生成中列表行与新对话按钮会被静默禁用 —— 这里明确说一句为什么，
+        // 免得用户反复点没反应；同时「新对话」按钮本身已是禁用视觉（ListSidebar）。
+        if (runtime.chatBusy) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "正在生成：暂不能切换会话或新建（可先点「停止生成」）",
+                style = tokens.type.meta,
+                color = tokens.colors.ink3,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Spacer(Modifier.height(8.dp))
 
         if (filtered.isEmpty()) {
@@ -400,6 +415,7 @@ private fun ChatSessionList(
                         onOpen = { runtime.openChat(steward.id) },
                         onDelete = { pendingDelete = steward },
                         enabled = !runtime.chatBusy,
+                        disabledHint = if (runtime.chatBusy) "生成中，稍后可切换" else null,
                     )
                 }
                 item(key = "steward-divider") {
@@ -429,6 +445,7 @@ private fun ChatSessionList(
                         onOpen = { runtime.openChat(session.id) },
                         onDelete = { pendingDelete = session },
                         enabled = !runtime.chatBusy,
+                        disabledHint = if (runtime.chatBusy) "生成中，稍后可切换" else null,
                     )
                 }
             }
@@ -512,16 +529,22 @@ private fun SessionRow(
     onOpen: () -> Unit,
     onDelete: () -> Unit,
     enabled: Boolean,
+    /** E-14：生成中禁用的原因；hover 时顶替副标题显示，别让用户对着灰行猜。 */
+    disabledHint: String? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var menuOpen by remember { mutableStateOf(false) }
     val tokens = LocalTrellisTokens.current
+    // E-14：禁用态要看得出来（以前只是点了没反应）；hover 时把原因直接写在行上当 tooltip。
+    val dim = if (enabled) 1f else 0.55f
+    val showHint = !enabled && hovered && disabledHint != null
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .hoverable(interaction, enabled = enabled)
+            // E-14：禁用时也要收 hover —— 否则「为什么不能点」的提示永远出不来。
+            .hoverable(interaction)
             .listRowSurface(selected, hovered)
             .clickable(enabled = enabled, onClick = onOpen),
         verticalAlignment = Alignment.CenterVertically,
@@ -535,14 +558,17 @@ private fun SessionRow(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.alpha(dim),
             )
             // E-27：时间 + 回合/条数；同名会话靠这一行区分，字色抬到 ink3 保证看得见。
+            // E-14：禁用 + hover 时这一行换成「为什么不能点」，这就是行内 tooltip。
             Text(
-                chatSessionMetaLine(session),
+                if (showHint) disabledHint.orEmpty() else chatSessionMetaLine(session),
                 style = tokens.type.meta,
                 color = tokens.colors.ink3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.alpha(if (showHint) 1f else dim),
             )
         }
         // 主动消息没看的会话行标一个点（与导航「对话」的红点同源）。
@@ -582,6 +608,47 @@ private fun SessionRow(
 
 // ---------------------------------------------------------------- 对话线程
 
+/**
+ * E-13：列表是否「贴底」（跟着最新内容看）。
+ *
+ * 判据不是「最后一项可见」就够了 —— 用户可能只露出最后一条的顶部，
+ * 还没看到这条的结尾。要求最后一项已经完整露出（容差 64px，滚动惯性用）。
+ * 列表为空/还没布局时按贴底处理（首次进入应该看到最新）。
+ *
+ * 纯函数（只读 layoutInfo），单测用假数据很难造，至少把公式钉在这里，
+ * 两处调用（自动滚动、未答提醒）共用一份口径。
+ */
+internal fun chatListNearBottom(state: LazyListState, slopPx: Int = 64): Boolean {
+    val info = state.layoutInfo
+    if (info.totalItemsCount == 0) return true
+    val last = info.visibleItemsInfo.lastOrNull() ?: return true
+    return isNearBottom(
+        lastIndex = last.index,
+        totalCount = info.totalItemsCount,
+        lastEndOffset = last.offset + last.size,
+        viewportEndOffset = info.viewportEndOffset,
+        slopPx = slopPx,
+    )
+}
+
+/**
+ * E-13 的纯数学部分：最后一项已经完整露出（并留 [slopPx] 容差）才算贴底。
+ *
+ * 抽出来是为了能直接单测 —— [LazyListState] 的 layoutInfo 只有在组合里才有值。
+ */
+internal fun isNearBottom(
+    lastIndex: Int,
+    totalCount: Int,
+    lastEndOffset: Int,
+    viewportEndOffset: Int,
+    slopPx: Int = 64,
+): Boolean {
+    if (totalCount <= 0) return true
+    if (lastIndex < totalCount - 1) return false
+    return lastEndOffset <= viewportEndOffset + slopPx
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun ChatConversation(
     runtime: AppRuntime,
@@ -619,14 +686,32 @@ private fun ChatConversation(
     }
     // E-26：按天插日期分隔行（今天/昨天/MM-dd），跨天历史不再全像今天。
     val timeline = remember(blocks) { chatTimeline(blocks) }
+    // E-12（R3 审查 P1-3）：切回对话页看到这段会话时清未读。
+    // 以前只有 openChat() 清未读，用户从导航直接切回对话页会留下一颗永不消的红点。
+    LaunchedEffect(runtime.currentChatId, runtime.currentTab, runtime.windowFocusedNow) {
+        val id = runtime.currentChatId ?: return@LaunchedEffect
+        if (runtime.isChatVisible(id)) runtime.markChatRead(id)
+    }
     // 管家会话里的主动消息没有用户那一句，但渲染与会话完全一致（回合头换成「管家」）。
     val currentSession = runtime.currentChatId?.let { id ->
         runtime.chatSessions.firstOrNull { it.id == id }
     }
     val stewardSession = currentSession?.kind == SessionKind.Steward
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(runtime.chat.size, runtime.chat.lastOrNull()?.text?.length) {
-        if (runtime.chat.isNotEmpty()) listState.animateScrollToItem(runtime.chat.size)
+    // E-13：自动滚动只在「用户原本贴底」时发生。
+    // 以前每个 token 都 animateScrollToItem 到底：用户往上翻历史时会被硬拽回来。
+    // 现在用单独的 followNewest 表示「跟读」：
+    // - 只有**用户动作**（上滚、滚动条、点「回到最新」、自己发消息）会改它；
+    // - 程序自己的滚动不改它 —— 否则动画滚到一半被判成「不在底部」，effect 被取消，
+    //   内容再长一点就永久停止跟读（R3 审查 P1-4 的自取消回路）。
+    // 用 instant scrollToItem 而不是 animate：既避免动画中途的中间态，也让跟读更跟手。
+    val nearBottom by remember(runtime.currentChatId) {
+        derivedStateOf { chatListNearBottom(listState) }
+    }
+    var followNewest by remember(runtime.currentChatId) { mutableStateOf(true) }
+    LaunchedEffect(runtime.chat.size, runtime.chat.lastOrNull()?.text?.length, timeline.size) {
+        if (timeline.isNotEmpty() && followNewest) listState.scrollToItem(timeline.lastIndex)
     }
 
     // 从插件页带过来的草稿：落地就把那句话填进输入框并聚焦，用户补完后半句即可。
@@ -705,53 +790,81 @@ private fun ChatConversation(
                 // E-33：示例句也写进当前会话的草稿槽（切走再回来还在）。
                 EmptyConversation(onPick = { example -> updateInput(example) }, modifier = Modifier.weight(1f))
             } else {
-                // E-30：对话区是主要滚动区，挂 hover 才出现的桌面滚动条。
-                ScrollArea(Modifier.weight(1f).fillMaxWidth(), listState = listState) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    // E-26：块之间按天插一条日期分隔行（今天/昨天/MM-dd）。
-                    // 键里带上序号：历史会话文件里可能有重复的行 id（旧版本重启后计数器重置），
-                    // 只按 id 做 key 会在 LazyColumn 里撞键崩溃。
-                    itemsIndexed(
-                        timeline,
-                        key = { index, item ->
-                            when (item) {
-                                is ChatTimelineItem.Day -> "d-" + index + "-" + item.key
-                                is ChatTimelineItem.Entry -> blockKey(index, item.block)
-                            }
+                // E-13：包裹一层 Box，好在「用户离开底部」时浮出「回到最新」按钮。
+                // 滚轮/触控板向上滚是用户动作，直接停掉跟读（拖拽/滚动条另有入口）。
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onPointerEvent(PointerEventType.Scroll) { event ->
+                            val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                            if (dy > 0f) followNewest = false
                         },
-                    ) { _, item ->
-                        when (item) {
-                            is ChatTimelineItem.Day -> DayDivider(item.label)
-                            is ChatTimelineItem.Entry -> when (val block = item.block) {
-                                is ChatBlock.User -> UserBubble(block.line, userBubbleMax)
-                                is ChatBlock.Receipt -> ReceiptRow(
-                                    line = block.line,
-                                    onOpenPlan = { runtime.currentTab = TAB_PLAN },
-                                )
-                                is ChatBlock.Round -> RoundView(
-                                    runtime = runtime,
-                                    round = block,
-                                    isLast = block === blocks.lastOrNull(),
-                                    stewardSession = stewardSession,
-                                    userBubbleMax = userBubbleMax,
-                                    processPanelMax = processPanelMax,
-                                    openStepId = openStepId,
-                                    onToggleStep = { id ->
-                                        openStepId = if (openStepId == id) null else id
-                                    },
-                                    // E-24：提问卡跟着这一轮的行落盘，读行上的状态决定还能不能答。
-                                    onPickChoice = { runtime.applyChoice(it) },
-                                    onOpenPlan = onOpenPlan,
-                                )
+                ) {
+                    // E-30：对话区是主要滚动区，挂 hover 才出现的桌面滚动条。
+                    ScrollArea(Modifier.fillMaxSize(), listState = listState) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        // E-26：块之间按天插一条日期分隔行（今天/昨天/MM-dd）。
+                        // 键里带上序号：历史会话文件里可能有重复的行 id（旧版本重启后计数器重置），
+                        // 只按 id 做 key 会在 LazyColumn 里撞键崩溃。
+                        itemsIndexed(
+                            timeline,
+                            key = { index, item ->
+                                when (item) {
+                                    is ChatTimelineItem.Day -> "d-" + index + "-" + item.key
+                                    is ChatTimelineItem.Entry -> blockKey(index, item.block)
+                                }
+                            },
+                        ) { _, item ->
+                            when (item) {
+                                is ChatTimelineItem.Day -> DayDivider(item.label)
+                                is ChatTimelineItem.Entry -> when (val block = item.block) {
+                                    is ChatBlock.User -> UserBubble(block.line, userBubbleMax)
+                                    is ChatBlock.Receipt -> ReceiptRow(
+                                        line = block.line,
+                                        onOpenPlan = { runtime.currentTab = TAB_PLAN },
+                                    )
+                                    is ChatBlock.Round -> RoundView(
+                                        runtime = runtime,
+                                        round = block,
+                                        isLast = block === blocks.lastOrNull(),
+                                        stewardSession = stewardSession,
+                                        userBubbleMax = userBubbleMax,
+                                        processPanelMax = processPanelMax,
+                                        openStepId = openStepId,
+                                        onToggleStep = { id ->
+                                            openStepId = if (openStepId == id) null else id
+                                        },
+                                        // E-24：提问卡跟着这一轮的行落盘，读行上的状态决定还能不能答。
+                                        onPickChoice = { runtime.applyChoice(it) },
+                                        onOpenPlan = onOpenPlan,
+                                    )
+                                }
                             }
                         }
+                        item { Spacer(Modifier.height(4.dp)) }
                     }
-                    item { Spacer(Modifier.height(4.dp)) }
-                }
+                    }
+                    // E-13：离开底部才出现；点一下回到底部并恢复「跟读」。
+                    if (!nearBottom && timeline.isNotEmpty()) {
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 12.dp),
+                        ) {
+                            ChromeButton(
+                                label = "回到最新",
+                                onClick = {
+                                    followNewest = true
+                                    scope.launch { listState.scrollToItem(timeline.lastIndex) }
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -768,17 +881,18 @@ private fun ChatConversation(
             }
 
             // 提问卡本体在这一轮的回复里（结论之后）；这里只留一行提醒：
-            // 用户往上翻、看不到那张卡时，点一下滚到那一轮。
-            runtime.chatAsk?.takeIf { !runtime.chatBusy }?.let { ask ->
-                val scope = rememberCoroutineScope()
+            // E-18：卡片在视口里就不重复提醒（否则同一件事屏幕上出现两次）。
+            // 用「是否贴底」判断卡片是否可见：贴底时最后一块（含卡）就在眼前；
+            // 用户上翻离开底部、或卡片被滚到视口外时才给这行「去看」入口。
+            runtime.chatAsk?.takeIf { !runtime.chatBusy && !nearBottom }?.let { ask ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 2.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable {
-                            val target = blocks.lastIndex
-                            if (target >= 0) scope.launch { listState.animateScrollToItem(target) }
+                            followNewest = true
+                            scope.launch { listState.scrollToItem(timeline.lastIndex) }
                         }
                         .padding(horizontal = 6.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -825,6 +939,7 @@ private fun ChatConversation(
             InputBar(
                 runtime = runtime,
                 focus = focus,
+                configured = configured,
                 input = input,
                 onInput = { value -> updateInput(value) },
                 onFocusChanged = onInputFocusChanged,
@@ -839,6 +954,8 @@ private fun ChatConversation(
                         updateInput("")
                         rememberPrompt(text)
                         localNote = null
+                        // 自己发消息 = 想看新回合：重新跟读（R3 审查 P1-4 提到的旧行为）。
+                        followNewest = true
                         runtime.ask(text)
                     }
                 },
@@ -1182,6 +1299,23 @@ private fun ReceiptRow(line: ChatLine, onOpenPlan: () -> Unit) {
 }
 
 /**
+ * E-09：线程入口上那句状态（单一真源）。
+ *
+ * 以前只看「所有步骤都收尾了」就写「已完成」：一步失败、一步跳过也算收尾，
+ * 于是失败的计划在线程入口写「已完成」。这里按真实步骤状态分四档：
+ * 有失败 → 有失败步骤；有人在等确认 → 等待确认；全部收尾 → 已完成；其余进行中。
+ */
+internal fun planThreadStatusText(plan: List<PlanStep>): String {
+    val failed = plan.any { it.state == PlanStepState.Failed }
+    if (failed) return "执行计划 · 有失败步骤"
+    if (plan.any { it.state == PlanStepState.Awaiting }) return "执行计划 · 等待确认"
+    val settled = plan.count {
+        it.state == PlanStepState.Done || it.state == PlanStepState.Failed || it.state == PlanStepState.Skipped
+    }
+    return if (settled == plan.size) "执行计划 · 已完成" else "执行计划 · 进行中"
+}
+
+/**
  * 线程里的清单入口：一行、可点，点开右栏。
  *
  * 不在这里重复渲染整张清单——活清单在右栏，用户滚到哪儿都看得见；
@@ -1193,7 +1327,6 @@ private fun PlanThreadLink(line: ChatLine, running: Boolean, onOpen: () -> Unit)
     val settled = plan.count {
         it.state == PlanStepState.Done || it.state == PlanStepState.Failed || it.state == PlanStepState.Skipped
     }
-    val allSettled = settled == plan.size
     val failed = plan.any { it.state == PlanStepState.Failed }
     val awaiting = plan.any { it.state == PlanStepState.Awaiting }
     val active = plan.firstOrNull { it.state == PlanStepState.Running }?.text
@@ -1203,7 +1336,7 @@ private fun PlanThreadLink(line: ChatLine, running: Boolean, onOpen: () -> Unit)
     val tokens = LocalTrellisTokens.current
     val tone = when {
         failed -> scheme.error
-        allSettled -> extra.accentText
+        settled == plan.size -> extra.accentText
         awaiting -> extra.warning
         running -> RunningAmber
         else -> scheme.onSurfaceVariant
@@ -1217,11 +1350,8 @@ private fun PlanThreadLink(line: ChatLine, running: Boolean, onOpen: () -> Unit)
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            when {
-                allSettled -> "执行计划 · 已完成"
-                awaiting -> "执行计划 · 等待确认"
-                else -> "执行计划 · 进行中"
-            },
+            // E-09：状态词按真实状态渲染 —— 有失败步骤就不能写「已完成」。
+            planThreadStatusText(plan),
             style = tokens.type.meta,
             fontFamily = FontFamily.Monospace,
             letterSpacing = 0.6.sp,
@@ -1234,7 +1364,7 @@ private fun PlanThreadLink(line: ChatLine, running: Boolean, onOpen: () -> Unit)
             fontFamily = FontFamily.Monospace,
             color = tone,
         )
-        if (!allSettled && active != null) {
+        if (settled < plan.size && active != null) {
             Spacer(Modifier.width(8.dp))
             Text(
                 active,
@@ -1269,6 +1399,12 @@ private fun RoundView(
     // 用户点「停止生成」= Cancelled：不是失败，不弹红色失败块、也不追问「为什么」。
     val cancelled = round.status?.turnState == TurnState.Cancelled
     val failed = round.status?.turnState == TurnState.Failed
+    // E-09：清单里有人在等用户点头（PlanStepState.Awaiting）时，回合头不能写「完成」。
+    val awaiting = round.plan?.plan?.any { it.state == PlanStepState.Awaiting } == true
+    // E-16：管家的主动消息没有用户发言、没有步骤、也没有回合界标 —— 它不是「一轮执行」，
+    // 不该在头上写「完成」、尾上写「0 步」。这种回合只渲染发言/建议卡。
+    val proactiveMessage = round.user == null && round.status == null &&
+        round.plan == null && steps.isEmpty()
     val undone = runtime.roundIsUndone(key)
     val diff = remember(
         runtime.chatSessions.size,
@@ -1299,6 +1435,8 @@ private fun RoundView(
         failed -> MaterialTheme.colorScheme.error
         // 已停止是中性事实：弱化正常色，不借红色表达「出事了」。
         cancelled -> LocalExtraColors.current.data.copy(alpha = 0.55f)
+        // 等待用户确认：用提醒色，和「完成了」区分开（真实状态，不是文案猜的）。
+        awaiting -> LocalExtraColors.current.warning
         else -> LocalExtraColors.current.data
     }
 
@@ -1345,19 +1483,26 @@ private fun RoundView(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
             )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                when {
-                    running -> "运行中"
-                    cancelled -> "已停止"
-                    planUnfinished -> "中断"
-                    failed -> "没做成"
-                    else -> "完成"
-                },
-                style = tokens.type.meta,
-                fontFamily = FontFamily.Monospace,
-                color = dotColor,
-            )
+            // E-16：主动消息不写回合状态摘要（没有「完成 / 0 步」这种假执行信息）。
+            if (!proactiveMessage) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when {
+                        running -> "运行中"
+                        cancelled -> "已停止"
+                        // E-09：等用户拍板时写「等待确认」，不写「完成」。
+                        // 必须排在「中断」前面：流程停在确认时，后面几段还是 Pending，
+                        // 不能因此把它误判成「被打断」。
+                        awaiting -> "等待确认"
+                        planUnfinished -> "中断"
+                        failed -> "没做成"
+                        else -> "完成"
+                    },
+                    style = tokens.type.meta,
+                    fontFamily = FontFamily.Monospace,
+                    color = dotColor,
+                )
+            }
             // E-17：折叠态就给最小摘要「N 步 · M 个失败」；有失败时整段用 danger 色，
             // 不展开也能看出这一轮是过程里砸了，还是只是话说完了。
             // E-15：回合头不再重复耗时 —— 时间/步数/耗时只在回合尾部那一行出现一次。
@@ -1479,7 +1624,30 @@ private fun RoundView(
 
         if (failed) {
             Spacer(Modifier.height(8.dp))
-            FailureBlock(round, diff, undone)
+            FailureBlock(
+                round = round,
+                diff = diff,
+                undone = undone,
+                // E-06：失败块直接给真原因；「查看过程」把默认折叠的过程展开到失败那一步。
+                onShowProcess = if (steps.isNotEmpty()) {
+                    {
+                        processOpen = true
+                        roundFailureStepLine(round)?.let { error ->
+                            if (openStepId != error.id) onToggleStep(error.id)
+                        }
+                    }
+                } else {
+                    null
+                },
+                // E-07：失败后给「重试」。只对最近一轮开：旧轮次重试会重跑用户最后那句话，语义不对。
+                // E-07：重试轮本身没有新的 User 行（echoUser=false），所以不能只按 user != null 判；
+                // 否则「重试再失败」后两个失败块都不给重试，用户被卡死（R3 审查 P1-2）。
+                onRetry = if (isLast && (round.user != null || runtime.lastRoundWasRetry)) {
+                    ({ runtime.retryLastRound() })
+                } else {
+                    null
+                },
+            )
         }
 
         if (undone) {
@@ -1908,24 +2076,84 @@ internal fun prettyArguments(raw: String): String = runCatching {
     prettyJson.encodeToString(JsonElement.serializer(), Json.parseToJsonElement(raw))
 }.getOrDefault(raw.trim())
 
-@Composable
-private fun FailureBlock(round: ChatBlock.Round, diff: List<String>, undone: Boolean = false) {
-    // 只在真的失败时渲染（由 status.turnState == Failed 决定）。
-    // 「卡在哪一步」优先找真报错的那行（工具 isError 或宿主的「出错了：…」），
-    // 找不到就退到最后一条过程 —— 这里只为人指路，不再参与成败判定。
-    val errorLine = round.steps.lastOrNull {
-        it.tool?.isError == true || it.text.startsWith("出错了")
+/**
+ * E-06：状态界标不是原因。
+ *
+ * 「本轮没做成，原因见上」「本周没排成，详见过程」「本轮出错，停在上面那行」这类句子
+ * 说的是**这一轮怎么了**，不是**为什么**。失败块以前把它们当原因抄给用户，
+ * 于是「为什么」一栏等于什么都没说。这里统一认出来并跳过。
+ */
+internal fun isStatusLandmarkText(raw: String): Boolean {
+    val text = raw.trim().removePrefix("——").trim()
+    if (text == "本轮完成" || text == "已停止") return true
+    val prefix = listOf("本轮没做成", "本轮出错", "本周没排成").firstOrNull { text.startsWith(it) }
+        ?: return false
+    val rest = text.removePrefix(prefix).trim()
+    // 界标后面只是「原因见上 / 详见过程 / 停在上面那行」这类指向 —— 不是原因；
+    // 若后面跟的是具体内容（「本周没排成：计划文档缺失」），那是真原因，不能当界标吞掉。
+    return rest.isEmpty() ||
+        rest.startsWith("，原因见上") ||
+        rest.startsWith("，详见过程") ||
+        rest.startsWith("，停在上面那行")
+}
+
+/** E-06：失败块要展开到的那一行（真报错的工具/「出错了：…」文本行）。 */
+internal fun roundFailureStepLine(round: ChatBlock.Round): ChatLine? = round.steps.lastOrNull {
+    it.tool?.isError == true || it.text.trim().startsWith("出错了")
+}
+
+/** E-06：「卡在哪一步」的显示文本；没有过程行时照实说。 */
+internal fun roundFailureStepText(round: ChatBlock.Round): String {
+    val errorLine = roundFailureStepLine(round)
+    val fromError = errorLine?.let { step ->
+        step.tool?.tool?.takeIf { it.isNotBlank() }
+            ?: step.text.trim().removePrefix("出错了：").takeIf { it.isNotBlank() }
     }
-    val lastStep = errorLine?.let { step ->
-        step.tool?.tool?.takeIf { it.isNotBlank() } ?: step.text
-    } ?: round.steps.lastOrNull()?.text?.takeIf { it.isNotBlank() } ?: "（没有留下过程）"
-    // 原因取异常正文（「出错了：…」那行/那条结论）；「本轮没做成」只是界标，不是原因。
-    val reason = listOfNotNull(
-        round.steps.lastOrNull { it.text.startsWith("出错了") }?.text?.removePrefix("出错了："),
-        round.reply?.text?.takeIf { it.startsWith("出错了") }?.removePrefix("出错了："),
-        round.status?.text?.removePrefix("—— ")
-            ?.takeIf { it.isNotBlank() && !it.startsWith("本轮没做成") },
-    ).firstOrNull { it.isNotBlank() }?.trim() ?: "没有拿到具体原因"
+    return fromError
+        ?: round.steps.lastOrNull()?.text?.trim()?.takeIf { it.isNotBlank() }
+        ?: "（没有留下过程）"
+}
+
+/**
+ * E-06：失败块里的「为什么」——真原因优先，界标一律不当原因。
+ *
+ * 顺序：异常正文（「出错了：…」）→ 「出错了」过程行 → 非界标的状态说明 →
+ * 模型自己的解释 → 失败工具的结果（截断）→ 兜底一句人话。
+ * 这样 E-20「本周没排成」也能把模型/工具说的具体原因带给用户，而不是复读界标。
+ */
+internal fun roundFailureReason(round: ChatBlock.Round): String {
+    val errorLine = roundFailureStepLine(round)
+    // 工具行只写「第 N 步：tool」，不是原因；只有宿主的「出错了：…」文本行才取正文。
+    val stepError = errorLine?.text?.trim()
+        ?.takeIf { it.startsWith("出错了") }
+        ?.removePrefix("出错了：")?.trim()
+        ?.takeIf { it.isNotBlank() }
+    val replyText = round.reply?.text?.trim().orEmpty()
+    val replyError = replyText.removePrefix("出错了：").trim()
+        .takeIf { replyText.startsWith("出错了") && it.isNotBlank() }
+    val statusReason = round.status?.text?.trim()?.removePrefix("——")?.trim()
+        ?.takeIf { it.isNotBlank() && !isStatusLandmarkText(it) }
+    val replyReason = replyText
+        .takeIf { it.isNotBlank() && !it.startsWith("出错了") && !isStatusLandmarkText(it) }
+    val toolResult = errorLine?.tool?.result?.trim()
+        ?.takeIf { it.isNotBlank() && it.length <= 200 && !it.startsWith("{") }
+    return listOfNotNull(stepError, replyError, statusReason, replyReason, toolResult)
+        .firstOrNull { it.isNotBlank() } ?: "过程里没有留下具体原因"
+}
+
+@Composable
+private fun FailureBlock(
+    round: ChatBlock.Round,
+    diff: List<String>,
+    undone: Boolean = false,
+    onShowProcess: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
+) {
+    // 只在真的失败时渲染（由 status.turnState == Failed 决定）。
+    // E-06：原因取真异常/工具错误，不拿「本轮没做成」这类界标当原因；
+    // 「查看过程」把默认折叠的过程展开并定位到失败那一步。
+    val lastStep = roundFailureStepText(round)
+    val reason = roundFailureReason(round)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1951,6 +2179,18 @@ private fun FailureBlock(round: ChatBlock.Round, diff: List<String>, undone: Boo
             },
             style = MaterialTheme.typography.bodySmall,
         )
+        if (onShowProcess != null || onRetry != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onShowProcess != null) {
+                    ChromeTextLink(label = "查看过程", onClick = onShowProcess)
+                }
+                if (onRetry != null) {
+                    // E-07：错误给「重试」——不要求用户重新打一遍同一句话。
+                    Spacer(Modifier.width(10.dp))
+                    ChromeTextLink(label = "重试", onClick = onRetry)
+                }
+            }
+        }
     }
 }
 
@@ -2018,6 +2258,8 @@ private fun LlmSetupCard(hint: String, onOpenSettings: () -> Unit) {
 private fun InputBar(
     runtime: AppRuntime,
     focus: FocusRequester,
+    /** E-11：没配模型时输入条保留，但发送键进入明确的禁用态（引导卡负责告诉用户去哪配）。 */
+    configured: Boolean,
     input: String,
     onInput: (String) -> Unit,
     onFocusChanged: (Boolean) -> Unit,
@@ -2067,9 +2309,15 @@ private fun InputBar(
                 singleLine = false,
             )
             Spacer(Modifier.width(8.dp))
+            // E-11：未配置模型时保留输入框但发送键明确禁用（文案说明下一步），
+            // 不再让用户打完一句才发现发不出去；忙碌时同样给禁用态。
             ChromeButton(
-                label = if (runtime.chatBusy) "在想…" else "发送",
-                enabled = input.isNotBlank(),
+                label = when {
+                    !configured -> "先接模型"
+                    runtime.chatBusy -> "在想…"
+                    else -> "发送"
+                },
+                enabled = input.isNotBlank() && configured && !runtime.chatBusy,
                 onClick = onSend,
             )
         }
@@ -2249,6 +2497,27 @@ internal fun chatSessionCountLabel(session: ChatSession): String {
 }
 
 /**
+ * E-22：采纳结果的一行标题。
+ *
+ * - 有明细且全部成功 → 「已采纳 · 挪了 2 件、补排了 1 个」；
+ * - 有明细且有失败 → 「部分失败：成功 1 条 · 失败 2 条」（不再说「已采纳」）；
+ * - 旧会话没有明细 → 照实说「已采纳（旧记录，没有明细）」，不编数字。
+ */
+internal fun proposalAdoptionHeadline(adoption: ProposalAdoptionResult?): String {
+    if (adoption == null) return "已采纳（旧记录，没有明细）"
+    return when {
+        adoption.complete -> "已采纳 · " + when {
+            adoption.moved > 0 && adoption.placed > 0 -> "挪了 " + adoption.moved + " 件、补排了 " + adoption.placed + " 个"
+            adoption.moved > 0 -> "挪了 " + adoption.moved + " 件"
+            adoption.placed > 0 -> "补排了 " + adoption.placed + " 个"
+            else -> "没有需要展开的改动"
+        }
+        adoption.succeeded > 0 -> "部分失败：成功 " + adoption.succeeded + " 条 · 失败 " + adoption.failed + " 条"
+        else -> "没有改动成功：失败 " + adoption.failed + " 条"
+    }
+}
+
+/**
  * 管家建议卡：一条模板化改动 + 逐条建议 + 三个动作。
  *
  * 采纳是直接执行（走计划后端命令），不是再让模型跑一轮；「调整一下」把话带进输入框；
@@ -2338,11 +2607,55 @@ private fun StewardProposalCard(
             }
         }
         if (decided) {
-            Text(
-                if (line.proposalState == ProposalState.Adopted) "已采纳" else "这次先不动",
-                style = tokens.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // E-22：部分失败不能再写笼统的「已采纳」——按结构化结果分「全部成功 / 部分失败」，
+            // 失败项逐条给原因，并给「重试失败项 / 撤销这次采纳」两个动作。
+            val adoption = line.proposalAdoption
+            val danger = MaterialTheme.colorScheme.error
+            if (line.proposalState == ProposalState.Adopted) {
+                Text(
+                    proposalAdoptionHeadline(adoption),
+                    style = tokens.type.meta,
+                    color = if (adoption != null && !adoption.complete) danger
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (adoption != null && adoption.failures.isNotEmpty()) {
+                    adoption.failures.take(3).forEach { failure ->
+                        Text(
+                            "· " + failure,
+                            style = tokens.type.meta,
+                            color = danger,
+                        )
+                    }
+                    if (adoption.failures.size > 3) {
+                        Text(
+                            "还有 " + (adoption.failures.size - 3) + " 条没成（见系统回执/日志）",
+                            style = tokens.type.meta,
+                            color = danger,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (adoption != null && !adoption.complete) {
+                        ChromeTextLink(
+                            label = "重试失败项",
+                            onClick = { runtime.launchRetryProposalAdoption(line.id) },
+                        )
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    if (adoption != null && adoption.succeeded > 0 && adoption.undoTokens.isNotEmpty()) {
+                        ChromeTextLink(
+                            label = "撤销这次采纳",
+                            onClick = { runtime.launchUndoProposalAdoption(line.id) },
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    "这次先不动",
+                    style = tokens.type.meta,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ChromeButton(label = "一键采纳", onClick = { runtime.launchAdoptStewardProposal(line.id) })
@@ -2506,9 +2819,12 @@ internal fun roundMetaLabel(endAtMs: Long, steps: Int, durationMs: Long): String
         .format(DateTimeFormatter.ofPattern("HH:mm"))
     return buildString {
         append(time)
-        append(" · ")
-        append(steps)
-        append(" 步")
+        // E-16：没有步骤就不写「0 步」（主动消息不是「执行了 0 步的回合」）。
+        if (steps > 0) {
+            append(" · ")
+            append(steps)
+            append(" 步")
+        }
         val duration = formatChatDuration(durationMs)
         if (duration.isNotEmpty()) {
             append(" · ")

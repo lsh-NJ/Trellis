@@ -836,6 +836,22 @@ internal fun newParagraphAtEnd(value: TextFieldValue): TextFieldValue {
     }
 }
 
+/**
+ * 点正文末尾以下的空白：**只把光标放到文末**，不改正文（评审 D-12）。
+ *
+ * 以前这里直接调 [newParagraphAtEnd]，点一下空白就追加两个换行并触发自动保存，且不可撤销。
+ * 现在单击只做「把光标移到末尾」这件事（文本没变 → 不记历史、不落盘），另起一段交给
+ * 回车（或双击末尾下方空白，见编辑器里的手势）：用户不会因为误点而改动笔记。
+ */
+internal fun caretAtEnd(value: TextFieldValue): TextFieldValue {
+    val end = TextRange(value.text.length)
+    return if (value.selection == end) value else value.copy(selection = end)
+}
+
+/** 点击位置是否落在最后一行文字下方（留一点容差，点在行高边缘不算空白）。 */
+internal fun isBelowTextBottom(clickY: Float, contentBottom: Float, tolerancePx: Float): Boolean =
+    clickY > contentBottom + tolerancePx
+
 /** 合并相邻/重叠区间，避免显示层出现一堆碎区间。 */
 private fun mergeRanges(ranges: List<IntRange>): List<IntRange> {
     val merged = mutableListOf<IntRange>()

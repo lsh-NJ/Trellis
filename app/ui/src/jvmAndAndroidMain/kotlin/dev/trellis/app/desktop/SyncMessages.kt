@@ -61,6 +61,23 @@ private val loginExpiredTokens = listOf(
 )
 
 /**
+ * 「账号服务器和同步配置对不上」——AppRuntime.restartSync 的既有错误原文。
+ *
+ * F-09：这句原文里写着「或改同步地址」，但同步地址是内置的、界面上没有输入框；
+ * 界面上改成「用此账号重新开启同步」这个真能做的动作。
+ */
+private val accountMismatchTokens = listOf(
+    "账号服务器与同步地址不一致",
+    "账号和同步服务对不上",
+)
+
+/** 这条同步错误是不是「账号与同步配置对不上」（据此给「重新绑定」入口）。 */
+internal fun isSyncAccountMismatch(raw: String?): Boolean {
+    val lower = raw?.lowercase().orEmpty()
+    return lower.isNotBlank() && accountMismatchTokens.any { lower.contains(it) }
+}
+
+/**
  * 错误原文 → 人话 + 下一步。空白返回 null（界面据此不画错误块）。
  *
  * 判定顺序按「越具体越先」：HTTP 状态码 → 超时 → 网络异常 → 未知。
@@ -73,16 +90,24 @@ internal fun syncErrorHint(raw: String?): SyncErrorHint? {
     val lower = text.lowercase()
     val status = httpStatusPattern.find(text)?.groupValues?.get(1)?.toIntOrNull()
 
+    // F-09：同步服务器地址是应用内置的，用户在界面上改不了——错误文案不能再指路
+    // 「去改地址」（评审实测：指引指向的输入框根本不存在）。这里只按真实原因给下一步。
+    if (accountMismatchTokens.any { lower.contains(it) }) {
+        return SyncErrorHint(
+            headline = "账号和当前的同步服务对不上（多半是换过登录服务器）。",
+            nextStep = "点「用此账号重新开启同步」，让同步配置重新跟着账号走即可。",
+        )
+    }
     if (status == 401 || (status == null && loginExpiredTokens.any { lower.contains(it) })) {
         return SyncErrorHint(
             headline = "登录状态已过期，服务器拒绝了这次同步。",
-            nextStep = "到「账号」重新登录，再点「重试」。",
+            nextStep = "点「多端同步」里的「登录」重新登录，再点「重试」。",
         )
     }
     if (status == 403) {
         return SyncErrorHint(
             headline = "服务器拒绝了这次同步（403）。",
-            nextStep = "确认当前账号有同步权限、网关口令正确；改完再点「重试」。",
+            nextStep = "确认当前账号有同步权限，再点「重试」。",
         )
     }
     if (status != null && status in 500..599) {
@@ -92,23 +117,23 @@ internal fun syncErrorHint(raw: String?): SyncErrorHint? {
         )
     }
     if (status != null && status in 400..499) {
-        // 401/403 之外的 4xx（404 地址不对、429 太频繁等）：不说服务端术语，但保留原文。
+        // 401/403 之外的 4xx（404 资源不对、429 太频繁等）：不说服务端术语，但保留原文。
         return SyncErrorHint(
             headline = "同步请求被服务器退回了（HTTP $status）。",
-            nextStep = "检查「多端同步」里的服务器地址，或稍后点「重试」。",
+            nextStep = "稍后点「重试」；仍然失败可以到「诊断」里看同步日志。",
             rawDetail = text,
         )
     }
     if (timeoutTokens.any { lower.contains(it) }) {
         return SyncErrorHint(
             headline = "连接同步服务器超时。",
-            nextStep = "检查网络；服务器在本机或内网时确认地址和端口能访问，再点「重试」。",
+            nextStep = "检查网络是否可用、服务器是否正忙，再点「重试」。",
         )
     }
     if (networkTokens.any { lower.contains(it) }) {
         return SyncErrorHint(
             headline = "连不上同步服务器。",
-            nextStep = "检查网络和「多端同步」里的服务器地址，再点「重试」。",
+            nextStep = "检查网络是否可用，再点「重试」。",
         )
     }
     return SyncErrorHint(

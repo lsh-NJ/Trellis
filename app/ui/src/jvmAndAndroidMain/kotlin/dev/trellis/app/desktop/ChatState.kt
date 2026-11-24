@@ -72,13 +72,54 @@ internal fun legacyTurnStateOf(statusText: String): TurnState {
 }
 
 /**
+ * E-07：把异常换成一句人话。
+ *
+ * 以前 `t.message`（英文异常、服务端原文、甚至整段栈）被直接当成回答正文贴出来：
+ * 用户既看不懂，也分不清是网络、key 还是模型返回坏了。这里只做**一层翻译**：
+ * 认得出的常见故障给人话，认不出的保留第一行原始信息（去掉栈/类名噪声），
+ * 后面由失败块配「重试」按钮 —— 原始细节仍可在诊断/app.log 里查。
+ *
+ * 纯函数，单测在 R3ChatTest 钉住，不依赖异常类型（不同平台/客户端抛的不一样）。
+ */
+internal fun chatErrorText(error: Throwable): String = chatErrorText(error.message ?: error::class.simpleName)
+
+/** 同 [chatErrorText]，输入是原始错误文本。 */
+internal fun chatErrorText(raw: String?): String {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return "没有拿到具体原因（可以点重试）"
+    val lower = text.lowercase()
+    return when {
+        "unknownhost" in lower || "name or service not known" in lower || "无法解析" in text ->
+            "找不到模型服务器地址：检查网络和设置里的 endpoint 是否写对。"
+        "connection refused" in lower || "connectexception" in lower || "拒绝连接" in text ->
+            "连不上模型服务器：服务没启动或地址/端口不对。"
+        "timeout" in lower || "timed out" in lower || "超时" in text ->
+            "等模型响应超时了：网络慢或服务端繁忙，可以重试。"
+        "401" in lower || "unauthorized" in lower || "invalid api key" in lower || "authentication" in lower ->
+            "模型服务不认这把 key（可能填错/过期）：去「设置 → 模型 API」重新导入。"
+        "403" in lower || "forbidden" in lower ->
+            "模型服务拒绝了这次请求（权限/额度/网关限制），检查账号或网关设置。"
+        "429" in lower || "rate limit" in lower || "too many requests" in lower ->
+            "请求太频繁被限流了：等一会儿再点重试。"
+        Regex("(?:http\\s*)?5\\d\\d").containsMatchIn(lower) ->
+            "模型服务端暂时不可用（5xx）：不是你的操作问题，稍后重试。"
+        "eof" in lower || "connection reset" in lower || "broken pipe" in lower || "closed" in lower ->
+            "连接中途断了：网络不稳定，可以重试。"
+        // 认不出的错误：保留第一行、去掉 Java 类名前缀与栈帧，最多 180 字，别把栈贴进正文。
+        else -> "出了意外：" + text.lineSequence().first { it.isNotBlank() }
+            .replace(Regex("^(java|kotlin|okhttp3|io\\.ktor)\\.[\\w.$]+(?::\\s*)?"), "")
+            .removeSuffix(".").trim().take(180)
+    }
+}
+
+/**
  * 清单上一条的状态。
  *
  * [Skipped] 和「没做成」分开记：失败是「试了、砸了」，跳过是「前一步砸了，
  * 这一步根本没跑」—— 后者不该被算进失败数里。
  *
  * [Awaiting] 是「已经跑完、等用户点头才进下一步」：计划工作流每段结束都停在这里，
- * 用户点了「继续」才变成 [Done]。它和 [Running] 的区别是「不是宿主在跑，是人在看」。
+ * 用户点了宿主摆的「开始下一步」才变成 [Done]。它和 [Running] 的区别是「不是宿主在跑，是人在看」。
  */
 enum class PlanStepState { Pending, Running, Awaiting, Done, Failed, Skipped }
 
@@ -146,6 +187,16 @@ data class ChatLine(
     val proposal: StewardProposal? = null,
     /** 建议被采纳/被「先这样」之后记下来，重启后卡片不再显示按钮。 */
     val proposalState: ProposalState = ProposalState.Open,
+    /**
+     * 采纳结果（E-22）：成功几条、失败几条、失败原因、以及可撤销的 token。
+     *
+     * 以前采纳只有一个 [ProposalState]：部分失败也写「已采纳」，用户既看不到哪几条没成，
+     * 也没法只重试失败项。现在结果结构化落在这条建议行上 —— 成功/失败分开计数，
+     * 失败项带可读原因，撤销 token 也一起存（重启后仍能撤销，过期则照实说）。
+     *
+     * 旧会话没有这个字段：读出来是 null，卡片按「已采纳（旧记录，没有明细）」渲染。
+     */
+    val proposalAdoption: ProposalAdoptionResult? = null,
     /**
      * 学习单元完成后，AI 提议练一道题（模板生成，见 [PracticeProposal]）。
      *

@@ -306,27 +306,58 @@ internal fun isTypingChange(before: TextFieldValue, after: TextFieldValue): Bool
     return inserted != '\n' && inserted != '\r'
 }
 
+/** 斜杠字符：半角 `/`，以及中文输入法打出的全角 `／`（评审 D-08：全角不认等于命令打不出来）。 */
+internal fun isSlashChar(ch: Char): Boolean = ch == '/' || ch == '\uFF0F'
+
 /**
- * 斜杠触发：光标前一个字符正好是 `/`，且它在行首或空白之后。
+ * `/` 前允许出现的字符（评审 D-08）。
+ *
+ * 行首、空白之后当然可以；**中文（CJK）之后也可以**——中文正文里连续打字时不会先敲空格，
+ * 以前要求「前导空白」等于中文用户永远弹不出菜单（`正文/` 直接被当成路径）。
+ * 仍然拒绝 ASCII 字母/数字之后，是为了不把 `10/3`、`docs/a.md` 这类内容误判成命令。
+ */
+internal fun slashAllowedBefore(prev: Char?): Boolean {
+    if (prev == null) return true
+    if (prev.isWhitespace()) return true
+    return isCjkChar(prev)
+}
+
+/**
+ * 是不是中文（含中文标点）字符：中日韩统一表意文字、扩展 A、兼容区，以及
+ * 中日韩符号与标点、假名、全角形式。只用于「能不能在它后面唤起斜杠菜单」。
+ */
+internal fun isCjkChar(ch: Char): Boolean {
+    val code = ch.code
+    return code in 0x2E80..0x2EFF || // CJK 部首补充
+        code in 0x3000..0x303F || // CJK 符号和标点
+        code in 0x3040..0x30FF || // 平假名 / 片假名
+        code in 0x3400..0x4DBF || // CJK 扩展 A
+        code in 0x4E00..0x9FFF || // CJK 统一表意文字
+        code in 0xF900..0xFAFF || // CJK 兼容表意文字
+        code in 0xFF00..0xFFEF // 全角 / 半角形式（中文标点与全角字母）
+}
+
+/**
+ * 斜杠触发：光标前一个字符正好是 `/`（或全角 `／`），且它在行首、空白之后或中文之后。
  *
  * 不做「打字打到一半的斜杠」判断，是因为 `10/3`、`docs/a.md` 这类内容太常见；
- * 要求 `/` 前面是空白（或行首），才能把「打命令」和「写路径」分开。
+ * 拒绝 ASCII 字母/数字前导，才能把「打命令」和「写路径」分开（见 [slashAllowedBefore]）。
  */
 internal fun slashTriggerStart(text: String, cursor: Int): Int? {
     if (cursor <= 0 || cursor > text.length) return null
-    if (text[cursor - 1] != '/') return null
+    if (!isSlashChar(text[cursor - 1])) return null
     if (insideCodeFence(text, cursor)) return null
-    val before = cursor - 2
-    if (before >= 0 && !text[before].isWhitespace()) return null
+    val before = text.getOrNull(cursor - 2)
+    if (!slashAllowedBefore(before)) return null
     return cursor - 1
 }
 
-/** 光标还在 `/{query}` 这段里就返回 query；移出去（或打了空格/换行）返回 null。 */
+/** 光标还在 `/{query}` 这段里就返回 query；移出去（或打了空格/换行/斜杠）返回 null。 */
 internal fun slashQueryAt(text: String, slashStart: Int, cursor: Int): String? {
     if (slashStart < 0 || cursor <= slashStart || cursor > text.length) return null
-    if (slashStart >= text.length || text[slashStart] != '/') return null
+    if (slashStart >= text.length || !isSlashChar(text[slashStart])) return null
     val query = text.substring(slashStart + 1, cursor)
-    if (query.any { it.isWhitespace() || it == '/' }) return null
+    if (query.any { it.isWhitespace() || isSlashChar(it) }) return null
     return query
 }
 
@@ -372,7 +403,7 @@ internal fun applySlashCommand(
     val hasToken = slashStart in 0 until text.length &&
         cursor > slashStart &&
         cursor <= text.length &&
-        text[slashStart] == '/'
+        isSlashChar(text[slashStart])
     if (!hasToken) {
         return command.apply(text, TextRange(cursor.coerceIn(0, text.length)))
     }
@@ -477,22 +508,33 @@ internal fun webviewShortcutHints(): List<ShortcutHint> = buildList {
     // 补全浮层与斜杠菜单：由页面 overlays 在 capture 阶段接管。
     add(ShortcutHint(action = "在光标处打开斜杠菜单", keys = "/"))
     add(ShortcutHint(action = "插入概念标注", keys = "[["))
+    // 评审 D-06：`。。。` 是 AI 补全槽位的语法，菜单里必须有一句说明，否则只有老用户知道。
+    add(ShortcutHint(action = "AI 补全（行尾输入 。。。 后按 Tab）", keys = "Tab"))
     add(ShortcutHint(action = "在命令 / 概念菜单里选择", keys = "↑ ↓ · 回车 / Tab"))
     add(ShortcutHint(action = "关掉浮层或这份菜单", keys = "Esc"))
 }
+
+/**
+ * 段落式编辑器要不要显示「`。。。` AI 补全不可用」提示（评审 D-06）。
+ *
+ * 只有正文里真的出现槽位标记时才提示——用户没打算用这条语法，就不该常驻一条「不支持」。
+ */
+internal fun webviewNeedsAiFillNotice(body: String): Boolean = body.contains(AI_SLOT_MARKER)
 
 /**
  * 给 WebView 页内「菜单」浮层的 JSON（评审 D-05）。
  *
  * 只推生效键位；末尾用一个空 items 的分组标题承载说明「当前编辑器不支持自定义键位」——
  * `tools/web-editor/src/ui/overlays.js` 只读 `title` 和 `items`，所以不用改 Web 资源构建链。
+ * 说明里同时点明 `。。。` AI 补全只在单文本编辑器可用（评审 D-06：不做不了的承诺）。
  */
 internal fun markdownWebviewMenuJson(): String {
     val hints = webviewShortcutHints()
     fun items(list: List<ShortcutHint>): String = list.joinToString(prefix = "[", postfix = "]") { hint ->
         "{\"action\":" + jsonQuote(hint.action) + ",\"keys\":" + jsonQuote(hint.keys) + "}"
     }
-    val note = "当前编辑器不支持自定义键位；可在设置 → 编辑器切到「单文本」使用完整快捷键。"
+    val note = "「。。。」AI 补全只在单文本编辑器可用（可在设置 → 编辑器切换）；" +
+        "当前编辑器不支持自定义键位。"
     return "[{\"title\":\"页面\",\"items\":" + items(hints.filter { !it.owned }) + "}," +
         "{\"title\":\"编辑器\",\"items\":" + items(hints.filter { it.owned }) + "}," +
         "{\"title\":" + jsonQuote(note) + ",\"items\":[]}]"
@@ -514,6 +556,8 @@ internal fun markdownShortcutHints(bindings: List<MarkdownBinding> = defaultMark
         add(ShortcutHint(action = "新建笔记", keys = platformShortcutLabel("Ctrl/Cmd+N"), owned = false))
         add(ShortcutHint(action = "打开 / 关闭这份菜单", keys = platformShortcutLabel("Ctrl/Cmd+/"), owned = false))
         add(ShortcutHint(action = "在光标处打开命令菜单", keys = "/"))
+        // 评审 D-06：`。。。` 是 AI 补全槽位的语法，单文本的「菜单」里也写一句。
+        add(ShortcutHint(action = "AI 补全（行尾输入 。。。 后按 Tab）", keys = "Tab"))
         add(ShortcutHint(action = "在命令菜单里选择", keys = "↑ ↓ · 回车"))
         add(ShortcutHint(action = "自动续写列表 / 引用", keys = "回车"))
         add(ShortcutHint(action = "Tab / Shift+Tab 缩进", keys = "Tab / Shift+Tab"))

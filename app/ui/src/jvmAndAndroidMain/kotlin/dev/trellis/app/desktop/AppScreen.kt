@@ -28,9 +28,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -56,7 +58,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -71,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.trellis.domain.Task
 import dev.trellis.kernel.slot.Slots
@@ -114,48 +119,71 @@ fun AppScreen(runtime: AppRuntime) {
         // 左栏贴着窗口边，内容列限宽 1120 居中：
         // 宽屏上把内容拉满（2500px）时，KPI 之间会空出 500px——那不是留白，是没填满。
         val navLeft = runtime.uiPrefs.nav == "left"
+        // 对话 / 知识库 / 计划都是「列表 + 正文」的横向结构：列表贴导航栏、正文贴右边界。
+        // 其它页维持 1120dp 居中——把表单/卡片拉满宽屏反而更难读。
+        // 计划页 2026-11-08 晚起也走 flush：左栏跟对话/知识库同一条线，正文自己限宽（见 PlanScreen）。
+        val flushPage = runtime.currentTab == TAB_CHAT ||
+            runtime.currentTab == TAB_KNOWLEDGE ||
+            runtime.currentTab == TAB_PLAN
         Row(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
             if (navLeft) {
                 NavRail(runtime)
             }
-            // 对话 / 知识库 / 计划都是「列表 + 正文」的横向结构：列表贴导航栏、正文贴右边界。
-            // 其它页维持 1120dp 居中——把表单/卡片拉满宽屏反而更难读。
-            // 计划页 2026-11-08 晚起也走 flush：左栏跟对话/知识库同一条线，正文自己限宽（见 PlanScreen）。
-            val flushPage = runtime.currentTab == TAB_CHAT ||
-                runtime.currentTab == TAB_KNOWLEDGE ||
-                runtime.currentTab == TAB_PLAN
             Column(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // 审批条长在最上面：它是「规则要动手了」的唯一信号。
+                // 藏进弹窗或者标签页里，用户就会以为什么都没发生。
+                // 宽度策略和页面一致（flush 页通栏、其它页 1120 居中），不跟着导航条改。
                 Column(
-                    modifier = Modifier
-                        .then(if (flushPage) Modifier else Modifier.widthIn(max = 1120.dp))
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        // A-28：给底部浮层让位（无浮层时是 0dp），最后一行不会被盖住。
-                        .padding(bottom = overlayInset)
-                        // flush 页的页头只占自身高度，把剩下整屏留给正文区；
-                        // 非 flush 页仍由这层列撑满（TabContent 在里面按 weight 分）。
-                        .then(if (flushPage) Modifier else Modifier.weight(1f)),
+                    modifier = if (flushPage) {
+                        Modifier.fillMaxWidth()
+                    } else {
+                        Modifier
+                            .widthIn(max = PrimaryPageContentMaxWidthDp.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = shellContentHorizontalPadding(flushPage = false))
+                    },
                 ) {
-                    // 审批条长在最上面：它是「规则要动手了」的唯一信号。
-                    // 藏进弹窗或者标签页里，用户就会以为什么都没发生。
                     AskDialogs(runtime)
-
-                    // 导航放哪边是宿主样式（uiPrefs.nav），和配色/密度一样可调：
-                    // 宽屏上左栏比顶栏省横向空间，窄屏上顶栏更省横向空间。
-                    if (!navLeft) {
-                        TabBar(runtime)
-                        Spacer(Modifier.height(16.dp))
+                }
+                // A-12：导航条属于**壳**，不属于「页面版心」。以前它被放在 1120 限宽列里，
+                // flush 页又走整宽，于是切页时标签栏宽度跟着页面变、左右跳。
+                // 现在固定在壳顶部、自己限同一档 1120 居中：所有页面共用同一份宽度与 token，
+                // 导航放哪边仍然由 uiPrefs.nav 决定（左栏形态不渲染顶栏）。
+                if (!navLeft) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.widthIn(max = PrimaryPageContentMaxWidthDp.dp).fillMaxWidth()) {
+                            TabBar(runtime)
+                        }
                     }
-                    // flush 页把正文区单独拎出来贴满宽；非 flush 页仍在这层列里排。
-                    if (!flushPage) {
-                        TabContent(runtime, Modifier.weight(1f))
-                    }
+                    Spacer(Modifier.height(16.dp))
                 }
                 if (flushPage) {
-                    TabContent(runtime, Modifier.weight(1f).fillMaxWidth())
+                    // flush 页的页头只占自身高度，把剩下整屏留给正文区；
+                    // 非 flush 页仍由这层列撑满（TabContent 在里面按 weight 分）。
+                    // A-28（R3 审查回归）：flush 页也要给底部浮层让位。
+                    // 拆分 flush/普通两个分支时一度漏掉这条，插件浮层会盖住输入条/最后一行。
+                    TabContent(
+                        runtime,
+                        Modifier.weight(1f).fillMaxWidth().padding(bottom = overlayInset),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = PrimaryPageContentMaxWidthDp.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = shellContentHorizontalPadding(flushPage = false))
+                            // A-28：给底部浮层让位（无浮层时是 0dp），最后一行不会被盖住。
+                            .padding(bottom = overlayInset)
+                            .weight(1f),
+                    ) {
+                        TabContent(runtime, Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -195,32 +223,87 @@ private fun Pill(text: String, background: Color, foreground: Color) {
     }
 }
 
-/** 导航区域的底色，顶栏和左栏共用一套，免得同一个偏好只在一种形态生效。 */
-@Composable
-private fun navContainerColor(runtime: AppRuntime): Color = when (runtime.uiPrefs.navTone) {
-    "dark" -> Color(0xFF211D29)
-    "accent" -> MaterialTheme.colorScheme.primaryContainer
-    else -> MaterialTheme.colorScheme.surface
+/**
+ * 导航配色的唯一来源（A-15）：顶栏和左栏两种形态、六个导航项都从这里取，
+ * 不再各写一套 `Color(0xFF…)`。
+ *
+ * 以前 navTone=dark 写死 #211D29（紫底）/#EDE7F6（淡紫字），换个主题（Bento 纸感米白、
+ * 书桌冷灰）切过去还是同一块紫，和主题包完全无关；accent 又直接拿 primaryContainer，
+ * 和页内强调底撞在一起。现在只从 ColorScheme 派生：
+ *  - dark   → inverseSurface / inverseOnSurface（配色方案里「和页面反相」的一对，
+ *             带主题自己的色相，且这对的对比度由 M3 主题保证）；
+ *  - accent → primaryContainer / onPrimaryContainer，选中项再压 primary / onPrimary；
+ *  - default→ surface / onSurface。
+ * 选中项的底/字也一起收进来，避免「底色跟主题走、选中态还写死」的半跟随状态。
+ */
+internal data class NavColors(
+    val container: Color,
+    val content: Color,
+    val selectedContainer: Color,
+    val selectedContent: Color,
+)
+
+/** 纯函数版（可单测）：把一套 ColorScheme + navTone 翻译成导航的四只角色色。 */
+internal fun navColorRoles(scheme: ColorScheme, navTone: String): NavColors = when (navTone) {
+    "dark" -> NavColors(
+        container = scheme.inverseSurface,
+        content = scheme.inverseOnSurface,
+        selectedContainer = scheme.primaryContainer,
+        selectedContent = scheme.onPrimaryContainer,
+    )
+    "accent" -> NavColors(
+        container = scheme.primaryContainer,
+        content = scheme.onPrimaryContainer,
+        selectedContainer = scheme.primary,
+        selectedContent = scheme.onPrimary,
+    )
+    else -> NavColors(
+        container = scheme.surface,
+        content = scheme.onSurface,
+        selectedContainer = scheme.primaryContainer,
+        selectedContent = scheme.onPrimaryContainer,
+    )
 }
 
-/** 和底色成对的文字色：深色底要亮字，主色底要 onPrimaryContainer。 */
 @Composable
-private fun navContentColor(runtime: AppRuntime): Color = when (runtime.uiPrefs.navTone) {
-    "dark" -> Color(0xFFEDE7F6)
-    "accent" -> MaterialTheme.colorScheme.onPrimaryContainer
-    else -> MaterialTheme.colorScheme.onSurface
-}
+private fun navColors(runtime: AppRuntime): NavColors =
+    navColorRoles(MaterialTheme.colorScheme, runtime.uiPrefs.navTone)
 
 /** 导航里的六页，顺序就是标签栏/左栏的顺序。 */
 private val NAV_TABS = listOf(TAB_TASKS, TAB_PLAN, TAB_KNOWLEDGE, TAB_CHAT, TAB_ACTIVITY, TAB_SETTINGS)
+
+/** 导航标签：顶栏与左栏共用一份，免得同一条页在两种形态里叫两个名字。 */
+private fun navLabel(tab: Int): String = when (tab) {
+    TAB_TASKS -> "任务"
+    TAB_PLAN -> "计划"
+    TAB_KNOWLEDGE -> "知识库"
+    TAB_CHAT -> "对话"
+    TAB_ACTIVITY -> "活动"
+    else -> "设置"
+}
+
+/** 导航图标：同上，两种形态共用。 */
+private fun navIcon(tab: Int): ChromeIcon = when (tab) {
+    TAB_TASKS -> ChromeIcon.Tasks
+    TAB_PLAN -> ChromeIcon.Plan
+    TAB_KNOWLEDGE -> ChromeIcon.Knowledge
+    TAB_CHAT -> ChromeIcon.Chat
+    TAB_ACTIVITY -> ChromeIcon.Activity
+    else -> ChromeIcon.Settings
+}
+
+/** 未读会话数：顶栏与左栏的徽标都读这一个口径。 */
+private fun unreadSessions(runtime: AppRuntime): Int = runtime.chatSessions.count { it.unread }
 
 /**
  * 当前该点亮第几个导航项。
  *
  * 插件页和诊断页都不在导航里（它们从设置页进去），所以不能直接拿 `currentTab`
  * 当索引：停在那里的把「设置」点亮 —— 用户是从那里来的，回去也是那一条路。
+ * A-13：顶栏 Tab 的 `selected` 也用它（以前只把 TabRow 指示器移过去，文字仍按
+ * `currentTab == TAB_X` 判断，于是二级页里指示器在「对话/计划」、字却是灰的）。
  */
-private fun navIndexOf(tab: Int): Int {
+internal fun navIndexOf(tab: Int): Int {
     val index = NAV_TABS.indexOf(tab)
     if (index >= 0) return index
     // 练习二级页从会话页进去：回去也是回会话，点亮「对话」。
@@ -229,44 +312,132 @@ private fun navIndexOf(tab: Int): Int {
     return NAV_TABS.indexOf(TAB_SETTINGS)
 }
 
+/**
+ * 未读徽标的红点下限（A-14）。
+ *
+ * 原来只有一个 6dp 红点，深色导航下对底 2.73:1，顶栏形态则完全没有；这里把它
+ * 抽成唯一实现：只有一条未读时画 ≥[UnreadBadgeMinSize] 的圆点，多条时画带数字的胶囊
+ * （数字本身就是「几条」的信息），红点外再补一圈描边把形状边界兜住。
+ */
+internal val UnreadBadgeMinSize: Dp = 8.dp
+
+/**
+ * 未读徽标：左栏与顶栏两种形态共用。
+ *
+ * @param count 未读会话数（>0 才渲染）
+ * @param container 当前导航底色 —— 红点对深色导航只有 2.73:1，用它与错误色对比不够时
+ *        改画一圈 onError 描边（随 ColorScheme 走，不写死白圈），保证形状边界可辨。
+ */
+@Composable
+private fun UnreadBadge(count: Int, container: Color, modifier: Modifier = Modifier) {
+    if (count <= 0) return
+    val tokens = LocalTrellisTokens.current
+    val scheme = MaterialTheme.colorScheme
+    // 对比够就不描边：以前拿 container 当 ring，浅色主题下白圈会把 8dp 红点吃掉一半（R3 审查 P2）。
+    val ring: Color? = if (contrastRatio(scheme.error, container) >= 3.0) null else scheme.onError
+    val showCount = count > 1
+    val label = if (count > 9) "9+" else count.toString()
+    Box(
+        modifier = modifier
+            .defaultMinSize(
+                minWidth = if (showCount) 20.dp else UnreadBadgeMinSize,
+                minHeight = if (showCount) 18.dp else UnreadBadgeMinSize,
+            )
+            .clip(CircleShape)
+            .background(scheme.error)
+            .then(if (ring != null) Modifier.border(1.5.dp, ring, CircleShape) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (showCount) {
+            Text(
+                text = label,
+                style = tokens.type.caption,
+                color = scheme.onError,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = tokens.space.xs),
+            )
+        }
+    }
+}
+
+/**
+ * 品牌块（A-16）：左栏与顶栏共用的 Logo 按钮。
+ *
+ * 原来左栏那个 40dp 色块对底只有 1.22:1（几乎看不出边界），而且点了没反应、hover 也无反馈。
+ * 现在：描边读 ruleStrong（≥3:1）把边界做出来，hover 换成动作色边框，点击回任务首页
+ * （品牌块最自然的落点；「关于」页还没有，等 F-30 的「关于」入口落地后再挂二级路由）。
+ */
+@Composable
+private fun BrandMark(runtime: AppRuntime, size: Dp) {
+    val tokens = LocalTrellisTokens.current
+    val scheme = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(tokens.radius.control)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(shape)
+            .background(scheme.primaryContainer)
+            .border(1.dp, if (hovered) tokens.colors.accent else tokens.colors.ruleStrong, shape)
+            .hoverable(interaction)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClickLabel = "回到任务首页",
+            ) { runtime.currentTab = TAB_TASKS },
+        contentAlignment = Alignment.Center,
+    ) {
+        ChromeIconGlyph(
+            ChromeIcon.Logo,
+            scheme.onPrimaryContainer,
+            Modifier.size(size * 0.55f),
+        )
+    }
+}
+
 /** 顶栏式导航。 */
 @Composable
 private fun TabBar(runtime: AppRuntime) {
-    TabRow(
-        selectedTabIndex = navIndexOf(runtime.currentTab),
-        containerColor = navContainerColor(runtime),
-        contentColor = navContentColor(runtime),
+    val nav = navColors(runtime)
+    val tokens = LocalTrellisTokens.current
+    val unread = unreadSessions(runtime)
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(tokens.radius.card))
+            .background(nav.container)
+            .padding(horizontal = tokens.space.m, vertical = tokens.space.xs),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Tab(
-            selected = runtime.currentTab == TAB_TASKS,
-            onClick = { runtime.currentTab = TAB_TASKS },
-            text = { Text("任务") },
-        )
-        Tab(
-            selected = runtime.currentTab == TAB_PLAN,
-            onClick = { runtime.currentTab = TAB_PLAN },
-            text = { Text("计划") },
-        )
-        Tab(
-            selected = runtime.currentTab == TAB_KNOWLEDGE,
-            onClick = { runtime.currentTab = TAB_KNOWLEDGE },
-            text = { Text("知识库") },
-        )
-        Tab(
-            selected = runtime.currentTab == TAB_CHAT,
-            onClick = { runtime.currentTab = TAB_CHAT },
-            text = { Text(if (runtime.chatBusy) "对话 ···" else "对话") },
-        )
-        Tab(
-            selected = runtime.currentTab == TAB_ACTIVITY,
-            onClick = { runtime.currentTab = TAB_ACTIVITY },
-            text = { Text("活动") },
-        )
-        Tab(
-            selected = runtime.currentTab == TAB_SETTINGS,
-            onClick = { runtime.currentTab = TAB_SETTINGS },
-            text = { Text("设置") },
-        )
+        // A-16：顶栏以前没有品牌；现在和左栏共用同一个「首页」入口。
+        BrandMark(runtime, size = 32.dp)
+        Spacer(Modifier.width(tokens.space.s))
+        TabRow(
+            selectedTabIndex = navIndexOf(runtime.currentTab),
+            // 底色由外层 Row 统一画（两种形态共用 nav token），TabRow 只负责指示器和标签。
+            modifier = Modifier.weight(1f),
+            containerColor = Color.Transparent,
+            contentColor = nav.content,
+        ) {
+            NAV_TABS.forEachIndexed { index, tab ->
+                Tab(
+                    // A-13：selected 也走 navIndexOf —— 二级页停在「对话/计划」时，
+                    // 指示器和文字必须指同一个导航项。
+                    selected = navIndexOf(runtime.currentTab) == index,
+                    onClick = { runtime.currentTab = tab },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (tab == TAB_CHAT && runtime.chatBusy) navLabel(tab) + " ···" else navLabel(tab))
+                            // A-14：顶栏模式也要有未读徽标（以前只有左栏有）。
+                            if (tab == TAB_CHAT && unread > 0) {
+                                Spacer(Modifier.width(tokens.space.xs))
+                                UnreadBadge(count = unread, container = nav.container)
+                            }
+                        }
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -275,19 +446,17 @@ private fun TabBar(runtime: AppRuntime) {
  *
  * 不复用 M3 的 NavigationRail：它自带胶囊选中态、56dp 图标位和固定内边距，
  * 换主题也只能换颜色 —— 而「Bento」这类风格要的是方角小项、等宽小标、88dp 窄栏。
- * 这里用 Column 自己画，仍然只取 MaterialTheme 的语义色，所以换主题/暗色自动跟随。
+ * 这里用 Column 自己画，颜色统一从 [navColors] 派生，所以换主题/暗色自动跟随。
  */
 @Composable
 private fun NavRail(runtime: AppRuntime) {
-    val background = navContainerColor(runtime)
-    val foreground = navContentColor(runtime)
-    val tokens = LocalTrellisTokens.current
+    val nav = navColors(runtime)
     // 导航与内容之间是一条装饰竖线，不承担边界职责：读发丝线 rule（≈1.4–1.5:1），
     // 不要读已经抬到 ≥3:1 的 outlineVariant，否则整条导航栏会变成一道硬边。
     val divider = LocalTrellisTokens.current.colors.rule
     Column(
         modifier = Modifier.fillMaxHeight().width(88.dp)
-            .background(background)
+            .background(nav.container)
             // 样片里左栏和内容之间是一条 1dp 的细线，不靠阴影分隔。
             .drawBehind {
                 val x = size.width - 1.dp.toPx()
@@ -302,45 +471,22 @@ private fun NavRail(runtime: AppRuntime) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            // A-19：品牌块圆角走 token，不再单写 5dp（和控件 4dp 混在一起）。
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(tokens.radius.control))
-                .background(MaterialTheme.colorScheme.primaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            ChromeIconGlyph(
-                ChromeIcon.Logo,
-                MaterialTheme.colorScheme.onPrimaryContainer,
-                Modifier.size(22.dp),
-            )
-        }
+        // A-16：品牌块可点（回任务首页）、hover 有反馈、描边 ≥3:1，不再是死色块。
+        BrandMark(runtime, size = 40.dp)
         Spacer(Modifier.height(8.dp))
-        NavRailItem(runtime, ChromeIcon.Tasks, "任务", TAB_TASKS, foreground)
-        NavRailItem(runtime, ChromeIcon.Plan, "计划", TAB_PLAN, foreground)
-        NavRailItem(runtime, ChromeIcon.Knowledge, "知识库", TAB_KNOWLEDGE, foreground)
-        NavRailItem(runtime, ChromeIcon.Chat, if (runtime.chatBusy) "对话 ···" else "对话", TAB_CHAT, foreground)
-        NavRailItem(runtime, ChromeIcon.Activity, "活动", TAB_ACTIVITY, foreground)
-        NavRailItem(runtime, ChromeIcon.Settings, "设置", TAB_SETTINGS, foreground)
+        NAV_TABS.forEach { tab -> NavRailItem(runtime, nav, tab) }
     }
 }
 
 @Composable
-private fun NavRailItem(runtime: AppRuntime, icon: ChromeIcon, label: String, tab: Int, foreground: Color) {
+private fun NavRailItem(runtime: AppRuntime, nav: NavColors, tab: Int) {
     val tokens = LocalTrellisTokens.current
     // 插件页、诊断页不在导航里：停在那里时点亮「设置」，因为用户是从设置进来的。
     val selected = navIndexOf(runtime.currentTab) == navIndexOf(tab)
-    // 导航底色是主色时，选中项再刷主色就看不见了 —— 换成 primary 打底、onPrimary 出字。
-    val accentBackground = runtime.uiPrefs.navTone == "accent"
-    val container = when {
-        !selected -> Color.Transparent
-        accentBackground -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.primaryContainer
-    }
-    val content = when {
-        !selected -> foreground
-        accentBackground -> MaterialTheme.colorScheme.onPrimary
-        else -> MaterialTheme.colorScheme.onPrimaryContainer
-    }
+    // A-15：选中态也不写死 —— accent 底上再刷 accent 会看不见，所以「选中底/字」
+    // 由 NavColors 一并给出（accent 形态是 primary/onPrimary，其余是 primaryContainer）。
+    val container = if (selected) nav.selectedContainer else Color.Transparent
+    val content = if (selected) nav.selectedContent else nav.content
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -354,16 +500,21 @@ private fun NavRailItem(runtime: AppRuntime, icon: ChromeIcon, label: String, ta
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box {
-            ChromeIconGlyph(icon, content, Modifier.size(16.dp))
-            // 只有「对话」有主动消息红点：管家的晨/夜仪式把话留在了那段会话里。
-            if (tab == TAB_CHAT && runtime.hasUnreadChat) {
-                Box(
-                    Modifier.align(Alignment.TopEnd).size(6.dp)
-                        .background(MaterialTheme.colorScheme.error, androidx.compose.foundation.shape.CircleShape),
+            ChromeIconGlyph(navIcon(tab), content, Modifier.size(16.dp))
+            // 只有「对话」有未读徽标：管家的晨/夜仪式把话留在了那段会话里（A-14 统一组件）。
+            if (tab == TAB_CHAT) {
+                UnreadBadge(
+                    count = unreadSessions(runtime),
+                    container = nav.container,
+                    modifier = Modifier.align(Alignment.TopEnd),
                 )
             }
         }
-        Text(label, style = LocalTrellisTokens.current.type.meta, color = content)
+        Text(
+            if (tab == TAB_CHAT && runtime.chatBusy) navLabel(tab) + " ···" else navLabel(tab),
+            style = tokens.type.meta,
+            color = content,
+        )
     }
 }
 
@@ -613,45 +764,67 @@ private fun BentoCard(
     } else {
         MaterialTheme.colorScheme.surface
     }
-    val framedModifier = if (!framed) {
-        modifier.fillMaxWidth()
-    } else {
-        modifier
-            .fillMaxWidth()
-            .then(if (style.hardShadow) Modifier.padding(end = 4.dp, bottom = 4.dp) else Modifier)
-            .clip(shape)
-            .background(container)
-            .then(
-                if (style.border) {
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                } else {
-                    Modifier
+    // A-18：贴纸样式（hardShadow）以前只把右下角缩进 4dp，阴影从来没画出来 ——
+    // 于是「扁平 / 贴纸」两种卡片外观在任务页看起来一样。这里补上和插件卡
+    // SlotArea 完全相同的画法：先垫一块偏移 4dp 的实心色，再把卡片本体压上去。
+    val shadowColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    Box(
+        modifier = modifier.fillMaxWidth().then(
+            if (framed && style.hardShadow) Modifier.padding(end = 4.dp, bottom = 4.dp) else Modifier,
+        ),
+    ) {
+        if (framed && style.hardShadow) {
+            Box(
+                Modifier.matchParentSize().drawBehind {
+                    drawRoundRect(
+                        color = shadowColor,
+                        topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
+                        size = Size(size.width, size.height),
+                        cornerRadius = CornerRadius(style.radius.toPx()),
+                    )
                 },
             )
-            .padding(18.dp)
-    }
-    Column(modifier = framedModifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                if (kicker != null) {
+        }
+        Column(
+            modifier = if (!framed) {
+                Modifier.fillMaxWidth()
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(container)
+                    .then(
+                        if (style.border) {
+                            Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(18.dp)
+            },
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    if (kicker != null) {
+                        Text(
+                            kicker,
+                            style = LocalTrellisTokens.current.type.meta,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
-                        kicker,
-                        style = LocalTrellisTokens.current.type.meta,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
+                trailing()
             }
-            trailing()
+            Spacer(Modifier.height(14.dp))
+            content()
         }
-        Spacer(Modifier.height(14.dp))
-        content()
     }
 }
 
@@ -1449,20 +1622,20 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
     }
 
     if (pickerOpen) {
+        // A-23：选择器与保存必须用同一个时区。M3 DatePicker 的 selectedDateMillis 是
+        // 「UTC 零点」语义，以前一处按系统时区换算、一处按业务时钟 zone 落盘，跨时区
+        // （或模拟时间）时会差一天 —— 选 11 月 22 日，存成 11 月 21 日。
+        // 选择器这层统一按 UTC 解释（见 [datePickerMillis]/[datePickerDate]），
+        // 落盘仍由 business zone 决定，两处都取 runtime.clock.zone 的业务日期。
         val pickerState = rememberDatePickerState(
-            initialSelectedDateMillis = (dueDate ?: today)
-                .atStartOfDay(java.time.ZoneId.systemDefault())
-                .toInstant()
-                .toEpochMilli(),
+            initialSelectedDateMillis = datePickerMillis(dueDate ?: today),
         )
         DatePickerDialog(
             onDismissRequest = { pickerOpen = false },
             confirmButton = {
                 TextButton(onClick = {
                     pickerState.selectedDateMillis?.let { millis ->
-                        dueDate = java.time.Instant.ofEpochMilli(millis)
-                            .atZone(java.time.ZoneId.systemDefault())
-                            .toLocalDate()
+                        dueDate = datePickerDate(millis)
                     }
                     pickerOpen = false
                 }) { Text("确定") }
@@ -1476,6 +1649,23 @@ private fun AddTaskRow(runtime: AppRuntime, focus: FocusRequester) {
     }
 }
 
+/**
+ * A-23：业务日期 ↔ M3 DatePicker 的毫秒值。
+ *
+ * M3 的 `DatePickerState.selectedDateMillis` 文档约定是「所选日期的 UTC 零点」，
+ * 所以这里**必须**用 UTC 换算，不能用系统时区、也不能用业务 zone（业务 zone 只参与
+ * 「保存到哪一刻」）。以前两处都用 `ZoneId.systemDefault()`：系统时区不是 UTC 时，
+ * 选择器里显示的日子和点选的日子会差一天；而保存又走 `runtime.clock.zone`，
+ * 于是「选的日子」和「存的日子」可能再差一次。
+ *
+ * 抽成两个纯函数是为了能单测（跑在非 UTC 的测试机上也能钉住）。
+ */
+internal fun datePickerMillis(date: LocalDate): Long =
+    date.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+
+internal fun datePickerDate(millis: Long): LocalDate =
+    java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+
 /** chip 上的短日期：今天/明天说人话，其余用「5月14日」。 */
 private fun shortDateLabel(date: LocalDate, today: LocalDate): String {
     return when (date) {
@@ -1484,3 +1674,17 @@ private fun shortDateLabel(date: LocalDate, today: LocalDate): String {
         else -> dateLabel(date)
     }
 }
+
+
+/**
+ * 壳给页面内容的水平内边距（A-03）。
+ *
+ * flush 页（对话 / 知识库 / 计划）要「左栏贴导航栏、正文贴右边界」，壳不能再套 20dp，
+ * 留白由页面自己用 [FlushPageContentPadding]；普通页仍由壳统一 1120 居中 + 20dp。
+ * 抽成纯函数是为了让「壳不偷偷加一层」这件事可被测试钉住，而不是只靠注释说。
+ */
+internal fun shellContentHorizontalPadding(flushPage: Boolean) =
+    if (flushPage) 0.dp else 20.dp
+
+/** flush 页自己的内容留白（页头/正文共用，与壳的普通页同一档）。 */
+internal val FlushPageContentPadding = 20.dp

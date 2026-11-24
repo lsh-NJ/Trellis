@@ -122,7 +122,13 @@ internal class DeskThemePlugin : Plugin {
         ),
         extra = mapOf(
             "data" to "#2D6A55",
-            "dataMuted" to "#868F89",
+            // A-04：dataMuted 不只是图表岗位色，区段标题/图注这类**文字**也读它
+            // （KnowledgeGraphPanels 的 GraphSectionLabel 等）。原来 #868F89 对卡片面
+            // 只有 3.22:1、对页面底 2.99:1，12sp 的区段标题在浅色下基本读不出来。
+            // 抬到 #5E7168（对卡片面 5.02:1、对页面底 4.67:1，仍比 data 弱一档），
+            // 于是 tokens.colors.ink3 的兜底（dataMuted 不达 4.5 就退回 onSurfaceVariant）
+            // 不会再被触发：主题声明的「次级数据色」和文字用的 ink3 变成同一个值。
+            "dataMuted" to "#5E7168",
             "dataTrack" to "#D3D8D2",
             "accentText" to "#163A2D",
             "danger" to "#B3362B",

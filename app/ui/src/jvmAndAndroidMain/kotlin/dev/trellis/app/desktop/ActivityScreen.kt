@@ -42,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -1393,22 +1395,54 @@ private fun ActivityStat(label: String, value: String) {
     }
 }
 
-/** 页内卡片壳：跟首页/计划页同一套卡片样式（圆角/填充/描边都听 [LocalCardStyle]）。 */
+/**
+ * 页内卡片壳：跟首页/计划页同一套卡片样式（圆角/填充/描边/硬阴影都听 [LocalCardStyle]）。
+ *
+ * A-18：以前永远画描边、硬阴影只在布局里缩进 4dp 却不画——「扁平无边框」和「贴纸」
+ * 两种样式在活动卡上都不生效。现在按 `style.border` / `style.hardShadow` 走，
+ * 和宿主卡片（SlotArea.SlotCard）同一套画法。
+ */
 @Composable
 private fun ActivityCard(content: @Composable () -> Unit) {
     val style = LocalCardStyle.current
     val shape = RoundedCornerShape(style.radius)
     val container = if (style.filled) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
-    Column(
+    val shadowColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            // 版心宽度由外壳统一限 1120（A-08）；卡片不再叠 widthIn，否则宽屏上正文会比别的页窄。
-            .clip(shape)
-            .background(container)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(18.dp),
+            // 硬阴影要留出右下角 4dp，否则会画到邻居卡片上。
+            .then(if (style.hardShadow) Modifier.padding(end = 4.dp, bottom = 4.dp) else Modifier),
     ) {
-        content()
+        if (style.hardShadow) {
+            Box(
+                Modifier.matchParentSize().drawBehind {
+                    drawRoundRect(
+                        color = shadowColor,
+                        topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
+                        size = Size(size.width, size.height),
+                        cornerRadius = CornerRadius(style.radius.toPx()),
+                    )
+                },
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // 版心宽度由外壳统一限 1120（A-08）；卡片不再叠 widthIn，否则宽屏上正文会比别的页窄。
+                .clip(shape)
+                .background(container)
+                .then(
+                    if (style.border) {
+                        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(18.dp),
+        ) {
+            content()
+        }
     }
 }
 

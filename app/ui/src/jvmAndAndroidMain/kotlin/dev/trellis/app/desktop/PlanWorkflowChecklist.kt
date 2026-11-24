@@ -61,8 +61,11 @@ internal fun workflowChecklistSteps(
             state = state,
             note = when {
                 phase.error != null -> phase.error.orEmpty()
-                state == PlanStepState.Awaiting && phase.phase == "goal" -> "等待确认 · 点「继续」开始调研"
-                state == PlanStepState.Awaiting -> "等待确认 · 点「继续」进入下一段"
+                // E-10：指路要写按钮真名 —— 宿主摆的选项叫「开始下一步」，不叫「继续」。
+                state == PlanStepState.Awaiting && phase.phase == "goal" ->
+                    "等待确认 · 点「" + PlanWorkflow.ADVANCE_LABEL + "」开始调研"
+                state == PlanStepState.Awaiting ->
+                    "等待确认 · 点「" + PlanWorkflow.ADVANCE_LABEL + "」进入下一段"
                 else -> ""
             },
             impact = workflowPhaseImpact(phase.phase),

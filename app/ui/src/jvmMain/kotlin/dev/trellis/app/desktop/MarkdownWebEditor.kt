@@ -1,9 +1,17 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -13,9 +21,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextRange
@@ -153,10 +164,62 @@ internal fun MarkdownWebEditor(
     }
     DisposableEffect(host) { onDispose { host.dispose() } }
 
+    // 评审 D-06：`。。。` AI 补全只有单文本编辑器实现，段落式这里明确标灰并给切换入口，
+    // 不假装支持。只在正文里真的出现槽位标记时提示，平时不占一行。
+    val showAiFillNotice = webviewNeedsAiFillNotice(body)
+    val switchToCompose = formatBridge?.onSwitchToCompose
+
     // WebView 自己内部滚动：页面（KnowledgeScreen）在段落式模式下会把这里的 modifier 设成
     // weight(1f)，所以直接吃满剩余高度；再给一个最小高度兜底（例如权限/布局异常时）。
-    Box(modifier.fillMaxWidth().heightIn(min = 320.dp)) {
-        SwingPanel(factory = { host.panel }, modifier = Modifier.fillMaxSize())
+    Column(modifier.fillMaxWidth().heightIn(min = 320.dp)) {
+        if (showAiFillNotice) {
+            AiFillUnavailableNotice(
+                onSwitchToCompose = switchToCompose,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            )
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            SwingPanel(factory = { host.panel }, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+/**
+ * 段落式编辑器里的「`。。。` AI 补全不可用」提示条（评审 D-06）。
+ *
+ * 左边灰掉的「AI 补全」chip 表示这条能力在当前编辑器里没有；右边的「切到单文本」
+ * 是诚实出口（页面没接回调时只留说明）。
+ */
+@Composable
+private fun AiFillUnavailableNotice(
+    onSwitchToCompose: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                RoundedCornerShape(4.dp),
+            )
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 明确标灰：能力和按钮都在，但禁用 + 一句说明，不做「点了没反应」。
+        EditorChip(label = "AI 补全", active = false, enabled = false, onClick = {})
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "行尾的 。。。 是 AI 补全槽位；段落式编辑器暂不支持，只能切到单文本后补。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        if (onSwitchToCompose != null) {
+            Spacer(Modifier.width(8.dp))
+            EditorChip(label = "切到单文本", active = false, onClick = onSwitchToCompose)
+        }
     }
 }
 

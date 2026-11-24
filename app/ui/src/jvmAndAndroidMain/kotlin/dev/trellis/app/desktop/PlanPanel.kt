@@ -682,7 +682,8 @@ private fun planStatus(plan: List<PlanStep>, running: Boolean): PlanStatus {
 
 private fun stepMeta(step: PlanStep, active: Boolean): String = when (step.state) {
     PlanStepState.Done -> "完成" + if (step.ms > 0) " · " + durationText(step.ms) else ""
-    PlanStepState.Awaiting -> "等待确认 · 点「继续」进入下一段"
+    // E-10：写按钮真名（宿主摆的是「开始下一步」，不是「继续」）。
+    PlanStepState.Awaiting -> "等待确认 · 点「" + PlanWorkflow.ADVANCE_LABEL + "」进入下一段"
     PlanStepState.Running -> "正在执行" + if (step.ms > 0) " · " + durationText(step.ms) else ""
     PlanStepState.Failed -> "失败" + if (step.note.isNotBlank()) " · " + step.note else ""
     PlanStepState.Skipped -> "跳过" + if (step.note.isNotBlank()) " · " + step.note else ""

@@ -333,10 +333,25 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     // 编辑器形态提前算：页头「格式」面板的能力判定与正文排版用的是同一份解析结果
     // （平台在 JavaFX 起不来时还会回退单文本，真正的能力由编辑器自己的 SideEffect 纠正）。
     val webviewActive = resolvePlatformEditorMode(runtime.uiPrefs.editorMode) == MARKDOWN_EDITOR_WEBVIEW
+    // 页面级提示条（保存/导入/删除等结果）：放在格式面板的切换回调之前，回调要用到它。
+    var message by remember { mutableStateOf<String?>(null) }
     // 页头「格式」面板的命令通道（评审 D-07/D-13）：面板点命令 → 编辑器在光标处执行。
     // 段落式（WebView）没有「从宿主插入」的桥，先声明不支持，挂上单文本编辑器后由它改成 true。
     val formatBridge = remember(webviewActive) {
         MarkdownFormatBridge().also { it.supportsFormatting = !webviewActive }
+    }
+    // 评审 D-06：`。。。` AI 补全只有单文本编辑器有；段落式里给「切到单文本」的诚实出口，
+    // 走 runtime 的编辑器切换（写 ui.json，和设置页同一个入口），不假装支持。
+    // `TRELLIS_EDITOR` 强制钉死编辑器时不显示这个按钮——那种模式下切了也不生效。
+    formatBridge.onSwitchToCompose = if (
+        resolvePlatformEditorMode(MARKDOWN_EDITOR_COMPOSE) == MARKDOWN_EDITOR_COMPOSE
+    ) {
+        {
+            runtime.updateEditorMode(MARKDOWN_EDITOR_COMPOSE)
+            message = "已切到单文本编辑器，行尾 。。。 的 AI 补全可用"
+        }
+    } else {
+        null
     }
 
     var notes by remember { mutableStateOf(store.list()) }
@@ -350,7 +365,6 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     var deleteTarget by remember { mutableStateOf<NoteSummary?>(null) }
     // 删除后的撤销窗口（5 秒内可见）：撤销把回收站里的文件移回 notes/（评审 D-15）。
     var pendingTrashUndo by remember { mutableStateOf<PendingTrashUndo?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
     // 保存失败的可见状态：非空 = 内存缓冲还没落盘，状态条显示错误色并给「重试保存」。
     var saveFailure by remember { mutableStateOf<String?>(null) }
     // 被保存失败拦下的切换动作：等用户选「重试保存」或「放弃并切换」后再执行。
@@ -908,13 +922,13 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         }
     }
 
-    /** 右栏「已删除」里点 ↩：重新在正文里插一处标注（墓碑由同步函数自动清掉）。 */
+    /** 右栏「已移除（仅本篇）」里点 ↩：重新在正文里插一处标注（墓碑由同步函数自动清掉）。 */
     fun restoreConcept(name: String) {
         addConcept(name)
         if (saveFailure == null) message = "已恢复「" + name + "」的标注"
     }
 
-    /** 右栏 ×：把正文里这个概念的标记降级成纯文本 → 进「已删除」（墓碑，可恢复）。 */
+    /** 右栏 ×：把正文里这个概念的标记降级成纯文本 → 进「已移除（仅本篇）」（墓碑，可恢复；不删概念库）。 */
     fun removeConcept(name: String) {
         val note = loaded ?: return
         val key = conceptIdentityKey(name)
@@ -948,7 +962,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         savedAtMs = seeded.updatedAt
         notes = store.list()
         aiBaselines[note.id] = bodyForAiComparison(nextBody)
-        message = "已删除「" + name + "」的标注（原文保留，可在已删除里恢复）"
+        // 评审 D-16：这里是「从本篇移除标注」，概念库不受影响——文案必须诚实。
+        message = "已从本篇移除「" + name + "」的标注（原文保留，概念库不受影响；可在「已移除（仅本篇）」里恢复）"
     }
 
     /**
@@ -1347,6 +1362,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                     zone = clock.zone,
                                     onOpenNote = { openSearchHit(it) },
                                     onOpenConcept = { openConcept(it) },
+                                    // 评审 D-14：搜索结果的 × 接真实删除（同一套软删除 + 撤销条 + 确认框）。
+                                    onDeleteNote = { deleteTarget = it },
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
                                 )
                             } else {
@@ -1354,7 +1371,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                     notes = filteredNotes,
                                     selectedId = selectedId,
                                     zone = clock.zone,
-                                    emptyHint = "没有匹配的笔记",
+                                    // 评审 D-18：空态按「有没有在搜索」分流，不再一律说「没有匹配」。
+                                    emptyHint = noteListEmptyHint(query),
                                     onSelect = { selectNote(it) },
                                     onDelete = { deleteTarget = it },
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1387,6 +1405,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                         // 没有选中笔记就不渲染编辑面：输入不可能进到「任何文件之外」的缓冲（评审 D-01）。
                                         KnowledgeNoSelectionPlaceholder(
                                             modifier = Modifier.fillMaxWidth().heightIn(min = 260.dp),
+                                            hasNotes = notes.isNotEmpty(),
                                             onCreate = { createNote() },
                                         )
                                     } else {
@@ -1405,6 +1424,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                         // 所以放成正文上方的普通卡片，不做居中浮层。
                                         if (body.isEmpty()) {
                                             KnowledgeWritingHints(
+                                                webviewActive = webviewActive,
                                                 onInsert = { snippet ->
                                                     body = snippet
                                                     revision++
@@ -1684,6 +1704,8 @@ private fun KnowledgeSaveFailureBar(
 @Composable
 private fun KnowledgeNoSelectionPlaceholder(
     modifier: Modifier = Modifier,
+    /** 笔记库里有没有笔记（评审 D-18）：一篇都没有时说「还没有笔记」，而不是让用户去找不存在的列表。 */
+    hasNotes: Boolean,
     onCreate: () -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
@@ -1692,9 +1714,14 @@ private fun KnowledgeNoSelectionPlaceholder(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("选择或新建一篇", style = MaterialTheme.typography.titleMedium)
+            // 评审 D-18：有计划文档会撑出左栏，但「还没有笔记」这个事实必须还能看见。
+            Text(if (hasNotes) "选择或新建一篇" else "还没有笔记", style = MaterialTheme.typography.titleMedium)
             Text(
-                "左侧点一篇笔记开始编辑；也可以新建一篇。",
+                if (hasNotes) {
+                    "左侧点一篇笔记开始编辑；也可以新建一篇。"
+                } else {
+                    "先新建一篇开始写；左侧的「计划文档」是只读的计划与草稿，不算笔记。"
+                },
                 style = tokens.type.meta,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1712,7 +1739,7 @@ private fun KnowledgeNoSelectionPlaceholder(
  * 段落式编辑器会把新正文重新灌进 WebView，所以不需要改 JS 资源或桥接。
  */
 @Composable
-private fun KnowledgeWritingHints(onInsert: (String) -> Unit) {
+private fun KnowledgeWritingHints(webviewActive: Boolean, onInsert: (String) -> Unit) {
     val tokens = LocalTrellisTokens.current
     Column(
         modifier = Modifier
@@ -1733,8 +1760,11 @@ private fun KnowledgeWritingHints(onInsert: (String) -> Unit) {
             fontWeight = FontWeight.SemiBold,
         )
         Text(
+            // 评审 D-06：`。。。` 是 AI 补全槽位的语法，提示卡里必须写，而且要说清哪个编辑器能用，
+            // 不能让段落式用户照着写却等不到补全。
             "输入 / 插入标题、列表、代码块；输入 [[ 标注概念（[[原文 => 概念名]]）；" +
-                "行尾输入 。。。 让 AI 补全这一行（单文本编辑器）。",
+                "行尾输入 。。。 让 AI 补全这一行" +
+                (if (webviewActive) "（段落式编辑器不支持，切到单文本后可用）。" else "。"),
             style = tokens.type.meta,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1762,13 +1792,16 @@ private fun NoteTitleField(
     loaded: Boolean,
     onTitleChange: (String) -> Unit,
 ) {
+    // 评审 D-11：笔记标题与正文 H1 原来同为 24sp（headlineSmall），「页面标题」和「一级标题」
+    // 一样大，层级看不出来。这里提到 headlineMedium（28sp），正文 H1 仍是 24sp，两档拉开。
+    val titleStyle = MaterialTheme.typography.headlineMedium
     BasicTextField(
         value = title,
         onValueChange = onTitleChange,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         enabled = loaded,
         singleLine = true,
-        textStyle = MaterialTheme.typography.headlineSmall.merge(
+        textStyle = titleStyle.merge(
             TextStyle(
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold,
@@ -1780,7 +1813,7 @@ private fun NoteTitleField(
                 if (title.isEmpty()) {
                     Text(
                         displayTitle(""),
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = titleStyle,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                     )

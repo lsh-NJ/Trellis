@@ -1530,6 +1530,9 @@ class AppRuntime private constructor() {
     /** 主窗口有没有焦点：失焦时才弹系统通知，前台只用未读红点。 */
     private var windowFocused = true
 
+    /** 窗口是否聚焦（只读给 UI：E-12 判断「用户真的在看」时要用）。 */
+    val windowFocusedNow: Boolean get() = windowFocused
+
     /** 系统通知实现；测试里换成 [Notifier.silent]。 */
     internal var notifier: Notifier = Notifier.silent
 
@@ -1934,6 +1937,7 @@ class AppRuntime private constructor() {
     /** 从界面发起一轮对话：job 挂在 runtime 上，切页不会把它掐断。 */
     fun ask(request: String) {
         if (chatBusy) return
+        lastRoundWasRetry = false
         chatJob = chatScope.launch {
             // 有流程在等确认时先判一句「这是不是同意」：多花一次是/否小调用，换自然语言的确定性。
             confirmPlanAdvanceIfNeeded(request)
@@ -1999,6 +2003,15 @@ class AppRuntime private constructor() {
      * 答完就清空，会话记录里不留问卷。
      */
     var chatAsk by mutableStateOf<ChatAsk?>(null)
+        private set
+
+    /**
+     * 最近一轮是不是「重试」出来的（E-07 审查 P1）。
+     *
+     * 重试轮用 `echoUser = false` 跑，落盘后没有新的 User 行；如果 UI 只按「轮里有用户行」
+     * 判断能不能再重试，重试再失败一次就永远没有重试按钮了。所以由运行时记住这个身份。
+     */
+    var lastRoundWasRetry by mutableStateOf(false)
         private set
 
     /**
@@ -2191,6 +2204,9 @@ class AppRuntime private constructor() {
     }
 
     /** 打开/正在看这段会话：清掉未读并落盘（只改这一段，不重排列表）。 */
+    /** 用户此刻真的在看这段会话（对话页 + 该会话 + 窗口聚焦）：UI 用它决定要不要清未读。 */
+    fun isChatVisible(sessionId: String): Boolean = isViewingChat(sessionId)
+
     fun markChatRead(id: String) {
         val index = chatSessions.indexOfFirst { it.id == id }
         if (index < 0 || !chatSessions[index].unread) return
@@ -2333,13 +2349,20 @@ class AppRuntime private constructor() {
                 ChatLine(
                     id = nextChatLineId++,
                     role = ChatRole.Assistant,
-                    text = result.text.ifBlank { "（这一轮没有输出）" },
+                    // E-20：失败时也把模型/工具给的说明留在会话里 —— 失败块从这里取真原因；
+                    // 完全没有输出才给一句可行动的话，别把「没有输出」当成「排好了」。
+                    text = result.text.ifBlank {
+                        if (result.ok) "（这一轮没有输出）"
+                        else "（本周没排成：模型没有产出说明；可以稍后到计划页手动排，或在对话里让它重试）"
+                    },
                     atMs = now,
                 ),
                 ChatLine(
                     id = nextChatLineId++,
                     role = ChatRole.Status,
-                    text = if (result.ok) "—— 本周已排" else "—— 本周没排成，详见过程",
+                    // E-20：「本周没排成」用 Failed 界标，界面渲染失败色 + 失败块，
+                    // 不再像以前那样跟着 Ok 一起显示「完成」。
+                    text = if (result.ok) "—— 本周已排" else "—— 本周没排成",
                     atMs = now,
                     turnState = if (result.ok) TurnState.Ok else TurnState.Failed,
                 ),
@@ -2497,7 +2520,9 @@ class AppRuntime private constructor() {
             proposal = proposal,
             practiceProposal = practice,
         )
-        val viewing = currentChatId == sessionId
+        // E-12：只有「真在看这段会话」（对话页 + 这段会话 + 窗口有焦点）才算已读。
+        // 以前只比 currentChatId —— 人在计划页时管家消息会被当成已读、也不弹通知。
+        val viewing = isViewingChat(sessionId)
         chatStore.save(
             existing.copy(
                 title = StewardRuntime.STEWARD_TITLE,
@@ -2507,43 +2532,34 @@ class AppRuntime private constructor() {
                 unread = !viewing,
             ),
         )
-        if (viewing) chat += line
+        if (currentChatId == sessionId) chat += line
         loadChatSessions()
         return true
     }
 
-    /** 一条建议执行完的统计：挪动几件、补排几个、几条没成。 */
-    private data class ProposalAdoption(val moved: Int, val placed: Int, val failed: Int) {
-        /** 成功了几条（挪动 + 补排）。用来判断「已采纳」这句话是不是真的。 */
-        val succeeded: Int get() = moved + placed
-
-        /** 人话摘要：成功条数照实说，失败条数也照实说，不拿「已采纳」盖住失败。 */
-        fun summary(prefix: String): String = buildString {
-            append(prefix)
-            val facts = buildList {
-                if (moved > 0) add("挪 $moved 件")
-                if (placed > 0) add("补排 $placed 个")
-                if (failed > 0) add("$failed 条没成")
-            }
-            append(facts.joinToString("、"))
-            append("。")
-        }
-    }
-
     /**
-     * 执行一条建议里的全部改动：逐条走计划后端命令，成功失败分别计数（不整批回滚）。
+     * 执行一条建议里的指定改动：逐条走计划后端命令，成功失败分别记录（不整批回滚）。
      *
      * 建议是模板生成的、改动是明确的，直接调命令比再跑一轮模型便宜也更可预测。
+     * [onlyIndexes] 非空时只执行这些下标（E-22 的「重试失败项」）。
      */
-    private fun executeProposal(
+    private fun executeChanges(
         service: LearningPlanService,
         planId: String,
-        proposal: StewardProposal,
-    ): ProposalAdoption {
+        changes: List<StewardChange>,
+        onlyIndexes: List<Int>? = null,
+    ): ProposalAdoptionResult {
+        val picked = if (onlyIndexes == null) {
+            changes.withIndex().toList()
+        } else {
+            onlyIndexes.mapNotNull { index -> changes.getOrNull(index)?.let { IndexedValue(index, it) } }
+        }
         var moved = 0
         var placed = 0
-        var failed = 0
-        proposal.changes.forEach { change ->
+        val failures = mutableListOf<String>()
+        val failedIndexes = mutableListOf<Int>()
+        val undoTokens = mutableListOf<String>()
+        picked.forEach { (index, change) ->
             val result = when (change) {
                 is StewardChange.Move -> service.moveOccurrence(
                     planAdjustCommand(planId),
@@ -2561,12 +2577,30 @@ class AppRuntime private constructor() {
             }
             if (result.ok) {
                 if (change is StewardChange.Move) moved++ else placed++
+                // 后端给了撤销 token 就留着：E-22 的「撤销」靠它逐条回退。
+                result.undo?.token?.takeIf { it.isNotBlank() }?.let { undoTokens += it }
             } else {
-                failed++
+                failedIndexes += index
+                // 原因用后端的人话错误（不贴异常/堆栈）；没有就照实说这一条没成。
+                failures += change.title + "：" + (result.error?.message ?: "没有说明原因")
             }
         }
-        return ProposalAdoption(moved, placed, failed)
+        return ProposalAdoptionResult(
+            planId = planId,
+            moved = moved,
+            placed = placed,
+            failures = failures,
+            failedIndexes = failedIndexes,
+            undoTokens = undoTokens,
+        )
     }
+
+    /** E-22：执行整条建议（供手动采纳与自动采纳共用）。 */
+    private fun executeProposal(
+        service: LearningPlanService,
+        planId: String,
+        proposal: StewardProposal,
+    ): ProposalAdoptionResult = executeChanges(service, planId, proposal.changes)
 
     /**
      * 采纳一条管家建议：逐条走计划后端已有命令。
@@ -2595,11 +2629,87 @@ class AppRuntime private constructor() {
             appendAppLog(failure)
             return
         }
-        chat[index] = line.copy(proposalState = ProposalState.Adopted)
+        // E-22：把结构化结果一起记在这条建议行上 —— 部分失败时卡片能分「成功 N 条 / 失败 M 条」，
+        // 并给出「重试失败项 / 撤销这次采纳」；不再只有一个 Adopted 布尔态。
+        chat[index] = line.copy(proposalState = ProposalState.Adopted, proposalAdoption = stats)
         val summary = stats.summary("已采纳管家建议：")
         addChatLine(ChatRole.Receipt, summary, receiptPlanLink = true)
         refreshPlan()
         runCatching { stewardRuntime.rememberProposalDecision(clock.today(), adopted = true, summary = summary) }
+        persistChat()
+        appendAppLog(summary)
+    }
+
+    /** E-22：只重试上次没成功的那几条（部分失败后卡片上的「重试失败项」）。 */
+    internal suspend fun retryFailedProposalAdoption(lineId: Long) {
+        val index = chat.indexOfFirst { it.id == lineId }
+        if (index < 0) return
+        val line = chat[index]
+        val proposal = line.proposal ?: return
+        val previous = line.proposalAdoption ?: return
+        val retryIndexes = previous.failedIndexes
+        if (retryIndexes.isEmpty()) return
+        val service = learningPlan() ?: return
+        // 优先用采纳时记下的计划：用户可能已经切到别的计划，planFocusId 会指向错的（审查 P2）。
+        val planId = previous.planId ?: planFocusId ?: service.activePlanId() ?: return
+        val result = executeChanges(service, planId, proposal.changes, onlyIndexes = retryIndexes)
+        // 合并：旧的成功数 + 这次的成功；失败只看这次重试剩下的；撤销 token 累加。
+        val merged = ProposalAdoptionResult(
+            planId = result.planId ?: previous.planId,
+            moved = previous.moved + result.moved,
+            placed = previous.placed + result.placed,
+            failures = result.failures,
+            failedIndexes = result.failedIndexes,
+            undoTokens = previous.undoTokens + result.undoTokens,
+        )
+        chat[index] = line.copy(proposalAdoption = merged)
+        val summary = if (merged.complete) {
+            "重试管家建议：上次没成的 " + retryIndexes.size + " 条这次都补上了。"
+        } else {
+            merged.summary("重试管家建议：")
+        }
+        addChatLine(ChatRole.Receipt, summary, receiptPlanLink = true)
+        refreshPlan()
+        persistChat()
+        appendAppLog(summary)
+    }
+
+    /** E-22：撤销这次采纳已经成功的那几条（按后端逐个 undo token 回退）。 */
+    internal suspend fun undoProposalAdoption(lineId: Long) {
+        val index = chat.indexOfFirst { it.id == lineId }
+        if (index < 0) return
+        val line = chat[index]
+        val adoption = line.proposalAdoption ?: return
+        if (adoption.undoTokens.isEmpty()) {
+            addChatLine(ChatRole.Receipt, "这条建议没有可撤销的记录（可能已经撤销过，或撤销窗口已过）。", receiptPlanLink = true)
+            persistChat()
+            return
+        }
+        val service = learningPlan() ?: return
+        val planId = adoption.planId ?: planFocusId ?: service.activePlanId() ?: return
+        var undone = 0
+        var failed = 0
+        val remaining = mutableListOf<String>()
+        adoption.undoTokens.forEach { token ->
+            val result = service.undoLast(planAdjustCommand(planId), token)
+            if (result.ok) undone++ else {
+                failed++
+                remaining += result.error?.message ?: "撤销窗口可能已经过了"
+            }
+        }
+        val summary = when {
+            failed == 0 -> "已撤销这次采纳的 " + undone + " 处改动。"
+            undone == 0 -> "这次采纳没能撤销：" + remaining.first()
+            else -> "撤销了 " + undone + " 处，还有 " + failed + " 处撤不回来（" + remaining.first() + "）。"
+        }
+        chat[index] = if (failed == 0) {
+            // 全部撤回来了：建议回到「未采纳」，用户可以重新点采纳（可能换了计划状态）。
+            line.copy(proposalState = ProposalState.Open, proposalAdoption = null)
+        } else {
+            line.copy(proposalAdoption = adoption.copy(undoTokens = emptyList()))
+        }
+        addChatLine(ChatRole.Receipt, summary, receiptPlanLink = true)
+        refreshPlan()
         persistChat()
         appendAppLog(summary)
     }
@@ -2626,7 +2736,7 @@ class AppRuntime private constructor() {
         val service = learningPlan() ?: return null
         val planId = planFocusId ?: service.activePlanId() ?: return null
         val stats = executeProposal(service, planId, proposal)
-        if (stats.moved + stats.placed == 0) {
+        if (stats.succeeded == 0) {
             // 一条都没动成：别把建议标成「已采纳」，用户回来还该看到它。
             appendAppLog("自动采纳失败：" + stats.summary(""))
             return null
@@ -2635,8 +2745,13 @@ class AppRuntime private constructor() {
         val stamp = clock.nowMs()
         val statusText = summary + "（应用不在前台，已自动重排）"
         // 和手动采纳走同一条可见路径：系统回执行，用户回来翻管家会话就能看到动了什么。
+        // E-22：自动采纳也记结构化结果，部分失败时卡片同样能分条说、能重试。
         val updatedLines = session.lines.map { item ->
-            if (item.id == line.id) item.copy(proposalState = ProposalState.Adopted) else item
+            if (item.id == line.id) {
+                item.copy(proposalState = ProposalState.Adopted, proposalAdoption = stats)
+            } else {
+                item
+            }
         } + ChatLine(
             id = nextChatLineId++,
             role = ChatRole.Receipt,
@@ -2645,7 +2760,9 @@ class AppRuntime private constructor() {
             // 自动采纳动的是计划，回执才该给「去计划页看」；练习失败等回执没有这个入口。
             receiptPlanLink = true,
         )
-        runCatching { chatStore.save(session.copy(lines = updatedLines, updatedAt = stamp)) }
+        // E-12：自动采纳算后台写入 —— 用户没真在看这段会话时留未读红点。
+        val sessionUnread = session.unread || !isViewingChat(session.id)
+        runCatching { chatStore.save(session.copy(lines = updatedLines, updatedAt = stamp, unread = sessionUnread)) }
         if (currentChatId == StewardRuntime.STEWARD_SESSION_ID) {
             chat.clear()
             chat.addAll(updatedLines)
@@ -2663,6 +2780,15 @@ class AppRuntime private constructor() {
     /** 界面按钮点「一键采纳」：采纳要在协程里跑（落盘 + 刷新计划）。 */
     internal fun launchAdoptStewardProposal(lineId: Long) {
         chatScope.launch { adoptStewardProposal(lineId) }
+    }
+
+    /** E-22：卡片上的「重试失败项」/「撤销这次采纳」也走协程（会写计划库并落盘）。 */
+    internal fun launchRetryProposalAdoption(lineId: Long) {
+        chatScope.launch { retryFailedProposalAdoption(lineId) }
+    }
+
+    internal fun launchUndoProposalAdoption(lineId: Long) {
+        chatScope.launch { undoProposalAdoption(lineId) }
     }
 
     /** 「先这样」：计划不动，只记下这次没采纳 —— 下次别老推同一条。 */
@@ -3137,7 +3263,8 @@ class AppRuntime private constructor() {
         val line = chat[at]
         // 流程清单不接受模型勾选：它的状态来自 job_step，模型一勾就会把真状态盖掉。
         if (line.workflowJobId.isNotBlank()) {
-            return "这段清单由计划流程自己维护，不能用 step_done 勾；等用户点「继续」或调 plan_workflow。"
+            return "这段清单由计划流程自己维护，不能用 step_done 勾；等用户点「" +
+                PlanWorkflow.ADVANCE_LABEL + "」或调 plan_workflow。"
         }
         val plan = line.plan
         if (index !in plan.indices) {
@@ -3997,6 +4124,24 @@ class AppRuntime private constructor() {
     }
 
     /**
+     * E-07：失败块里的「重试」——把**上一句用户发言**原样再跑一轮。
+     *
+     * 不再复制一个一模一样的用户气泡：屏幕上的对话已经是「用户说 → 这一轮没做成」，
+     * 重试只是重跑那一轮，不该让人以为用户又说了第二遍。实现上空转 user 行
+     * （[runTurn] 的 echoUser=false），别的流式/工具/收尾逻辑完全一致。
+     */
+    fun retryLastRound() {
+        if (chatBusy) return
+        val lastUser = chat.lastOrNull { it.role == ChatRole.User } ?: return
+        if (lastUser.text.isBlank()) return
+        lastRoundWasRetry = true
+        chatJob = chatScope.launch {
+            confirmPlanAdvanceIfNeeded(lastUser.text)
+            runTurn(lastUser.text, hidden = false, autonomy = false, echoUser = false)
+        }
+    }
+
+    /**
      * 用户这句话是不是明确说「直接做、别问」。
      *
      * 插件流程默认要先给设计再实装；用户自己说不用问，就不该再拿确认卡挡他一次。
@@ -4018,6 +4163,8 @@ class AppRuntime private constructor() {
         hidden: Boolean,
         autonomy: Boolean,
         morningRearrange: Boolean = false,
+        /** E-07：重试时不再写一条重复的用户气泡（见 [retryLastRound]）。 */
+        echoUser: Boolean = true,
     ): TurnOutcome {
         val text = request.trim()
         if (text.isEmpty() || chatBusy) return TurnOutcome(false, "")
@@ -4058,9 +4205,18 @@ class AppRuntime private constructor() {
         turnDocLinkWeek = ""
         var roundKey: Long? = null
         if (!hidden) {
-            val userLine = addChatLine(ChatRole.User, text)
-            rememberRound(userLine.id)
-            roundKey = userLine.id
+            // E-07：重试轮沿用上一次的回合锚点（不新建用户行、不重复气泡），
+            // 差异/撤销仍挂回用户真正说过的那一轮；普通轮照旧先写用户那句话。
+            if (echoUser) {
+                val userLine = addChatLine(ChatRole.User, text)
+                rememberRound(userLine.id)
+                roundKey = userLine.id
+            } else {
+                roundKey = chat.lastOrNull { it.role == ChatRole.User }?.id
+                // 重试轮沿用同一个锚点，但起点快照要重新记：否则 finalizeRound 找不到起点，
+                // 差异/撤销会显示上一次尝试的旧记录（R3 审查 P1-2）。
+                roundKey?.let { rememberRound(it) }
+            }
         }
         val answer = addChatLine(ChatRole.Assistant, "")
         // 原始流和「给人看的文本」分开存：工具协议是给程序读的 JSON，
@@ -4337,14 +4493,16 @@ class AppRuntime private constructor() {
             if (!hidden) addChatLine(ChatRole.Status, "—— 已停止", TurnState.Cancelled)
             return TurnOutcome(false, displayText)
         } catch (t: Throwable) {
-            val reason = t.message ?: (t::class.simpleName ?: "未知错误")
+            // E-07：异常不直接当正文。先翻成一句人话（网络/key/超时/服务端…），
+            // 认不出的才保留第一行原始信息（不贴栈）；失败块再给「重试」。
+            val reason = chatErrorText(t)
             if (displayText.isEmpty()) {
                 displayText = "出错了：" + reason
                 renderAnswer()
             } else if (!hidden) {
                 addChatLine(ChatRole.Step, "出错了：" + reason)
             }
-            if (hidden) appendAppLog("管家自主检查出错：" + reason)
+            if (hidden) appendAppLog("管家自主检查出错：" + (t.message ?: t::class.simpleName))
             settlePlanAfterRound(ok = false)
             if (!hidden) addChatLine(ChatRole.Status, "—— 本轮出错，停在上面那行", TurnState.Failed)
             return TurnOutcome(false, displayText)

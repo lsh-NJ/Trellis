@@ -70,7 +70,6 @@ import dev.trellis.ai.LlmRole
 import dev.trellis.kernel.slot.Slots
 import dev.trellis.sync.SyncConfig
 import dev.trellis.sync.SyncStore
-import dev.trellis.ui.LocalExtraColors
 import dev.trellis.user.UserRole
 import dev.trellis.ui.SlotArea
 import java.io.File
@@ -93,8 +92,10 @@ import kotlinx.coroutines.withContext
  * 所以导航是 任务 / 计划 / 知识库 / 对话 / 活动 / 设置 六条。
  *
  * 页头用 [ChromePageHeader]（R0 F-01：此前进页第一行就是「模型 API」）；
- * 同步状态只留一处：账号区只显示身份 + 一行状态，「多端同步」区一块错误块或一行成功摘要
- * （R0 F-03：同一个错误以前在这四处被念四遍，见 [SyncErrorHint]）。
+ * 同步状态只留一处：「多端同步」区是账号与同步的唯一控制台（F-09：未登录 → 先登录，
+ * 登录后 → 开启/关闭，状态一律读 runtime 真实状态；账号区只留身份 + 链接）；
+ * 同步错误一块 [SyncErrorHint]（R0 F-03）；冲突账本在其下只读列出（F-10，见
+ * [SyncConflictPanel]）；开发者「清除数据」收在「高级」下面、统一 danger 语义（F-15）。
  */
 @Composable
 fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
@@ -149,7 +150,15 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 
         item { ModelSection(runtime) }
 
-        item { AccountSection(runtime) }
+        item {
+            // F-09：账号区只留身份 + 「管理多端同步」链接，点链接滚到下面这一区。
+            AccountSection(
+                runtime,
+                onOpenSync = {
+                    scope.launch { listState.animateScrollToItem(settingsSectionIndex("sync")) }
+                },
+            )
+        }
 
         // 紧跟账号：登录后这里就是「开启同步 / 立即同步 / 测试连接」，不用再往下翻。
         item { SyncSection(runtime) }
@@ -242,6 +251,16 @@ internal val SETTINGS_JUMP_TARGETS: List<Pair<String, String>> = listOf(
  */
 internal fun settingsSectionIndex(key: String): Int =
     SETTINGS_ITEM_ORDER.indexOf(key).takeIf { it >= 0 } ?: 0
+
+/**
+ * 设置页的临时提示是成功还是失败（[SyncSection]/配置对话框共用）。
+ *
+ * 现有返回值是手写的一句中文（`applySyncConfig`、`enableSyncWithAccount` 等），没有结构化
+ * 结果类型；这里按「失败词」收一个最小集合，至少别把失败原因染成中性灰、也别把
+ * 「已关闭同步」「已退出登录」这种正常结果染成错误红。
+ */
+internal fun settingsNoteIsError(text: String): Boolean =
+    listOf("失败", "没写成", "不能为空", "先登录", "打不开", "没通过").any { text.contains(it) }
 
 /**
  * F-05：分组跳转索引。
@@ -683,17 +702,27 @@ private fun LlmConfigDialog(
 }
 
 /**
- * 多端同步：启用/关闭、传输方式（文件夹 / HTTP）、地址、上次结果、立即同步。
+ * 多端同步：**账号与同步的唯一控制台**（F-09）。
  *
- * 这一版只同步「知识库笔记 + 计划文档」两个文件域。HTTP 模式下地址可以是
- * 「http://127.0.0.1:8000」或 token 网关/隧道地址；口令请求时走 X-Token，
- * 网关校验后转发前会剥掉。
+ * 状态一律读 runtime 的真实状态（`account` / `syncConfig` / `syncReport` / `syncError` /
+ * `syncRunning`），流程固定成两步：**未登录 → 先登录；登录后 → 开启/关闭同步**。
+ * 账号区不再重复播报同步状态，也不再出现「去改同步地址」这种用户做不到的指引
+ * （HTTP 服务器地址与口令是内置的，界面上没有可改的输入框）。
+ *
+ * 这一版只同步「知识库笔记 + 计划文档」两个文件域。HTTP 模式下带登录 token；
+ * 文件夹模式下两台设备填同一个目录即可。
  */
 @Composable
 private fun SyncSection(runtime: AppRuntime) {
     val config = runtime.syncConfig
     val report = runtime.syncReport
+    val account = runtime.account
+    val isHttp = config.transport == SyncConfig.TRANSPORT_HTTP
+    // F-09：HTTP 模式下没登录就一定是「未登录」，不能因为配置文件里写着 enabled 就说「已开启」。
+    val needsLogin = isHttp && account == null
+
     var open by remember { mutableStateOf(false) }
+    var openLogin by remember { mutableStateOf(false) }
     var transport by remember(config.transport) { mutableStateOf(config.transport) }
     var path by remember(config.remotePath) { mutableStateOf(config.remotePath) }
     var baseUrl by remember(config.baseUrl, runtime.account?.serverUrl) {
@@ -724,13 +753,36 @@ private fun SyncSection(runtime: AppRuntime) {
         }
     }
 
+    // F-10：冲突账本只读列表。同步跑完 / 配置变化 / 页面数据刷新时重读；
+    // 坏行与读不到都在 readSyncConflicts 内部吞掉，设置页不会因此打不开。
+    var conflicts by remember { mutableStateOf<List<SyncConflictRow>>(emptyList()) }
+    var conflictDirNote by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(report, runtime.syncRunning, config.isValid(), runtime.tick) {
+        // 同步进行中不读：账本可能正在写，且把上一轮冲突当「当前冲突」展示会误导（R3 审查 P2）。
+        if (!runtime.syncRunning) conflicts = readSyncConflicts(runtime.home)
+    }
+
     val status = when {
         runtime.syncRunning -> "同步中…"
         errorText != null -> "出错"
+        needsLogin -> "未登录"
         !config.isValid() -> "未开启"
-        config.transport == SyncConfig.TRANSPORT_HTTP && runtime.account == null -> "未登录"
-        report == null -> "已开启 · 等待同步"
-        else -> "已开启"
+        isHttp -> "已登录 · 已开启"
+        else -> "已开启 · 文件夹"
+    }
+
+    // 页级主操作：未登录 → 登录；登录后没开 → 开启；都就绪 → 配置。
+    val primaryLabel = when {
+        needsLogin -> "登录"
+        !config.isValid() -> "开启"
+        else -> "配置"
+    }
+    val enableSync: () -> Unit = {
+        scope.launch {
+            val result = runtime.enableSyncWithAccount()
+            // 成功不重复播报：状态行与「上次同步」会显示真实结果；失败原因要留在页面上。
+            note = result.takeUnless { it.startsWith("已开启同步：") }
+        }
     }
 
     SettingsSection(
@@ -739,52 +791,61 @@ private fun SyncSection(runtime: AppRuntime) {
         action = {
             // F-06：页级主操作是按钮；开启同步/改配置都从这里进。
             ChromeButton(
-                label = if (config.isValid()) "配置" else "开启",
-                onClick = { open = true },
+                label = primaryLabel,
+                onClick = {
+                    when {
+                        needsLogin -> openLogin = true
+                        !config.isValid() && isHttp -> enableSync()
+                        else -> open = true
+                    }
+                },
             )
         },
     ) {
-        if (!config.isValid()) {
-            SettingsStatusLine("未开启。开启后，笔记本与计划文档会和另一台设备同步；会话、活动、密钥不会同步。")
-            if (runtime.account != null) {
-                ChromeButton(
-                    label = "用此账号开启同步",
-                    onClick = {
-                        scope.launch {
-                            val result = runtime.enableSyncWithAccount()
-                            // 同步结果由下面的错误块 / 上次同步行统一展示，避免再说一遍。
-                            note = result.takeUnless { it.startsWith("已开启") }
-                        }
-                    },
+        // F-09：错误块对任何状态都先展示（登录过期也属于同步错误），全页只有这一处错误。
+        if (errorText != null) {
+            syncErrorHint(errorText)?.let { hint ->
+                Spacer(Modifier.height(6.dp))
+                SyncErrorBlock(hint, running = runtime.syncRunning) {
+                    if (needsLogin) openLogin = true else scope.launch { runtime.syncNow() }
+                }
+            }
+        }
+
+        if (needsLogin) {
+            // 第 1 步：先登录。未登录时不再显示地址/配置，避免「看起来已经能用」。
+            SettingsStatusLine("第 1 步 · 先登录：HTTP 同步要带着账号身份，未登录不会同步。")
+            if (config.isValid()) {
+                SettingsStatusLine("同步配置已经存在；登录同一账号后会自动接上，不用重新配置。")
+            } else {
+                SettingsStatusLine("登录后回到这里，会出现第 2 步「开启同步」。")
+            }
+        } else if (!config.isValid()) {
+            // 第 2 步：登录后开启同步。
+            if (isHttp) {
+                SettingsStatusLine(
+                    "第 2 步 · 开启同步：账号 " + (account?.displayName ?: "") +
+                        " 已登录，点「开启」就会开始同步。",
                 )
+                SettingsStatusLine("只同步知识库笔记与计划文档；会话、活动、密钥不会上传。")
+            } else {
+                SettingsStatusLine("未开启。开启后，笔记本与计划文档会和另一台设备同步；会话、活动、密钥不会同步。")
             }
         } else {
-            if (config.transport == SyncConfig.TRANSPORT_HTTP) {
-                SettingsStatusLine("HTTP 地址：${config.baseUrl}")
-                val account = runtime.account
-                if (account == null) {
-                    SettingsStatusLine("还没登录账号。HTTP 同步必须带用户 token，先去「账号」登录。")
-                } else {
-                    SettingsStatusLine("账号：${account.displayName}（${account.username}）")
-                }
+            // 已开启：只说明「同步到哪 / 以谁的身份」，状态本身在标题右侧。
+            if (isHttp) {
+                SettingsStatusLine("账号：" + (account?.displayName ?: "") + "（" + (account?.username ?: "") + "）")
+                SettingsStatusLine("服务器：" + config.baseUrl)
             } else {
-                SettingsStatusLine("远端目录：${config.remotePath}")
+                SettingsStatusLine("远端目录：" + config.remotePath)
             }
-            // R0 F-03：同一句错误以前在账号区、这里、标题状态各渲染一遍。现在只有这一块。
-            if (errorText != null) {
-                syncErrorHint(errorText)?.let { hint ->
-                    Spacer(Modifier.height(6.dp))
-                    SyncErrorBlock(hint, running = runtime.syncRunning) {
-                        scope.launch { runtime.syncNow() }
-                    }
-                }
-            } else {
+            if (errorText == null) {
                 report?.let {
                     Spacer(Modifier.height(2.dp))
                     SettingsStatusLine(syncSuccessLine(it, lastSyncAtMs, runtime.clock.zone))
                 }
             }
-            if (config.transport != SyncConfig.TRANSPORT_HTTP || runtime.account != null) {
+            if (!isHttp || account != null) {
                 Spacer(Modifier.height(6.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -796,17 +857,46 @@ private fun SyncSection(runtime: AppRuntime) {
                         onClick = { if (!runtime.syncRunning) scope.launch { runtime.syncNow() } },
                         enabled = !runtime.syncRunning,
                     )
-                    if (config.transport == SyncConfig.TRANSPORT_HTTP && runtime.account != null) {
+                    if (isHttp && account != null) {
                         // 次操作：诊断用途，文字链即可。
                         ChromeTextLink(
                             "测试连接",
                             onClick = { scope.launch { probe = runtime.probeSyncConnection() } },
                         )
                     }
+                    // 账号与同步配置对不上时，真能修的一步是「用账号重新绑定」，不是改地址。
+                    if (isHttp && isSyncAccountMismatch(errorText)) {
+                        ChromeTextLink(
+                            "用此账号重新开启同步",
+                            onClick = enableSync,
+                        )
+                    }
                 }
             }
         }
-        note?.let { SettingsStatusLine(it) }
+
+        // F-10：冲突列表与开关状态无关——账本是历史事实，关掉同步也应该能看。
+        if (conflicts.isNotEmpty()) {
+            SyncConflictPanel(
+                rows = conflicts,
+                total = conflicts.size,
+                zone = runtime.clock.zone,
+                onOpenConflictsFolder = {
+                    val dir = File(SyncStore(runtime.home).dir, "conflicts")
+                    conflictDirNote = if (HostPlatform.openFolder(dir)) {
+                        null
+                    } else {
+                        "打不开冲突文件夹；路径：" + dir.absolutePath
+                    }
+                },
+            )
+        } else if ((report?.conflicts ?: 0) > 0) {
+            // 报告说冲突过、账本却读不到：如实说清楚，别让用户以为没有冲突。
+            SettingsStatusLine("本次同步有 ${report?.conflicts ?: 0} 个冲突，但冲突账本读不到细节（sync/conflicts.jsonl）。")
+        }
+        conflictDirNote?.let { SettingsStatusLine(it, error = true) }
+
+        note?.let { SettingsStatusLine(it, error = settingsNoteIsError(it)) }
         probe?.let { raw ->
             // 测试连接的失败也是同一套网络错误，别把异常正文单独再倒一遍。
             val hint = if (raw.startsWith("连接失败")) {
@@ -820,6 +910,10 @@ private fun SyncSection(runtime: AppRuntime) {
                 SettingsStatusLine(raw)
             }
         }
+    }
+
+    if (openLogin) {
+        AccountLoginDialog(runtime) { openLogin = false }
     }
 
     if (open) {
@@ -934,22 +1028,16 @@ private fun SyncErrorBlock(hint: SyncErrorHint, running: Boolean, onRetry: () ->
 }
 
 /**
- * 账号：登录/注册/退出。
+ * 账号：登录/注册/退出，以及「我是谁」。
  *
- * 账号信息本地缓存（\`<home>/account.json\`，不含密码），服务端才是用户库权威；
- * HTTP 同步必须登录，服务端按账号把数据分到不同目录。
+ * F-09：以前这一区自带一套「同步：已绑定 / 未开启 / 地址不一致」判断，和下面
+ * 「多端同步」区各算各的，两边还会互相指路（账号说去改同步地址，同步说去账号登录）。
+ * 现在这里只留身份 + 一个「管理多端同步」入口；同步状态、错误和冲突都归 SyncSection 一处。
  */
 @Composable
-private fun AccountSection(runtime: AppRuntime) {
+private fun AccountSection(runtime: AppRuntime, onOpenSync: () -> Unit) {
     val account = runtime.account
     var open by remember { mutableStateOf(false) }
-    val serverUrl = SyncConfig.DEFAULT_BASE_URL
-    val gatewayToken = SyncConfig.DEFAULT_TOKEN
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
-    var inviteCode by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf("login") }
     var note by remember { mutableStateOf<String?>(null) }
     // F-07：退出登录的二次确认。
     var confirmLogout by remember { mutableStateOf(false) }
@@ -971,27 +1059,14 @@ private fun AccountSection(runtime: AppRuntime) {
         },
     ) {
         if (account == null) {
-            SettingsStatusLine("未登录。登录后，HTTP 同步的数据按账号隔离；本地笔记/计划仍然先落本机。")
+            // F-09：不再在这里播报同步状态；只说明登录是 HTTP 同步的前置条件。
+            SettingsStatusLine("未登录。HTTP 同步需要先登录；本地笔记/计划仍然先落本机。")
         } else {
-            SettingsStatusLine("服务器：" + account.serverUrl)
+            // F-09：身份只放用户名/显示名/角色；服务器归属与同步状态统一在「多端同步」区看。
             SettingsStatusLine("用户：" + account.username + "（" + account.userId + "）")
-            val syncConfig = runtime.syncConfig
-            val isHttp = syncConfig.transport == SyncConfig.TRANSPORT_HTTP
-            val sameServer = syncConfig.baseUrl.trimEnd('/') == account.serverUrl.trimEnd('/')
-            val syncReady = isHttp && syncConfig.isValid() && sameServer
-            val mismatch = isHttp && syncConfig.baseUrl.isNotBlank() && !sameServer
-            SettingsStatusLine(
-                when {
-                    syncReady -> "同步：已绑定当前账号（状态见下方「多端同步」）"
-                    mismatch -> "同步：地址和账号服务器不一致，去「多端同步」改"
-                    isHttp -> "同步：未开启"
-                    else -> "同步：文件夹模式（不走账号）"
-                },
-                error = mismatch,
-            )
-            // 账号区只留身份 + 一行同步状态。同步结果、错误原文和「立即同步」都归
-            // 「多端同步」那一块——R0 F-03：同一句话在这里又被念一遍（还带英文正文），
-            // 用户得去两个地方确认同一件事。
+            Spacer(Modifier.height(2.dp))
+            // 账号区只留身份 + 链接：同步开关/状态/错误统一在「多端同步」区看。
+            ChromeTextLink("管理多端同步 →", onClick = onOpenSync)
             Spacer(Modifier.height(4.dp))
             // F-07：退出登录是破坏性动作（同步会停），用 danger 按钮 + 二次确认；
             // 以前它和「立即同步」长得一样，点一下就退了。
@@ -1002,82 +1077,12 @@ private fun AccountSection(runtime: AppRuntime) {
                 filled = false,
             )
         }
-        note?.let { SettingsStatusLine(it) }
+        // 退出登录失败要说成错误色，别和普通说明混在一起（R3 审查 P2）。
+        note?.let { SettingsStatusLine(it, error = settingsNoteIsError(it)) }
     }
 
     if (open) {
-        AlertDialog(
-            onDismissRequest = { open = false },
-            title = { Text(if (account == null) "登录 / 注册" else "切换账号") },
-            text = {
-                Column {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        EditorChip("登录", active = mode == "login", onClick = { mode = "login" })
-                        EditorChip("注册", active = mode == "register", onClick = { mode = "register" })
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "服务器：" + SyncConfig.DEFAULT_BASE_URL,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("用户名") },
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("密码（至少 8 位）") },
-                        visualTransformation = PasswordVisualTransformation(),
-                    )
-                    if (mode == "register") {
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = displayName,
-                            onValueChange = { displayName = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("显示名（可留空）") },
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
-                            value = inviteCode,
-                            onValueChange = { inviteCode = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("邀请码（第一个用户不需要）") },
-                        )
-                    }
-                    note?.let {
-                        Spacer(Modifier.height(8.dp))
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        note = if (mode == "login") {
-                            runtime.loginAccount(serverUrl, gatewayToken, username, password)
-                        } else {
-                            runtime.registerAccount(serverUrl, gatewayToken, username, password, displayName, inviteCode)
-                        }
-                        if (note?.startsWith("已") == true) open = false
-                    }
-                }) { Text(if (mode == "login") "登录" else "注册") }
-            },
-            dismissButton = {
-                TextButton(onClick = { open = false }) { Text("取消") }
-            },
-        )
+        AccountLoginDialog(runtime) { open = false }
     }
 
     if (confirmLogout) {
@@ -1105,6 +1110,107 @@ private fun AccountSection(runtime: AppRuntime) {
             },
         )
     }
+}
+
+/**
+ * 登录 / 注册对话框。
+ *
+ * F-09 从 AccountSection 里抽出来复用：「账号」区和「多端同步」区都能直接登录
+ * （未登录时同步区的主操作就是登录）。字段和错误都留在对话框内部，关闭即丢——
+ * 密码不会留在页面上，也不会复用页面级提示（评审 F-20 的同类问题）。
+ */
+@Composable
+private fun AccountLoginDialog(runtime: AppRuntime, onDismiss: () -> Unit) {
+    val serverUrl = SyncConfig.DEFAULT_BASE_URL
+    val gatewayToken = SyncConfig.DEFAULT_TOKEN
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
+    var inviteCode by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf("login") }
+    var note by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val loggedIn = runtime.account != null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (loggedIn) "切换账号" else "登录 / 注册") },
+        text = {
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    EditorChip("登录", active = mode == "login", onClick = { mode = "login" })
+                    EditorChip("注册", active = mode == "register", onClick = { mode = "register" })
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "服务器：" + serverUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("用户名") },
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("密码（至少 8 位）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+                if (mode == "register") {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = displayName,
+                        onValueChange = { displayName = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("显示名（可留空）") },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = inviteCode,
+                        onValueChange = { inviteCode = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("邀请码（第一个用户不需要）") },
+                    )
+                }
+                note?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        note = if (mode == "login") {
+                            runtime.loginAccount(serverUrl, gatewayToken, username, password)
+                        } else {
+                            runtime.registerAccount(serverUrl, gatewayToken, username, password, displayName, inviteCode)
+                        }
+                        busy = false
+                        // 成功（"已登录：…" / "已注册并登录：…"）才关窗；失败留在窗里改。
+                        if (note?.startsWith("已") == true) onDismiss()
+                    }
+                },
+            ) { Text(if (mode == "login") "登录" else "注册") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 /**
@@ -1624,7 +1730,6 @@ private fun ShortcutBindingRow(
     onReset: () -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
-    val extra = LocalExtraColors.current
     val focus = remember { FocusRequester() }
 
     LaunchedEffect(capturing) {
@@ -1674,13 +1779,14 @@ private fun ShortcutBindingRow(
             Text(
                 "按下新的组合键…（Esc 取消）",
                 style = tokens.type.meta,
-                color = extra.dataMuted,
+                // A-04：键位区说明文字也读 ink3。
+                color = tokens.colors.ink3,
             )
             // 焦点请求失败时键盘事件到不了这一行，鼠标得有条退路。
             ChromeTextLink("取消", onClick = onCancelCapture)
         } else {
             if (binding == null) {
-                Text("未绑定", style = tokens.type.meta, color = extra.dataMuted)
+                Text("未绑定", style = tokens.type.meta, color = tokens.colors.ink3)
             } else {
                 ShortcutKeyCap(platformShortcutLabel(binding.label))
             }
@@ -2147,11 +2253,11 @@ private fun SettingsChoiceRow(label: String, selected: Boolean, onClick: () -> U
 /** 链接行：名称在左、状态在右、末尾一个 ›，整行可点进二级页。 */
 @Composable
 private fun SettingsLinkRow(label: String, status: String, onClick: () -> Unit) {
-    val extra = LocalExtraColors.current
+    val tokens = LocalTrellisTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(tokens.radius.control))
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2159,24 +2265,25 @@ private fun SettingsLinkRow(label: String, status: String, onClick: () -> Unit) 
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Text(
             status,
-            style = LocalTrellisTokens.current.type.meta,
-            color = extra.dataMuted,
+            style = tokens.type.meta,
+            // A-04：设置页的次级标签统一读 ink3（≥4.5:1）；图表区的 dataMuted 在浅色下只有 2.99:1。
+            color = tokens.colors.ink3,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.width(6.dp))
-        Text("›", style = MaterialTheme.typography.labelMedium, color = extra.dataMuted)
+        Text("›", style = MaterialTheme.typography.labelMedium, color = tokens.colors.ink3)
     }
 }
 
-/** 行内状态/提示：默认弱色，出错时用错误色。 */
+/** 行内状态/提示：默认弱墨色，出错时用错误色。 */
 @Composable
 private fun SettingsStatusLine(text: String, error: Boolean = false) {
-    val extra = LocalExtraColors.current
     Text(
         text,
         style = LocalTrellisTokens.current.type.meta,
-        color = if (error) MaterialTheme.colorScheme.error else extra.dataMuted,
+        // A-04：说明/状态是 12sp 的小字，必须保证对比度；ink3 是唯一有 4.5:1 兜底的弱墨色。
+        color = if (error) MaterialTheme.colorScheme.error else LocalTrellisTokens.current.colors.ink3,
         modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
     )
 }
@@ -2187,7 +2294,8 @@ private fun SettingsSubLabel(text: String) {
     Text(
         text,
         style = LocalTrellisTokens.current.type.meta,
-        color = LocalExtraColors.current.dataMuted,
+        // A-04：同上，组内小标签也读 ink3。
+        color = LocalTrellisTokens.current.colors.ink3,
         modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 4.dp),
     )
 }
@@ -2211,10 +2319,14 @@ private fun StepChip(glyph: String, onClick: () -> Unit) {
 
 
 /**
- * 开发者 · 清除数据。
+ * 危险区 · 清除数据（开发者）。
  *
- * 只有开发者模式出现；每个按钮都要二次确认，「全部清空」还要手输「清除」。
- * 删什么、留什么全在 [DataWipe] 里定；这里只负责把「将删除/将保留」摊给用户看，以及把结果说清楚。
+ * F-15：以前六个清空 chip 和普通设置项长得一样，没有危险视觉，用户也看不出删除不可逆。
+ * 现在：
+ * - 整组圈成一块 error 语义的「危险区」卡片，不可逆说明放在最显眼的位置；
+ * - 五个按范围清空的入口统一走 danger 语义，按钮上直接写清删除范围；
+ * - 「全部清空」单独一档，升为实心 danger 按钮，并**保留手输「清除」确认**（最不可逆的一步）。
+ * 删什么、留什么全在 [DataWipe] 里定；这里只负责把「将删除/将保留」摊给用户看。
  */
 @Composable
 private fun DevDataSection(runtime: AppRuntime) {
@@ -2224,27 +2336,51 @@ private fun DevDataSection(runtime: AppRuntime) {
     var note by remember { mutableStateOf<String?>(null) }
 
     SettingsSection(
-        title = "清除数据（开发者）",
-        status = note ?: "只影响 " + runtime.home.relativeOrName(),
+        title = "危险区 · 清除数据（开发者）",
+        status = note ?: "不可恢复",
     ) {
-        SettingsStatusLine("不可恢复。清完之后计划页会变成一个空库；建议先备份整个数据目录。")
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            WipeChip("学习计划", WipeScope.Plans) { pending = it }
-            WipeChip("会话", WipeScope.Chats) { pending = it }
-            WipeChip("知识库", WipeScope.Knowledge) { pending = it }
+        DangerGroup {
+            SettingsStatusLine(
+                "下列操作只删本机 " + runtime.home.relativeOrName() +
+                    " 里的数据；删掉不能撤销，也不会从远端同步回来。建议先备份整个数据目录。",
+            )
+            SettingsSubLabel("按范围清空")
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                DangerWipeChip(WipeScope.Plans.title, WipeScope.Plans) { pending = it }
+                DangerWipeChip(WipeScope.Chats.title, WipeScope.Chats) { pending = it }
+                DangerWipeChip(WipeScope.Knowledge.title, WipeScope.Knowledge) { pending = it }
+                DangerWipeChip(WipeScope.Activity.title, WipeScope.Activity) { pending = it }
+                DangerWipeChip(WipeScope.Practice.title, WipeScope.Practice) { pending = it }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .height(1.dp)
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.3f)),
+            )
+            SettingsSubLabel("全部清空（最不可逆）")
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DangerWipeChip(WipeScope.All.title, WipeScope.All, filled = true) { pending = it }
+                Text(
+                    "清完等于全新安装；需要重新登录。",
+                    style = LocalTrellisTokens.current.type.caption,
+                    color = LocalTrellisTokens.current.colors.ink3,
+                )
+            }
+            SettingsStatusLine(
+                "保留：llm.json、ui.json、study.json、markdown.json、dev.json、steward/settings.json、" +
+                    "activity 下的分类与同步设置。全部清空后建议重启应用。",
+            )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            WipeChip("活动记录", WipeScope.Activity) { pending = it }
-            WipeChip("练习记录", WipeScope.Practice) { pending = it }
-            WipeChip("全部清空", WipeScope.All) { pending = it }
-        }
-        SettingsStatusLine("保留：llm.json、ui.json、study.json、markdown.json、dev.json、steward/settings.json、activity 下的分类与同步设置。全部清空后建议重启应用。")
     }
 
     val scope = pending
@@ -2256,10 +2392,10 @@ private fun DevDataSection(runtime: AppRuntime) {
                 Column {
                     Text(
                         if (scope == WipeScope.All) {
-                            "将删除数据目录下除配置外的全部内容：计划、会话、知识库、活动记录、练习记录、插件。\n\n" +
+                            "不可撤销。将删除数据目录下除配置外的全部内容：计划、会话、知识库、活动记录、练习记录、插件。\n\n" +
                                 "会同时退出登录并停止多端同步；其他设备上已同步的数据不会被删除。"
                         } else {
-                            scope.title + "会删除："
+                            scope.title + "（不可撤销）。会删除："
                         },
                     )
                     Spacer(Modifier.height(6.dp))
@@ -2279,7 +2415,10 @@ private fun DevDataSection(runtime: AppRuntime) {
                 }
             },
             confirmButton = {
-                TextButton(
+                // F-15：确认按钮也走 danger 语义；「全部清空」仍要手输「清除」才可点。
+                ChromeButton(
+                    label = "确认清除",
+                    destructive = true,
                     enabled = scope != WipeScope.All || typed.trim() == "清除",
                     onClick = {
                         wipeScope.launch {
@@ -2293,20 +2432,56 @@ private fun DevDataSection(runtime: AppRuntime) {
                             typed = ""
                         }
                     },
-                ) { Text("确认清除") }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { pending = null; typed = "" }) { Text("取消") }
+                ChromeTextLink("取消", onClick = { pending = null; typed = "" })
             },
         )
     }
 }
 
+/**
+ * 危险区外壳：error 语义的浅底 + 边框，和普通设置项一眼分开（F-15 的「分组」）。
+ *
+ * 不用 SettingsSection 再套一层标题：整张卡就是这一组的边界，标题上面已经写了
+ * 「危险区 · 清除数据」，这里只负责视觉上把危险操作圈在一起。
+ */
 @Composable
-private fun WipeChip(label: String, scope: WipeScope, onClick: (WipeScope) -> Unit) {
-    // 清空是破坏性动作：「全部清空」用 danger 文字链，其余保持中性；
-    // 真正的危险视觉（独立危险区）属于 F-15，这里不动版式，只把「它是动作」标出来。
-    ChromeTextLink(label, onClick = { onClick(scope) }, danger = scope == WipeScope.All)
+private fun DangerGroup(content: @Composable ColumnScope.() -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    val shape = RoundedCornerShape(tokens.radius.card)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.18f))
+            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f), shape)
+            .padding(horizontal = tokens.space.m, vertical = tokens.space.s),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        content = content,
+    )
+}
+
+/**
+ * 危险操作入口（F-15）。
+ *
+ * [filled]=false 是危险文字链（按范围清空那一排，统一 danger 色）；
+ * [filled]=true 升成实心 danger 按钮，只给「全部清空」。
+ */
+@Composable
+private fun DangerWipeChip(
+    label: String,
+    scope: WipeScope,
+    filled: Boolean = false,
+    onClick: (WipeScope) -> Unit,
+) {
+    if (filled) {
+        ChromeButton(label = label, onClick = { onClick(scope) }, destructive = true)
+    } else {
+        ChromeTextLink(label, onClick = { onClick(scope) }, danger = true)
+    }
 }
 
 /** 数据目录在界面上只显示最后两级，避免一长串 `/Users/...` 把标题挤掉。 */

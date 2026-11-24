@@ -237,6 +237,17 @@ internal fun KnowledgePaneTab(
     }
 }
 
+/**
+ * 笔记列表空态文案（评审 D-18）。
+ *
+ * 以前不管有没有搜索、是不是一篇都没有，固定写「没有匹配的笔记」——用户第一次进来、
+ * 明明只是还没有笔记，却看到「没有匹配」，以为搜索出了问题。现在：
+ * - 没搜（query 为空）→ 说「还没有笔记」；
+ * - 搜了没结果 → 才说「没有匹配的笔记」。
+ */
+internal fun noteListEmptyHint(query: String): String =
+    if (query.isBlank()) "还没有笔记，点上方「新建笔记」开始" else "没有匹配的笔记"
+
 /** 笔记列表；query 过滤在页面里做（概念搜索走 [KnowledgeSearchResults]）。 */
 @Composable
 internal fun NoteListPanel(
@@ -245,7 +256,7 @@ internal fun NoteListPanel(
     zone: ZoneId,
     emptyHint: String,
     onSelect: (String) -> Unit,
-    onDelete: (NoteSummary) -> Unit,
+    onDelete: ((NoteSummary) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalTrellisTokens.current
@@ -265,7 +276,7 @@ internal fun NoteListPanel(
                 selected = note.id == selectedId,
                 zone = zone,
                 onClick = { onSelect(note.id) },
-                onDelete = { onDelete(note) },
+                onDelete = onDelete?.let { delete -> { delete(note) } },
             )
         }
     }
@@ -277,7 +288,8 @@ private fun NoteListRow(
     selected: Boolean,
     zone: ZoneId,
     onClick: () -> Unit,
-    onDelete: () -> Unit,
+    /** null = 这个列表里不提供删除（评审 D-14：没有回调就不画 ×，不留死按钮）。 */
+    onDelete: (() -> Unit)?,
     metaOverride: String? = null,
 ) {
     // 行样式与对话页会话行同一套（ListSidebar.kt 的 listRowSurface / ListRowSelectionBar）：
@@ -315,24 +327,27 @@ private fun NoteListRow(
         // 删除 × 只在 hover 或选中时出现（评审 D-15）：常驻的 × 会让每行都是危险动作。
         // 但**位置常驻**：以前用 AnimatedVisibility 插拔，hover 时标题可读宽度跟着跳（对抗审查 P1）。
         // 现在固定 40dp 占位，只让透明度淡入；命中区也补齐到 MinHitTarget。
-        val deleteAlpha by animateFloatAsState(
-            targetValue = if (hovered || selected) 1f else 0f,
-            label = "noteDeleteAlpha",
-        )
-        Box(
-            modifier = Modifier.size(MinHitTarget),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                "×",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .alpha(deleteAlpha)
-                    .clip(ControlShape)
-                    .clickable(enabled = deleteAlpha > 0.01f, onClick = onDelete)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+        // 评审 D-14：没有 onDelete（如概念详情/只读列表）就连占位也不画，避免死按钮。
+        if (onDelete != null) {
+            val deleteAlpha by animateFloatAsState(
+                targetValue = if (hovered || selected) 1f else 0f,
+                label = "noteDeleteAlpha",
             )
+            Box(
+                modifier = Modifier.size(MinHitTarget),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "×",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .alpha(deleteAlpha)
+                        .clip(ControlShape)
+                        .clickable(enabled = deleteAlpha > 0.01f, onClick = onDelete)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
         }
     }
 }
@@ -492,13 +507,12 @@ internal fun NoteConceptChips(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
             )
         }
-        BasicTextField(
+        // 评审 D-17：输入框要有「输入框」的外观（和页头搜索框同一套 ChromeTextField）。
+        ChromeTextField(
             value = input,
             onValueChange = { input = it },
-            singleLine = true,
             modifier = Modifier
-                .width(150.dp)
-                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .width(180.dp)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown &&
                         (event.key == Key.Enter || event.key == Key.NumPadEnter)
@@ -509,22 +523,7 @@ internal fun NoteConceptChips(
                         false
                     }
                 },
-            textStyle = MaterialTheme.typography.labelMedium.merge(
-                TextStyle(color = MaterialTheme.colorScheme.onSurface),
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            decorationBox = { inner ->
-                Box {
-                    if (input.isEmpty()) {
-                        Text(
-                            "添加概念，回车确认",
-                            style = tokens.type.meta,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        )
-                    }
-                    inner()
-                }
-            },
+            placeholder = "＋ 添加概念，回车确认",
         )
     }
 }
@@ -549,7 +548,7 @@ internal fun NoteConceptPanel(
 ) {
     var input by remember { mutableStateOf("") }
     val tokens = LocalTrellisTokens.current
-    // 「已删除」默认收起；刚删掉一个概念时，标题旁边闪一下亮色「＋1」。
+    // 「已移除（仅本篇）」默认收起；刚移除一个概念时，标题旁边闪一下亮色「＋1」。
     var showRemoved by remember { mutableStateOf(false) }
     var pulseVisible by remember { mutableStateOf(false) }
     var lastRemovedCount by remember { mutableStateOf(removedConcepts.size) }
@@ -584,6 +583,16 @@ internal fun NoteConceptPanel(
                 concepts.size.toString(),
                 style = tokens.type.caption,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        // 评审 D-16：× 的真实语义是「从本篇移除标注」，不是删概念库。
+        // 面板上直接写清楚，避免用户以为点一下概念就没了（概念库数据在 concepts.json）。
+        if (concepts.isNotEmpty() || removedConcepts.isNotEmpty()) {
+            Text(
+                "× 只从本篇移除标注，概念库不受影响；原文保留，可随时恢复。",
+                style = tokens.type.meta,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
             )
         }
         if (concepts.isEmpty()) {
@@ -640,10 +649,11 @@ internal fun NoteConceptPanel(
             }
         }
         Spacer(Modifier.height(8.dp))
-        BasicTextField(
+        // 评审 D-17：以前这里是一个裸 BasicTextField，没有底色/描边，看起来像一句说明文字；
+        // 换成和页头搜索框同一套 ChromeTextField，一眼能看出「这里能输入」。
+        ChromeTextField(
             value = input,
             onValueChange = { input = it },
-            singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
@@ -657,27 +667,12 @@ internal fun NoteConceptPanel(
                         false
                     }
                 },
-            textStyle = MaterialTheme.typography.labelMedium.merge(
-                TextStyle(color = MaterialTheme.colorScheme.onSurface),
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            decorationBox = { inner ->
-                Box {
-                    if (input.isEmpty()) {
-                        Text(
-                            "添加概念，回车确认",
-                            style = tokens.type.meta,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        )
-                    }
-                    inner()
-                }
-            },
+            placeholder = "＋ 添加概念，回车确认",
         )
     }
 }
 
-/** 「已删除 N」这一行：点一下展开/收起；刚删掉一个时闪一下亮色 `＋1`。 */
+/** 「已移除（仅本篇）N」这一行：点一下展开/收起；刚移除一个时闪一下亮色 `＋1`。 */
 @Composable
 private fun RemovedConceptHeader(
     count: Int,
@@ -694,7 +689,8 @@ private fun RemovedConceptHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            if (expanded) "已删除 ▾" else "已删除 ▸",
+            // 评审 D-16：这里是「本篇移除了标注」，不是「概念库删了」。
+            (if (expanded) "已移除（仅本篇）▾" else "已移除（仅本篇）▸") + " " + count,
             style = tokens.type.control,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -716,15 +712,10 @@ private fun RemovedConceptHeader(
             )
         }
         Spacer(Modifier.width(6.dp))
-        Text(
-            count.toString(),
-            style = tokens.type.caption,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-        )
     }
 }
 
-/** 已删除的概念：划掉灰显，点 ↩ 恢复（正文里重新出现一处标记）。 */
+/** 已移除（仅本篇）的概念：划掉灰显，点 ↩ 恢复（正文里重新出现一处标记）。 */
 @Composable
 private fun RemovedConceptChip(
     name: String,
@@ -1042,6 +1033,12 @@ internal fun KnowledgeSearchResults(
     zone: ZoneId,
     onOpenNote: (NoteSearchHit) -> Unit,
     onOpenConcept: (String) -> Unit,
+    /**
+     * 搜索结果行里的 ×（评审 D-14）：以前传的是空回调，× 是死按钮。
+     * 现在接页面的**同一套软删除**（`KnowledgeStore.trashNote` + 撤销条 + 二次确认），
+     * 不绕过回收站；null 时才不画 ×。
+     */
+    onDeleteNote: ((NoteSummary) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalTrellisTokens.current
@@ -1094,7 +1091,7 @@ internal fun KnowledgeSearchResults(
                     selected = hit.summary.id == selectedNoteId,
                     zone = zone,
                     onClick = { onOpenNote(hit) },
-                    onDelete = {},
+                    onDelete = onDeleteNote?.let { delete -> { delete(hit.summary) } },
                     metaOverride = hit.snippet,
                 )
             }

@@ -85,7 +85,9 @@ class SyncMessagesTest {
 
         val refused = assertNotNull(syncErrorHint("连接失败：Connection refused (Connection refused)"))
         assertTrue(refused.headline.contains("连不上"), refused.headline)
-        assertTrue(refused.nextStep.contains("服务器地址"), refused.nextStep)
+        assertTrue(refused.nextStep.contains("重试"), refused.nextStep)
+        // F-09：同步服务器地址是内置的、界面上改不了，文案不能再让用户去改地址。
+        assertFalse(refused.nextStep.contains("地址"), refused.nextStep)
         assertNull(refused.rawDetail)
     }
 

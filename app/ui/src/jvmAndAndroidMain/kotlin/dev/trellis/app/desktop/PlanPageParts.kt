@@ -38,12 +38,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -447,16 +452,58 @@ internal fun monthDayLabel(isoDay: String): String {
  * 地方（比如待复盘周），避免把 `2026-W44` 直接摆给用户看。
  */
 internal fun isoWeekRangeLabel(week: String): String {
-    val match = Regex("""^(\d{4})-W(\d{2})$""").find(week.trim()) ?: return week
+    val start = isoWeekMonday(week) ?: return week
+    return isoWeekDaySpan(start, start.plusDays(6))
+}
+
+/**
+ * 周号 → 那一周的周一；输入不是 `YYYY-Www` 时返回 null（调用点原样回退，不抛）。
+ *
+ * C-07 顺手抽出来：阶段区间、复盘周号都要把 ISO 周换算成人看的日期。
+ */
+private fun isoWeekMonday(week: String): LocalDate? {
+    val match = Regex("""^(\d{4})-W(\d{2})$""").find(week.trim()) ?: return null
     val year = match.groupValues[1].toInt()
     val number = match.groupValues[2].toInt()
     val jan4 = LocalDate.of(year, 1, 4)
     val week1Monday = jan4.with(java.time.temporal.WeekFields.ISO.dayOfWeek(), 1)
-    val start = week1Monday.plusWeeks((number - 1).toLong())
-    val end = start.plusDays(6)
-    return "%02d.%02d – %02d.%02d".format(
-        start.monthValue, start.dayOfMonth, end.monthValue, end.dayOfMonth,
-    )
+    return week1Monday.plusWeeks((number - 1).toLong())
+}
+
+/** 两个日期之间的人话区间：`11.16 – 11.22`（月日各补两位，跨年也能读）。 */
+private fun isoWeekDaySpan(start: LocalDate, end: LocalDate): String = "%02d.%02d – %02d.%02d".format(
+    start.monthValue, start.dayOfMonth, end.monthValue, end.dayOfMonth,
+)
+
+/**
+ * 阶段周区间的人话写法：起止都是 ISO 周号时写成 `11.16 – 12.21`；否则原样返回。
+ *
+ * C-07 阶段展开时要给「这个阶段覆盖哪几周」，直接露 `W44–W48` 跟页面其它地方对不上。
+ */
+internal fun isoWeekSpanLabel(startWeek: String?, endWeek: String?): String {
+    if (startWeek.isNullOrBlank() || endWeek.isNullOrBlank()) return ""
+    val start = isoWeekMonday(startWeek) ?: return startWeek + " – " + endWeek
+    val end = isoWeekMonday(endWeek)?.plusDays(6) ?: return startWeek + " – " + endWeek
+    return isoWeekDaySpan(start, end)
+}
+
+/**
+ * C-05：把 ISO 周号翻成「第 N 周（11.16 – 11.22）」。
+ *
+ * 周序号来自当前计划的周卡顺序（和刻度条上的「第 N 周」是同一份数据）；
+ * 周卡里没有这个周（例如复盘欠的是更早的周）时只给日期区间，绝不把 `2026-W44` 露给用户。
+ * 连周号都解析不了时原样返回，避免吞掉异常输入。
+ */
+internal fun planWeekHumanLabel(week: String, cards: List<PlanWeekCard>): String {
+    val trimmed = week.trim()
+    if (trimmed.isBlank()) return ""
+    val range = isoWeekRangeLabel(trimmed)
+    val index = cards.indexOfFirst { it.week == trimmed }
+    if (index >= 0) {
+        val ordinal = "第 " + (index + 1) + " 周"
+        return if (range == trimmed) ordinal else ordinal + "（" + range + "）"
+    }
+    return range
 }
 
 /** C-21：时长统一成「约 N 分钟」。 */
@@ -969,7 +1016,7 @@ private fun resourceKindLabel(kind: String): String = when (kind) {
 /**
  * 右侧阶段进度栏的显示开关：宽窗 + 有阶段才显示。
  *
- * 判据用**窗口宽度**，不是页面自己的 `maxWidth`：计划页被外壳限宽在 1120dp（再减左右各 20dp 内边距），
+ * 判据用**窗口宽度**，不是页面自己的 `maxWidth`：计划页是 flush 页（外壳不套 20dp），正文列自己限宽 1120dp（再减左右各 20dp 内边距），
  * 所以 1440pt 的窗口里页面最多只量到 1080dp，永远够不到 `TrellisBreakpoints.medium`——拿页面宽度判
  * 会连宽屏也不显示右栏（联调踩过）。窗口宽度在 PlanScreen 里用 `LocalWindowInfo` 取，和知识库页同一套。
  */
@@ -985,9 +1032,8 @@ private fun stageProgressLabel(stage: StageView): String {
         return stage.topics.count { it.complete }.toString() + "/" + stage.topics.size + " 主题"
     }
     if (stage.total > 0) return stage.done.toString() + "/" + stage.total
-    val start = stage.weekStart?.takeLast(2)?.trimStart('0') ?: return "—"
-    val end = stage.weekEnd?.takeLast(2)?.trimStart('0') ?: return "—"
-    return if (start == end) "W" + start else "W" + start + "–W" + end
+    // C-07：老计划没有主题/节点数时退回周区间，也写成日期（不再露 W44–W48）。
+    return isoWeekSpanLabel(stage.weekStart, stage.weekEnd).ifBlank { "—" }
 }
 
 /** 进度条跟着标签的口径走：有主题按主题比例，老计划按节点比例。 */
@@ -1001,78 +1047,192 @@ internal fun shouldShowStageRail(windowWidthDp: Float, stageCount: Int): Boolean
     windowWidthDp >= TrellisBreakpoints.medium && stageCount > 0
 
 /**
+ * C-07：右栏滚动条几何（纯函数，便于单测）。
+ *
+ * [startFraction] 是滑块顶部在轨道上的比例，[sizeFraction] 是滑块高度占轨道的比例；
+ * [visible] 为 false 时不画（内容没超出视口）。
+ */
+internal data class StageRailScrollBar(
+    val startFraction: Float,
+    val sizeFraction: Float,
+    val visible: Boolean,
+)
+
+/**
+ * C-07：把滚动状态换算成滚动条几何。
+ *
+ * [viewportPx] 是滚动区视口高度；Compose 的 `ScrollState.maxValue` 是「内容高 - 视口高」，
+ * 所以整条内容高 = viewport + max。max 为 0 表示不用滚，返回 [StageRailScrollBar.visible]=false。
+ */
+internal fun stageRailScrollBar(value: Int, max: Int, viewportPx: Float): StageRailScrollBar {
+    if (max <= 0 || viewportPx <= 0f) return StageRailScrollBar(0f, 1f, false)
+    val total = viewportPx + max
+    val size = (viewportPx / total).coerceIn(0.08f, 1f)
+    val progress = (value.toFloat() / max).coerceIn(0f, 1f)
+    return StageRailScrollBar(progress * (1f - size), size, true)
+}
+
+/** C-07：右栏滚动提示文案；不需要滚动时返回 null（不占位、不撒谎）。 */
+internal fun stageRailScrollHint(max: Int): String? =
+    if (max > 0) "↕ 可滚动" else null
+
+/**
  * 右侧阶段进度栏（宽屏才显示）：一列「阶段名 / 完成 M/N / 3dp 细进度条」，点一行跳到该阶段第一周。
  *
  * 为什么放右栏而不是塞进卡片：阶段是「整份计划的形状」，翻周时它要一直在——
  * 周卡只回答这一周，右栏回答「现在走到哪、后面还有几段」。
+ *
+ * C-07：原来整列一起滚，「阶段进度」标题和未滚到的阶段都随内容跑；阶段多时超出窗口高度
+ * 看得见的部分直接被裁，且没有任何「还能往下翻」的提示。现在拆成**固定标题 + 可滚列表 +
+ * 常显细滚动条**：verticalScroll 本身没被 heightIn/父容器吃掉（父 Row 有界），缺的是可见性。
+ * 标题默认最多两行（不再一行省略），点右侧 ▸ 展开看周区间与主题明细。
  */
 @Composable
 internal fun PlanStageRail(runtime: AppRuntime, modifier: Modifier = Modifier) {
     val tokens = LocalTrellisTokens.current
     val stages = runtime.planStages
     if (stages.isEmpty()) return
-    Column(
+    val scrollState = rememberScrollState()
+    // 视口高度只用来算滚动条滑块比例；0 时先不画滑块，量到后自然出现。
+    var viewportPx by remember { mutableStateOf(0f) }
+    // 一次只展开一个阶段：右栏只有 196dp，展开内容不该把整列撑成第二屏。
+    var expandedStageId by remember { mutableStateOf<String?>(null) }
+    val currentStageId = stages.firstOrNull { !it.complete }?.id ?: stages.lastOrNull()?.id
+    Row(
         modifier = modifier
             .width(196.dp)
             // A-22 页面侧：窄窗（< TrellisBreakpoints.medium）这一栏整个不显示（判据见 shouldShowStageRail）；
-            // 宽窗下阶段多的计划会把这列撑出屏幕，所以右栏整列可滚，但只滚这一条 196dp 的栏，
-            // 不跟着正文一起滚——阶段是「整份计划的形状」，翻周时要一直在。
-            .fillMaxHeight()
-            .verticalScroll(rememberScrollState())
             // flush 页把页面外层 20dp 内边距去掉了，右栏自己补回来，否则文字/进度条贴窗口右缘被裁。
+            .fillMaxHeight()
             .padding(start = tokens.space.m, top = 2.dp, end = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(tokens.space.m),
     ) {
-        Text(
-            "阶段进度",
-            style = tokens.type.meta,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val currentStageId = stages.firstOrNull { !it.complete }?.id ?: stages.lastOrNull()?.id
-        stages.forEach { stage ->
-            val selected = stage.covers(runtime.planSelectedWeek) ||
-                (stage.weekStart == null && stage.id == currentStageId)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(tokens.radius.control))
-                    .clickable {
-                        stageFirstPlanWeek(runtime, stage)?.let { runtime.selectPlanWeek(it) }
-                    }
-                    .padding(vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(tokens.space.xs),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "阶段进度",
+                    style = tokens.type.meta,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                // C-07：能滚的时候明说一句；不能滚就不写（不制造假提示）。
+                stageRailScrollHint(scrollState.maxValue)?.let { hint ->
                     Text(
-                        stage.name,
-                        style = tokens.type.control,
-                        color = if (selected) tokens.colors.ink else tokens.colors.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        stageProgressLabel(stage),
+                        hint,
                         style = tokens.type.caption,
-                        fontFamily = AppFonts.mono,
-                        color = if (selected) tokens.colors.accent else tokens.colors.ink3,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(tokens.colors.rule),
-                ) {
-                    val fraction = stageProgressFraction(stage)
-                    Box(
-                        Modifier
-                            .fillMaxWidth(fraction)
-                            .height(3.dp)
-                            .background(if (selected) tokens.colors.accent else tokens.colors.ink3),
+                        color = tokens.colors.ink3,
                     )
                 }
             }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .onSizeChanged { viewportPx = it.height.toFloat() }
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(tokens.space.m),
+            ) {
+                stages.forEach { stage ->
+                    val selected = stage.covers(runtime.planSelectedWeek) ||
+                        (stage.weekStart == null && stage.id == currentStageId)
+                    val expanded = expandedStageId == stage.id
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(tokens.radius.control))
+                            .clickable {
+                                stageFirstPlanWeek(runtime, stage)?.let { runtime.selectPlanWeek(it) }
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(tokens.space.xs),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                stage.name,
+                                style = tokens.type.control,
+                                color = if (selected) tokens.colors.ink else tokens.colors.ink2,
+                                // C-07：标题不再一行就省略；长名字给两行，展开时完整给。
+                                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                if (expanded) "▾" else "▸",
+                                style = tokens.type.caption,
+                                color = tokens.colors.ink3,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(tokens.radius.control))
+                                    .clickable { expandedStageId = if (expanded) null else stage.id }
+                                    .padding(start = 4.dp),
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                stageProgressLabel(stage),
+                                style = tokens.type.caption,
+                                fontFamily = AppFonts.mono,
+                                color = if (selected) tokens.colors.accent else tokens.colors.ink3,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(tokens.colors.rule),
+                        ) {
+                            val fraction = stageProgressFraction(stage)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(fraction)
+                                    .height(3.dp)
+                                    .background(if (selected) tokens.colors.accent else tokens.colors.ink3),
+                            )
+                        }
+                        if (expanded) {
+                            // 展开：周区间 + 阶段重点 + 主题清单（有主题才有这一行）。
+                            val span = isoWeekSpanLabel(stage.weekStart, stage.weekEnd)
+                            if (span.isNotBlank()) {
+                                Text("周次 · " + span, style = tokens.type.caption, color = tokens.colors.ink3)
+                            }
+                            if (stage.focus.isNotBlank()) {
+                                Text("重点 · " + stage.focus, style = tokens.type.caption, color = tokens.colors.ink3)
+                            }
+                            stage.topics.forEach { topic ->
+                                Text(
+                                    (if (topic.complete) "✓ " else "· ") + topic.name +
+                                        " " + topic.done + "/" + topic.total,
+                                    style = tokens.type.caption,
+                                    color = if (topic.complete) tokens.colors.ink3 else tokens.colors.ink2,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // C-07：常显细滚动条（内容超出视口才有）——「能滚」本身也要看得见。
+        val bar = stageRailScrollBar(scrollState.value, scrollState.maxValue, viewportPx)
+        if (bar.visible) {
+            Box(
+                Modifier
+                    .padding(start = 4.dp)
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .drawBehind {
+                        val radius = CornerRadius(1.5.dp.toPx())
+                        drawRoundRect(
+                            color = tokens.colors.rule.copy(alpha = 0.7f),
+                            size = Size(size.width, size.height),
+                            cornerRadius = radius,
+                        )
+                        val thumbHeight = size.height * bar.sizeFraction
+                        drawRoundRect(
+                            color = tokens.colors.ink3,
+                            topLeft = Offset(0f, size.height * bar.startFraction),
+                            size = Size(size.width, thumbHeight),
+                            cornerRadius = radius,
+                        )
+                    },
+            )
         }
     }
 }

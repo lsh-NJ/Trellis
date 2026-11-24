@@ -11,12 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.trellis.ui.DynamicCardStyle
 import dev.trellis.ui.ExtraColors
 import dev.trellis.ui.LocalAppFonts
@@ -103,62 +99,45 @@ internal fun AppTheme(
 }
 
 /**
- * 主题带来的排版参数：字族一律是界面字体，主题只决定整体缩放。
+ * A-09：M3 的 Typography 不再是「第二套字号表」，而是 [TrellisTokens.type] 的投影。
  *
- * 2026-11-06 批 2 定的规矩：中文界面不跟着主题换字族。Bento 那套等宽/窄体样片在中文里
- * 必然回退到系统字体，屏幕于是变成「中文系统字体 + 数字英文等宽」的混排；把 label 换成
- * 等宽只在纯英文界面里成立。等宽从此只留给**本来就该等宽**的地方——代码块、过程行、
- * 时间戳、计时器数字（那些地方直接写 [AppFonts.mono]），不再通过主题间接传染。
+ * 以前这里另抄了一份 label 表（labelLarge 13/20、labelMedium 12/18、labelSmall 12/18），
+ * 和 token 的 11/12/13 并存：同一个界面里两套字号系统，`labelMedium` 与 `labelSmall`
+ * 甚至数值相同（评审实测 11sp 用了 79 处），改一档字号要记得改两处，迟早漂。
+ * 现在每个 M3 角色都指向一个 token 角色 —— 存不存在 M3 这个名字，字号都只有一份来源。
  *
- * 不换具体字体文件 —— 字体是端上的资产，插件指定文件名在别的端上找不到，只会静默回退。
- * [ChromeStyle] 里的 label/title/display 字族字段保留给插件声明和后续组件套件，这里不消费。
+ * 映射原则：语义近的并过去，宁可让 M3 的老角色跟着降一档，也不新增字号。
+ *  - display* / headline* → stat（大读数：28/34/600/tnum）
+ *  - titleLarge → page（20/28）；titleMedium → title（16/24）；titleSmall → control（13/20/500）
+ *  - bodyLarge → read（16/28）；bodyMedium → body（14/22）；bodySmall → meta（12/18）
+ *  - labelLarge → control（13/20/500）；labelMedium / labelSmall → meta（12/18）
+ *    （R1 已把 labelSmall 从 11 提到 12；这里不能为了「角色唯一」又压回 11——caption 只留给注解）
  *
- * `labelSmall` 从 M3 的 11/16 提到 12/18：全应用 266 处挤在 11sp 是层级被压平的直接原因，
- * 11sp 留给真正的注解（`tokens.type.caption`）。
+ * tnum（A-26：会变的数字不抖）与 0 字距（中文标签不被拉丁字距撑开）都由 token 的
+ * `role()` 统一带上，这里不再重复写一份，也不会再漏。
+ *
+ * 主题仍然只决定整体缩放（[ChromeStyle.scale]），字族固定系统字体：
+ * 中文界面不跟着主题换字族（Bento 的窄体/等宽样片在中文里必然回退系统字体，
+ * 屏幕会变成「中文系统字体 + 数字英文等宽」的混排）。等宽只留给本来就该等宽的
+ * [TokenType.code]（代码、时间戳、计时器数字）。
  */
-private fun typographyFor(chrome: ChromeStyle): Typography {
-    val s = chrome.scale
-    fun TextStyle.ui(): TextStyle = copy(
-        fontFamily = FontFamily.Default,
-        fontSize = fontSize * s,
-        lineHeight = lineHeight * s,
-    )
-    val base = Typography()
+internal fun typographyFor(chrome: ChromeStyle): Typography {
+    val type = tokenType(chrome)
     return Typography(
-        displayLarge = base.displayLarge.ui(),
-        displayMedium = base.displayMedium.ui(),
-        displaySmall = base.displaySmall.ui(),
-        headlineLarge = base.headlineLarge.ui(),
-        headlineMedium = base.headlineMedium.ui(),
-        headlineSmall = base.headlineSmall.ui(),
-        titleLarge = base.titleLarge.ui(),
-        titleMedium = base.titleMedium.ui(),
-        titleSmall = base.titleSmall.ui(),
-        bodyLarge = base.bodyLarge.ui(),
-        bodyMedium = base.bodyMedium.ui(),
-        bodySmall = base.bodySmall.ui(),
-        labelLarge = base.labelLarge.copy(
-            fontFamily = FontFamily.Default,
-            fontSize = 13.sp * s,
-            lineHeight = 20.sp * s,
-            fontWeight = FontWeight.Medium,
-            // A-26：M3 的 label 默认带 0.1–0.5sp 拉丁字距，中文标签（「待办」「未完成」）
-            // 会因此看起来字与字之间被撑开。中文 label 显式归零；数字/英文走 tnum。
-            letterSpacing = 0.sp,
-        ),
-        labelMedium = base.labelMedium.copy(
-            fontFamily = FontFamily.Default,
-            fontSize = 12.sp * s,
-            lineHeight = 18.sp * s,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.sp,
-        ),
-        labelSmall = base.labelSmall.copy(
-            fontFamily = FontFamily.Default,
-            fontSize = 12.sp * s,
-            lineHeight = 18.sp * s,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.sp,
-        ),
+        displayLarge = type.stat,
+        displayMedium = type.stat,
+        displaySmall = type.stat,
+        headlineLarge = type.stat,
+        headlineMedium = type.stat,
+        headlineSmall = type.stat,
+        titleLarge = type.page,
+        titleMedium = type.title,
+        titleSmall = type.control,
+        bodyLarge = type.read,
+        bodyMedium = type.body,
+        bodySmall = type.meta,
+        labelLarge = type.control,
+        labelMedium = type.meta,
+        labelSmall = type.meta,
     )
 }
