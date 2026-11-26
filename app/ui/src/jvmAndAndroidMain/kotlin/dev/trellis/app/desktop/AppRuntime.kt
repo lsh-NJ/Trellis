@@ -4134,11 +4134,12 @@ class AppRuntime private constructor() {
             } else {
                 screenTools.guidance
             }
+            val treePlanTools = if (planTreeEnabled) TreePlanTools(this) else null
             val allTools = tools.all + screenToolList + layoutTools.all + styleTools.all +
                 workflowTools.all + bilibiliTools.all + taskTools.all +
-                planEditTools.all + planWorkflow.all +
+                (if (treePlanTools != null) treePlanTools.all else planEditTools.all + planWorkflow.all) +
                 diagnosticsTools.all + memoryTools.all +
-                goalTools.all
+                (if (treePlanTools != null) emptyList() else goalTools.all)
             val memorySection = memoryBlock()
             // 常驻扩容说明：普通会话和普通管家对话都能主动读现状/提建议；
             // 真正写计划仍然要用户拍板，见 ProactivePrompt 的边界。
@@ -4180,12 +4181,15 @@ class AppRuntime private constructor() {
                 "\n\n" + layoutTools.guidance + "\n\n" + styleTools.guidance +
                 "\n\n" + workflowTools.guidance + "\n\n" + bilibiliTools.guidance +
                 "\n\n" + taskTools.guidance +
-                "\n\n" + planEditTools.guidance +
+                "\n\n" + (treePlanTools?.guidance ?: planEditTools.guidance) +
                 "\n\n" + diagnosticsTools.guidance + "\n\n" + memoryTools.guidance +
-                "\n\n" + goalTools.guidance + "\n\n" + expandGuidance
+                (if (treePlanTools != null) "" else "\n\n" + goalTools.guidance) +
+                "\n\n" + expandGuidance
             // 跨会话记忆块只随记忆内容变化，接在 guidance 最末尾：两条路径（普通 / 管家）
             // 都用同一份 promptGuidance，静态前缀逐字节稳定，前缀缓存只从记忆块开始失效。
             val promptGuidance = if (memorySection.isBlank()) guidance else guidance + "\n\n" + memorySection
+            // 新计划模块不接旧「计划工作流 / 周排 / 阶段 / 复盘」分段门禁，工具表已经换成 TreePlanTools。
+            if (planTreeEnabled) return ChatRig(catalog, tools, allTools, promptGuidance)
             // 计划工作流转接：有一段流程正等用户确认时，这一轮只给它这段流程该用的手。
             // 不靠提示词自觉 —— 能改计划的其他工具这一轮一个都不装，模型想绕也绕不过去。
             // 先把失效流程（计划被删、草稿没了）取消掉，别让它们卡住新的 start。
@@ -6409,12 +6413,12 @@ class AppRuntime private constructor() {
         }
     }
 
-    suspend fun saveTreePlanDoc(markdown: String): Boolean {
-        val planId = treePlanFocusId ?: return false
+    suspend fun saveTreePlanDoc(markdown: String, planIdArg: TreePlanId? = null): Boolean {
+        val planId = planIdArg ?: treePlanFocusId ?: return false
         if (!this::treePlanDocStore.isInitialized) return false
         return try {
             treePlanDocStore.write(planId, markdown)
-            treePlanDoc = markdown
+            if (planId == treePlanFocusId) treePlanDoc = markdown
             treePlanMessage = "计划文档已保存"
             true
         } catch (e: Exception) {

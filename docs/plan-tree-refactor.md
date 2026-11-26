@@ -1,6 +1,6 @@
 # 计划模块重构：主题 + 行动
 
-> 状态：**Step 5 · 里程碑/文档/工作记录已完成**（2026-11-26）
+> 状态：**Step 6 · Agent 工具已完成**（2026-11-26）
 > 目标：把现有「学习计划（阶段 / 周 / occurrence / 复盘）」替换为「计划 → 主题 → 行动」模块。
 > 产品参考：`docs/design/plan-module-mvp.html`（只看信息架构；视觉走现行 UI 规范）。
 
@@ -105,10 +105,11 @@
 - 计时：新计划节点用 `TreeTimerTarget` 接 FocusTimer，结束时写 `TreeWorkSource.TIMER` 工作记录；不自动勾行动，不碰旧 occurrence/session。
 - 截图：[plan-tree-details.png](design/refactor/plan-tree-details.png)。
 
-### Step 6 · Agent 与新模块
-- 新工具：读计划树、读/写计划文档、创建主题/行动/里程碑（写操作要确认）。
-- 停用旧周排/阶段/复盘工具；更新 Manager/Steward 提示词。
-- 测试：建计划 → 写文档 → 依据文档建主题/行动。
+### Step 6 · Agent 与新模块（已完成）
+- 新增 `TreePlanTools`：`read_tree_plan`、`write_tree_plan_doc`、`create_tree_theme`、`create_tree_action`、`create_tree_milestone`。
+- 写操作一律 `confirmed=true` 闸门；读树输出计划/主题/行动/里程碑/工作记录/计划文档。
+- `planTreeEnabled` 时：旧 `planEditTools` / `planWorkflow` / `goalTools` 不再注册，旧计划流程分段门禁直接绕过；关闭时旧工具表原样保留。
+- 直接工具测试：读空计划 → 写文档确认闸门 → 建主题/行动/里程碑 → 读回验证。
 
 ### Step 7 · 切换与缺口处理
 - 开关默认切到新页；旧页保留只读回退一个版本。
