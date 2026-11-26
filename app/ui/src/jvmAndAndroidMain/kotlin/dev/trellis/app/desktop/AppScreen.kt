@@ -617,7 +617,7 @@ private fun NavRailItem(runtime: AppRuntime, nav: NavColors, tab: Int) {
 private fun TabContent(runtime: AppRuntime, modifier: Modifier) {
     when (runtime.currentTab) {
         TAB_TASKS -> TasksTab(runtime, modifier)
-        TAB_PLAN -> PlanScreen(runtime, modifier)
+        TAB_PLAN -> if (runtime.planTreeEnabled) TreePlanScreen(runtime, modifier) else PlanScreen(runtime, modifier)
         TAB_KNOWLEDGE -> KnowledgeScreen(runtime, modifier)
         TAB_PRACTICE -> PracticeScreen(runtime, modifier)
         TAB_GOALS -> GoalScreen(runtime, modifier)

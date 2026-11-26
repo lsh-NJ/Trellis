@@ -1,6 +1,6 @@
 # 计划模块重构：主题 + 行动
 
-> 状态：**Step 2 · AppRuntime 接入已完成**（2026-11-26）
+> 状态：**Step 3 · 新计划页骨架已完成**（2026-11-26）
 > 目标：把现有「学习计划（阶段 / 周 / occurrence / 复盘）」替换为「计划 → 主题 → 行动」模块。
 > 产品参考：`docs/design/plan-module-mvp.html`（只看信息架构；视觉走现行 UI 规范）。
 
@@ -85,10 +85,11 @@
 - 手动补记 work log 已接；FocusTimer 的目标类型迁移放到节点行做出来之后（Step 4/5），避免没有节点 UI 时先写死一套临时 target。
 - 产出：`TreePlanRuntimeTest`（3 组）+ 编译。
 
-### Step 3 · 新计划页骨架
-- 新 `PlanTreeScreen`：计划列表、页头（名称/目标/归档）、新建、空态、计划文档入口。
-- 先只做「选计划 + 空态 + 新建」，不接树。
-- 截图：默认、空态、窄窗。
+### Step 3 · 新计划页骨架（已完成）
+- 新 `TreePlanScreen`：计划列表、页头（名称/目标/归档/恢复）、新建计划、空态、概览和空主题卡。
+- `TRELLIS_PLAN_TREE=1` 时 `TAB_PLAN` 走新页；关闭时仍走旧 `PlanScreen`。
+- 计划文档入口因文档存储尚未接，放到 Step 5 和文档一起做。
+- 截图：[plan-tree-skeleton.png](design/refactor/plan-tree-skeleton.png)、[plan-tree-empty.png](design/refactor/plan-tree-empty.png)。
 
 ### Step 4 · 主题 / 行动树
 - 计划根 → 主题（可嵌套）→ 行动（叶子）。

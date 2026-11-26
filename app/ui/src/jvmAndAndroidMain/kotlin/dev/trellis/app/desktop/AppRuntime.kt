@@ -6299,6 +6299,7 @@ class AppRuntime private constructor() {
     }
 
     suspend fun selectTreePlan(planId: TreePlanId?) {
+        treePlanMessage = null
         treePlanFocusId = planId
         refreshTreePlans()
     }
