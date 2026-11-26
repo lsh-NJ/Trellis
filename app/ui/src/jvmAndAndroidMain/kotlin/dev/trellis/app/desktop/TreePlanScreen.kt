@@ -1,5 +1,6 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,16 +34,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.trellis.domain.plan.tree.PlanNodeKind
+import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeAction
 import dev.trellis.domain.plan.tree.TreePlanId
 import dev.trellis.domain.plan.tree.TreePlanSnapshot
+import dev.trellis.domain.plan.tree.TreeMilestone
 import dev.trellis.domain.plan.tree.TreePlanSummary
 import dev.trellis.domain.plan.tree.TreeTheme
 import dev.trellis.domain.plan.tree.TreeThemeId
+import dev.trellis.domain.plan.tree.TreeWorkLog
+import dev.trellis.domain.plan.tree.TreeWorkSource
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.launch
 
 /**
@@ -55,6 +66,9 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
     var showCreate by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
     var addKind by remember { mutableStateOf<TreePlanAddKind?>(null) }
+    var showMilestone by remember { mutableStateOf(false) }
+    var showWorkLog by remember { mutableStateOf(false) }
+    var showDocEditor by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { runtime.refreshTreePlans() }
 
@@ -74,6 +88,9 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                 onArchive = { id, archived -> scope.launch { runtime.setTreePlanArchived(id, archived) } },
                 onAddTheme = { addKind = TreePlanAddKind.Theme },
                 onAddAction = { addKind = TreePlanAddKind.Action },
+                onEditDoc = { showDocEditor = true },
+                onAddMilestone = { showMilestone = true },
+                onAddWorkLog = { showWorkLog = true },
             )
         }
     }
@@ -92,6 +109,26 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
             snapshot = dialogSnapshot,
             kind = dialogKind,
             onDismiss = { addKind = null },
+        )
+    }
+    if (showDocEditor && dialogSnapshot != null) {
+        TreePlanDocDialog(
+            runtime = runtime,
+            onDismiss = { showDocEditor = false },
+        )
+    }
+    if (showMilestone && dialogSnapshot != null) {
+        TreePlanMilestoneDialog(
+            runtime = runtime,
+            planId = dialogSnapshot.plan.id,
+            onDismiss = { showMilestone = false },
+        )
+    }
+    if (showWorkLog && dialogSnapshot != null) {
+        TreePlanWorkDialog(
+            runtime = runtime,
+            planId = dialogSnapshot.plan.id,
+            onDismiss = { showWorkLog = false },
         )
     }
 }
@@ -255,6 +292,9 @@ private fun TreePlanMain(
     onArchive: (TreePlanId, Boolean) -> Unit,
     onAddTheme: () -> Unit,
     onAddAction: () -> Unit,
+    onEditDoc: () -> Unit,
+    onAddMilestone: () -> Unit,
+    onAddWorkLog: () -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     val scope = rememberCoroutineScope()
@@ -353,8 +393,63 @@ private fun TreePlanMain(
                                 scope.launch { runtime.setTreeActionDone(action.id, !action.done) }
                             }
                         },
+                        onStartTimer = { action ->
+                            if (!plan.isArchived) {
+                                runtime.openTreeActionTimer(
+                                    planId = plan.id,
+                                    node = PlanNodeRef(PlanNodeKind.ACTION, action.id.value),
+                                    title = action.title,
+                                )
+                            }
+                        },
                     )
                 }
+                item {
+                    ChromeSectionHeader("计划文档") {
+                        TrellisButton(
+                            label = "编辑",
+                            onClick = onEditDoc,
+                            kind = TrellisButtonKind.Solid,
+                            enabled = !plan.isArchived,
+                            height = 30.dp,
+                        )
+                    }
+                }
+                item { TreePlanDocCard(doc = runtime.treePlanDoc) }
+                item {
+                    ChromeSectionHeader("里程碑") {
+                        TrellisButton(
+                            label = "＋ 里程碑",
+                            onClick = onAddMilestone,
+                            kind = TrellisButtonKind.Tonal,
+                            enabled = !plan.isArchived,
+                            height = 30.dp,
+                        )
+                    }
+                }
+                item {
+                    TreePlanMilestonesCard(
+                        milestones = snapshot.milestones,
+                        archived = plan.isArchived,
+                        onToggle = { milestone ->
+                            if (!plan.isArchived) {
+                                scope.launch { runtime.setTreeMilestoneDone(milestone.id, !milestone.done) }
+                            }
+                        },
+                    )
+                }
+                item {
+                    ChromeSectionHeader("工作记录") {
+                        TrellisButton(
+                            label = "补记",
+                            onClick = onAddWorkLog,
+                            kind = TrellisButtonKind.Solid,
+                            enabled = !plan.isArchived,
+                            height = 30.dp,
+                        )
+                    }
+                }
+                item { TreePlanWorkLogCard(workLogs = snapshot.workLogs) }
             }
         }
     }
@@ -457,6 +552,7 @@ private fun TreePlanTree(
     collapsed: Set<String>,
     onToggleTheme: (String) -> Unit,
     onToggleAction: (TreeAction) -> Unit,
+    onStartTimer: (TreeAction) -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     val themesByParent = snapshot.themes.groupBy { it.parentId }
@@ -488,6 +584,7 @@ private fun TreePlanTree(
                         collapsed = collapsed,
                         onToggleTheme = onToggleTheme,
                         onToggleAction = onToggleAction,
+                        onStartTimer = onStartTimer,
                     )
                 }
                 actionsByParent[null].orEmpty().forEach { action ->
@@ -496,6 +593,7 @@ private fun TreePlanTree(
                         depth = 0,
                         archived = archived,
                         onToggle = { onToggleAction(action) },
+                        onStartTimer = { onStartTimer(action) },
                     )
                 }
             }
@@ -513,6 +611,7 @@ private fun TreePlanThemeBranch(
     collapsed: Set<String>,
     onToggleTheme: (String) -> Unit,
     onToggleAction: (TreeAction) -> Unit,
+    onStartTimer: (TreeAction) -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     val expanded = theme.id.value !in collapsed
@@ -560,6 +659,7 @@ private fun TreePlanThemeBranch(
                 collapsed = collapsed,
                 onToggleTheme = onToggleTheme,
                 onToggleAction = onToggleAction,
+                onStartTimer = onStartTimer,
             )
         }
         actionsByParent[theme.id].orEmpty().forEach { action ->
@@ -568,6 +668,7 @@ private fun TreePlanThemeBranch(
                 depth = depth + 1,
                 archived = archived,
                 onToggle = { onToggleAction(action) },
+                onStartTimer = { onStartTimer(action) },
             )
         }
     }
@@ -579,6 +680,7 @@ private fun TreePlanActionRow(
     depth: Int,
     archived: Boolean,
     onToggle: () -> Unit,
+    onStartTimer: () -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     Row(
@@ -607,6 +709,18 @@ private fun TreePlanActionRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (!archived && !action.done) {
+            Spacer(Modifier.width(tokens.space.s))
+            Text(
+                "计时",
+                style = tokens.type.meta,
+                color = tokens.colors.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(tokens.radius.pill))
+                    .clickable(onClick = onStartTimer)
+                    .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
+            )
+        }
         if (action.done) {
             Spacer(Modifier.width(tokens.space.s))
             Text("完成", style = tokens.type.meta, color = tokens.colors.ink3)
@@ -627,6 +741,359 @@ private fun treeThemeStats(
         total += childTotal
     }
     return done to total
+}
+
+@Composable
+private fun TreePlanDocCard(doc: String?) {
+    val tokens = LocalTrellisTokens.current
+    TrellisCardGroup {
+        Column(
+            modifier = Modifier.padding(horizontal = tokens.space.xl, vertical = tokens.space.l),
+            verticalArrangement = Arrangement.spacedBy(tokens.space.s),
+        ) {
+            if (doc.isNullOrBlank()) {
+                Text("还没有计划文档", style = tokens.type.control, color = tokens.colors.ink)
+                Text(
+                    "Agent 会依据这份文档建主题和行动；你也可以先写下目标、验收和想学的范围。",
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
+                )
+            } else {
+                val preview = doc.lineSequence().take(8).joinToString("\n")
+                MarkdownText(
+                    text = preview,
+                    bodyStyle = tokens.type.body,
+                    selectable = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreePlanMilestonesCard(
+    milestones: List<TreeMilestone>,
+    archived: Boolean,
+    onToggle: (TreeMilestone) -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    TrellisCardGroup {
+        Column(
+            modifier = Modifier.padding(horizontal = tokens.space.l, vertical = tokens.space.s),
+            verticalArrangement = Arrangement.spacedBy(tokens.space.xs),
+        ) {
+            if (milestones.isEmpty()) {
+                Text(
+                    "还没有里程碑。它只是更粗的勾选标记，不设日期，也不驱动计划状态。",
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
+                    modifier = Modifier.padding(horizontal = tokens.space.s, vertical = tokens.space.s),
+                )
+            } else {
+                milestones.forEach { milestone ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = tokens.space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChromeCheckbox(
+                            checked = milestone.done,
+                            onCheckedChange = { onToggle(milestone) },
+                            enabled = !archived,
+                        )
+                        Spacer(Modifier.width(tokens.space.s))
+                        Text(
+                            milestone.title,
+                            style = tokens.type.control,
+                            color = if (milestone.done) tokens.colors.ink3 else tokens.colors.ink,
+                            textDecoration = if (milestone.done) TextDecoration.LineThrough else null,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (milestone.done) {
+                            Text("完成", style = tokens.type.meta, color = tokens.colors.ink3)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreePlanWorkLogCard(workLogs: List<TreeWorkLog>) {
+    val tokens = LocalTrellisTokens.current
+    TrellisCardGroup {
+        Column(
+            modifier = Modifier.padding(horizontal = tokens.space.l, vertical = tokens.space.s),
+            verticalArrangement = Arrangement.spacedBy(tokens.space.xs),
+        ) {
+            if (workLogs.isEmpty()) {
+                Text(
+                    "还没有记录时间。时间只负责记录投入，不会改变计划或行动的完成状态。",
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
+                    modifier = Modifier.padding(horizontal = tokens.space.s, vertical = tokens.space.s),
+                )
+            } else {
+                workLogs.take(6).forEach { log ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            treeMinutesLabel(log.minutes),
+                            style = tokens.type.control,
+                            color = tokens.colors.ink,
+                            modifier = Modifier.width(90.dp),
+                        )
+                        Text(
+                            log.note.ifBlank { treeWorkSourceLabel(log) },
+                            style = tokens.type.meta,
+                            color = tokens.colors.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            treeLogDateLabel(log.loggedAt),
+                            style = tokens.type.meta,
+                            color = tokens.colors.ink3,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreePlanDocDialog(runtime: AppRuntime, onDismiss: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    var text by remember { mutableStateOf(runtime.treePlanDoc.orEmpty()) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        containerColor = tokens.colors.surfaceRaised,
+        shape = RoundedCornerShape(tokens.radius.overlay),
+        title = {
+            Text("计划文档", style = tokens.type.title, color = tokens.colors.ink)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
+                Text(
+                    "Agent 依据这份文档建主题和行动；不确定的地方写清目标与验收即可。",
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
+                )
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it; error = null },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)
+                        .clip(RoundedCornerShape(tokens.radius.card))
+                        .background(tokens.colors.surface)
+                        .padding(tokens.space.m),
+                    textStyle = tokens.type.body.merge(TextStyle(color = tokens.colors.ink)),
+                    cursorBrush = SolidColor(tokens.colors.accent),
+                    decorationBox = { inner ->
+                        if (text.isEmpty()) {
+                            Text(
+                                "用 Markdown 写计划文档…",
+                                style = tokens.type.meta,
+                                color = tokens.colors.ink3,
+                            )
+                        }
+                        inner()
+                    },
+                )
+                error?.let {
+                    Text(it, style = tokens.type.meta, color = tokens.colors.danger)
+                }
+            }
+        },
+        confirmButton = {
+            TrellisButton(
+                label = if (saving) "保存中…" else "保存",
+                onClick = {
+                    if (saving) return@TrellisButton
+                    saving = true
+                    scope.launch {
+                        val ok = runtime.saveTreePlanDoc(text)
+                        saving = false
+                        if (ok) onDismiss() else error = runtime.treePlanMessage ?: "保存失败"
+                    }
+                },
+                kind = TrellisButtonKind.Primary,
+                enabled = !saving,
+                height = 32.dp,
+            )
+        },
+        dismissButton = {
+            TrellisButton(
+                label = "取消",
+                onClick = { if (!saving) onDismiss() },
+                kind = TrellisButtonKind.Ghost,
+                enabled = !saving,
+                height = 32.dp,
+            )
+        },
+    )
+}
+
+@Composable
+private fun TreePlanMilestoneDialog(runtime: AppRuntime, planId: TreePlanId, onDismiss: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    var title by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        containerColor = tokens.colors.surfaceRaised,
+        shape = RoundedCornerShape(tokens.radius.overlay),
+        title = {
+            Text("添加里程碑", style = tokens.type.title, color = tokens.colors.ink)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
+                Text(
+                    "里程碑代替阶段：只勾选，不设日期，也不改变计划状态。",
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
+                )
+                ChromeTextField(
+                    value = title,
+                    onValueChange = { title = it; error = null },
+                    placeholder = "例如：能独立写出最短路三种解法",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Text(it, style = tokens.type.meta, color = tokens.colors.danger)
+                }
+            }
+        },
+        confirmButton = {
+            TrellisButton(
+                label = if (saving) "添加中…" else "添加",
+                onClick = {
+                    if (saving) return@TrellisButton
+                    saving = true
+                    scope.launch {
+                        val id = runtime.createTreeMilestone(planId, title)
+                        saving = false
+                        if (id != null) onDismiss() else error = runtime.treePlanMessage ?: "添加失败"
+                    }
+                },
+                kind = TrellisButtonKind.Primary,
+                enabled = title.trim().isNotEmpty() && !saving,
+                height = 32.dp,
+            )
+        },
+        dismissButton = {
+            TrellisButton(
+                label = "取消",
+                onClick = { if (!saving) onDismiss() },
+                kind = TrellisButtonKind.Ghost,
+                enabled = !saving,
+                height = 32.dp,
+            )
+        },
+    )
+}
+
+@Composable
+private fun TreePlanWorkDialog(runtime: AppRuntime, planId: TreePlanId, onDismiss: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    var minutesText by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        containerColor = tokens.colors.surfaceRaised,
+        shape = RoundedCornerShape(tokens.radius.overlay),
+        title = {
+            Text("补记工作记录", style = tokens.type.title, color = tokens.colors.ink)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
+                Text(
+                    "记到整份计划；只记录投入，不勾行动。",
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
+                )
+                ChromeTextField(
+                    value = minutesText,
+                    onValueChange = { minutesText = it.filter { ch -> ch.isDigit() }; error = null },
+                    placeholder = "分钟数",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ChromeTextField(
+                    value = note,
+                    onValueChange = { note = it; error = null },
+                    placeholder = "备注（可空）",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Text(it, style = tokens.type.meta, color = tokens.colors.danger)
+                }
+            }
+        },
+        confirmButton = {
+            TrellisButton(
+                label = if (saving) "记录中…" else "记录",
+                onClick = {
+                    if (saving) return@TrellisButton
+                    val minutes = minutesText.toIntOrNull()
+                    if (minutes == null || minutes <= 0) {
+                        error = "分钟数要大于 0"
+                        return@TrellisButton
+                    }
+                    saving = true
+                    scope.launch {
+                        val ok = runtime.addTreePlanWorkLog(
+                            planId = planId,
+                            node = null,
+                            minutes = minutes,
+                            source = TreeWorkSource.MANUAL,
+                            note = note,
+                        )
+                        saving = false
+                        if (ok) onDismiss() else error = runtime.treePlanMessage ?: "记录失败"
+                    }
+                },
+                kind = TrellisButtonKind.Primary,
+                enabled = minutesText.isNotBlank() && !saving,
+                height = 32.dp,
+            )
+        },
+        dismissButton = {
+            TrellisButton(
+                label = "取消",
+                onClick = { if (!saving) onDismiss() },
+                kind = TrellisButtonKind.Ghost,
+                enabled = !saving,
+                height = 32.dp,
+            )
+        },
+    )
+}
+
+private fun treeWorkSourceLabel(log: TreeWorkLog): String = when (log.source) {
+    TreeWorkSource.TIMER -> "计时"
+    TreeWorkSource.MANUAL -> "补记"
+    TreeWorkSource.SYSTEM -> "系统"
+}
+
+private fun treeLogDateLabel(ms: Long): String {
+    val date = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
+    return date.monthValue.toString() + "月" + date.dayOfMonth + "日"
 }
 
 @Composable

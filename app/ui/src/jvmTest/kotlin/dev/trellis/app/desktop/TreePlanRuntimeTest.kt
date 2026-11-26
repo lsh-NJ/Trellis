@@ -1,5 +1,7 @@
 package dev.trellis.app.desktop
 
+import dev.trellis.domain.plan.tree.PlanNodeKind
+import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeWorkSource
 import java.io.File
 import java.nio.file.Files
@@ -93,6 +95,54 @@ class TreePlanRuntimeTest {
             assertTrue(runtime.treePlanSnapshot?.summary?.doneActionCount == 1)
             assertTrue(runtime.setTreeActionDone(actionId, false))
             assertTrue(runtime.treePlanSnapshot?.summary?.doneActionCount == 0)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+
+    @Test
+    fun savesPlanDocAddsMilestoneAndWorkLog() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = assertNotNull(runtime.createTreePlan("文档"))
+            assertTrue(runtime.saveTreePlanDoc("# 目标\n\n- 一条"))
+            assertEquals("# 目标\n\n- 一条", runtime.treePlanDoc)
+
+            val milestone = assertNotNull(runtime.createTreeMilestone(planId, "第一个里程碑"))
+            assertTrue(runtime.setTreeMilestoneDone(milestone, true))
+            assertEquals(1, runtime.treePlanSnapshot?.summary?.doneMilestoneCount)
+
+            assertTrue(runtime.addTreePlanWorkLog(planId, null, 30, TreeWorkSource.MANUAL, "补记"))
+            assertEquals(30, runtime.treePlanSnapshot?.summary?.loggedMinutes)
+            assertEquals("补记", runtime.treePlanSnapshot?.workLogs?.single()?.note)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+
+    @Test
+    fun timerOnTreeActionWritesTimerWorkLog() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = assertNotNull(runtime.createTreePlan("计时"))
+            val themeId = assertNotNull(runtime.createTreeTheme(planId, null, "主题"))
+            val actionId = assertNotNull(runtime.createTreeAction(planId, themeId, "读一章"))
+            runtime.openTreeActionTimer(
+                planId = planId,
+                node = PlanNodeRef(PlanNodeKind.ACTION, actionId.value),
+                title = "读一章",
+            )
+            assertTrue(runtime.timerOnPlanNode)
+            runtime.startTimer()
+            runtime.timerTick(90)
+            runtime.stopTimerAndLog()
+
+            val log = assertNotNull(runtime.treePlanSnapshot?.workLogs?.singleOrNull())
+            assertEquals(TreeWorkSource.TIMER, log.source)
+            assertTrue(log.minutes >= 1)
+            assertFalse(runtime.timerVisible)
         } finally {
             runtime.shutdown()
         }

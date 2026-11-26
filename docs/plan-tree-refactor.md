@@ -1,6 +1,6 @@
 # 计划模块重构：主题 + 行动
 
-> 状态：**Step 4 · 主题/行动树已完成**（2026-11-26）
+> 状态：**Step 5 · 里程碑/文档/工作记录已完成**（2026-11-26）
 > 目标：把现有「学习计划（阶段 / 周 / occurrence / 复盘）」替换为「计划 → 主题 → 行动」模块。
 > 产品参考：`docs/design/plan-module-mvp.html`（只看信息架构；视觉走现行 UI 规范）。
 
@@ -98,11 +98,12 @@
 - 运行时新增 `createTreeTheme` / `createTreeAction` / `setTreeActionDone`。
 - 截图：[plan-tree-nodes.png](design/refactor/plan-tree-nodes.png)。
 
-### Step 5 · 里程碑 / 文档 / 工作记录
-- 里程碑卡 + 新增/勾选；不改变计划状态。
-- 计划文档卡/浮层 + 固定 home；Agent 依据文案。
-- 计时/补记/汇总；今日/本周。
-- 截图：三张状态图。
+### Step 5 · 里程碑 / 文档 / 工作记录（已完成）
+- 计划文档：`TreePlanDocStore` 写 `knowledge/plan-docs/<planId>/总览.md`；卡片预览 + Markdown 编辑器，运行时 `saveTreePlanDoc`。
+- 里程碑：新增/勾选/取消；不改变计划状态；运行时 `createTreeMilestone` / `setTreeMilestoneDone`。
+- 工作记录：补记分钟数 + 备注，列表显示最近记录；运行时 `addTreePlanWorkLog`。
+- 计时：新计划节点用 `TreeTimerTarget` 接 FocusTimer，结束时写 `TreeWorkSource.TIMER` 工作记录；不自动勾行动，不碰旧 occurrence/session。
+- 截图：[plan-tree-details.png](design/refactor/plan-tree-details.png)。
 
 ### Step 6 · Agent 与新模块
 - 新工具：读计划树、读/写计划文档、创建主题/行动/里程碑（写操作要确认）。

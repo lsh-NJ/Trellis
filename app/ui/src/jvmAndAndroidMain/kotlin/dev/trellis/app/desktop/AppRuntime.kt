@@ -58,6 +58,7 @@ import dev.trellis.domain.plan.UnitProgress
 import dev.trellis.domain.plan.WeekDay
 import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeActionId
+import dev.trellis.domain.plan.tree.TreeMilestoneId
 import dev.trellis.domain.plan.tree.TreePlanId
 import dev.trellis.domain.plan.tree.TreeThemeId
 import dev.trellis.domain.plan.tree.TreePlanService
@@ -65,6 +66,7 @@ import dev.trellis.domain.plan.tree.TreePlanSnapshot
 import dev.trellis.domain.plan.tree.TreePlanSummary
 import dev.trellis.domain.plan.tree.TreeWorkSource
 import dev.trellis.feature.learning.LearningPlanStore
+import dev.trellis.feature.plan.tree.TreePlanDocStore
 import dev.trellis.feature.plan.tree.openSqliteTreePlanService
 import dev.trellis.feature.learning.PlanDocStore
 import dev.trellis.feature.learning.PlanWorkflowStore
@@ -675,6 +677,10 @@ class AppRuntime private constructor() {
     internal var timerNodeTarget by mutableStateOf<TimerNodeTarget?>(null)
         private set
 
+    /** 新计划模块的计时目标；和旧 [timerNodeTarget] 互斥。 */
+    internal var treeTimerTarget by mutableStateOf<TreeTimerTarget?>(null)
+        private set
+
     /** 节点计时开着的那段 session；正式点「开始」才创建，收掉就置空。 */
     internal var timerSessionId by mutableStateOf<String?>(null)
         private set
@@ -699,7 +705,7 @@ class AppRuntime private constructor() {
 
     /** 现在计的是计划节点（不是待办任务）：小窗据此把「直接记 25 分钟」藏起来。 */
     val timerOnPlanNode: Boolean
-        get() = timerNodeTarget != null
+        get() = timerNodeTarget != null || treeTimerTarget != null
 
     /** 已经开过表（或跑过）——这时不再允许切换模式/改分钟数，免得把进行中的计时改乱。 */
     val timerStarted: Boolean
@@ -714,7 +720,7 @@ class AppRuntime private constructor() {
      * 什么都不重置；想换目标得先「结束并记入」或「关闭」上一段。
      */
     private fun keepExistingTimer(): Boolean {
-        val attached = timerNodeTarget != null || timerTaskId != null
+        val attached = timerNodeTarget != null || treeTimerTarget != null || timerTaskId != null
         if (timerOpenVerdict(timerVisible, timerStarted, attached) != TimerOpenVerdict.KeepExisting) return false
         timerVisible = true
         val title = timerTaskTitle.ifBlank { "上一段计时" }
@@ -730,6 +736,7 @@ class AppRuntime private constructor() {
         timerClosePromptVisible = false
         timerRunningBeforeClosePrompt = false
         timerNodeTarget = null
+        treeTimerTarget = null
         timerTaskId = task.id
         timerTaskTitle = task.title
         timerVisible = true
@@ -747,6 +754,7 @@ class AppRuntime private constructor() {
         timerRunningBeforeClosePrompt = false
         endNodeSession()
         timerNodeTarget = null
+        treeTimerTarget = null
         timerVisible = false
         timerRunning = false
     }
@@ -815,7 +823,7 @@ class AppRuntime private constructor() {
         // B-09：已经有一段「有主的」计时在跑（或暂停、到点没记入）时不再清零重来。
         // 正常入口（窗口里的「开始」/「再来一轮」）不会踩到这里：前者 timerStarted=false，
         // 后者 finished=true 走 restartTimer 的显式重置分支。
-        val attached = timerNodeTarget != null || timerTaskId != null
+        val attached = timerNodeTarget != null || treeTimerTarget != null || timerTaskId != null
         if (timerVisible && timerStarted && !timerFinished && attached) {
             timerVisible = true
             return
@@ -824,7 +832,7 @@ class AppRuntime private constructor() {
         timerElapsedSeconds = 0
         timerFinished = false
         timerRunning = true
-        startNodeSession()
+        if (treeTimerTarget == null) startNodeSession()
     }
 
     /** 「再来一轮」：同一任务、同样的长度，重新开始。 */
@@ -880,6 +888,27 @@ class AppRuntime private constructor() {
      */
     suspend fun stopTimerAndLog() {
         val minutes = minutesToLog(timerElapsedSeconds)
+        val treeTarget = treeTimerTarget
+        if (treeTarget != null) {
+            val service = treePlanServiceOrNull()
+            if (service != null && minutes > 0) {
+                try {
+                    service.addWorkLog(
+                        planId = treeTarget.planId,
+                        node = treeTarget.node,
+                        minutes = minutes,
+                        source = TreeWorkSource.TIMER,
+                        note = "计时",
+                    )
+                    treePlanMessage = "记了 " + minutes + " 分钟：" + treeTarget.title
+                    refreshTreePlans(treeTarget.planId)
+                } catch (e: Exception) {
+                    treePlanMessage = "这段计时没能记进计划：" + (e.message ?: "未知原因")
+                }
+            }
+            closeTimer()
+            return
+        }
         val node = timerNodeTarget
         if (node != null) {
             endNodeSession()
@@ -1120,11 +1149,37 @@ class AppRuntime private constructor() {
         endNodeSession()
         timerClosePromptVisible = false
         timerRunningBeforeClosePrompt = false
+        treeTimerTarget = null
         timerNodeTarget = TimerNodeTarget(planId, occurrenceId, title)
         timerTaskId = null
         timerTaskTitle = title
         timerVisible = true
         timerMode = FocusMode.Countdown
+        timerMinutes = 25
+        timerTotalSeconds = 0
+        timerElapsedSeconds = 0
+        timerRunning = false
+        timerFinished = false
+    }
+
+
+    /**
+     * 从新计划页的行动行开计时。
+     *
+     * 新模块没有 occurrence/session：计时结束直接写一条 TreeWorkLog，因此开始/暂停/结束
+     * 都不碰旧计划库。目标节点为空表示记到整份计划。
+     */
+    internal fun openTreeActionTimer(planId: TreePlanId, node: PlanNodeRef?, title: String) {
+        if (keepExistingTimer()) return
+        endNodeSession()
+        timerClosePromptVisible = false
+        timerRunningBeforeClosePrompt = false
+        timerNodeTarget = null
+        treeTimerTarget = TreeTimerTarget(planId, node, title)
+        timerTaskId = null
+        timerTaskTitle = title
+        timerVisible = true
+        timerMode = FocusMode.Stopwatch
         timerMinutes = 25
         timerTotalSeconds = 0
         timerElapsedSeconds = 0
@@ -1147,6 +1202,7 @@ class AppRuntime private constructor() {
         timerClosePromptVisible = false
         timerRunningBeforeClosePrompt = false
         timerNodeTarget = null
+        treeTimerTarget = null
         timerTaskId = null
         timerTaskTitle = label
         timerVisible = true
@@ -5403,6 +5459,12 @@ class AppRuntime private constructor() {
     /** 新模块自己的页头提示，不和旧 planMessage 混用。 */
     var treePlanMessage by mutableStateOf<String?>(null)
 
+    internal lateinit var treePlanDocStore: TreePlanDocStore
+
+    /** 当前计划的 Markdown 文档；null = 没写过。 */
+    var treePlanDoc by mutableStateOf<String?>(null)
+        private set
+
     /** 计划的大类（显示用标签）：planId → 大类名。 */
     internal var planCategories by mutableStateOf<Map<String, String>>(emptyMap())
         private set
@@ -6295,6 +6357,7 @@ class AppRuntime private constructor() {
                 ?: treePlanAll.firstOrNull()?.plan?.id
             treePlanFocusId = current
             treePlanSnapshot = current?.let { service.snapshot(it) }
+            treePlanDoc = current?.let { treePlanDocStore.read(it) }
         }.onFailure {
             treePlanMessage = "计划库打不开：" + (it.message ?: "未知错误")
         }
@@ -6342,6 +6405,45 @@ class AppRuntime private constructor() {
             true
         } catch (e: Exception) {
             treePlanMessage = "更新行动失败：" + (e.message ?: "未知错误")
+            false
+        }
+    }
+
+    suspend fun saveTreePlanDoc(markdown: String): Boolean {
+        val planId = treePlanFocusId ?: return false
+        if (!this::treePlanDocStore.isInitialized) return false
+        return try {
+            treePlanDocStore.write(planId, markdown)
+            treePlanDoc = markdown
+            treePlanMessage = "计划文档已保存"
+            true
+        } catch (e: Exception) {
+            treePlanMessage = "保存计划文档失败：" + (e.message ?: "未知错误")
+            false
+        }
+    }
+
+    suspend fun createTreeMilestone(planId: TreePlanId, title: String): TreeMilestoneId? {
+        val service = treePlanServiceOrNull() ?: return null
+        return try {
+            val milestone = service.createMilestone(planId, null, title)
+            treePlanMessage = "已添加里程碑「" + milestone.title + "」"
+            refreshTreePlans(planId)
+            milestone.id
+        } catch (e: Exception) {
+            treePlanMessage = "添加里程碑失败：" + (e.message ?: "未知错误")
+            null
+        }
+    }
+
+    suspend fun setTreeMilestoneDone(milestoneId: TreeMilestoneId, done: Boolean): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            service.setMilestoneDone(milestoneId, done)
+            refreshTreePlans(treePlanFocusId)
+            true
+        } catch (e: Exception) {
+            treePlanMessage = "更新里程碑失败：" + (e.message ?: "未知错误")
             false
         }
     }
@@ -6395,6 +6497,7 @@ class AppRuntime private constructor() {
         val service = treePlanServiceOrNull() ?: return false
         return try {
             service.deletePlan(planId)
+            if (this::treePlanDocStore.isInitialized) runCatching { treePlanDocStore.delete(planId) }
             treePlanMessage = "计划已删除"
             if (treePlanFocusId == planId) treePlanFocusId = null
             refreshTreePlans()
@@ -8357,6 +8460,7 @@ class AppRuntime private constructor() {
                     runtime.treePlanService = openSqliteTreePlanService(
                         File(home, "plans/plan-tree.db").toPath(),
                     ) { runtime.clock.nowMs() }
+                    runtime.treePlanDocStore = TreePlanDocStore(home)
                 }.onFailure {
                     runtime.planTreeEnabled = false
                     runtime.treePlanMessage = "新计划库打不开：" + (it.message ?: "未知错误")

@@ -3,6 +3,7 @@ package dev.trellis.app.desktop
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
+import dev.trellis.domain.plan.tree.TreeWorkSource
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -20,8 +21,8 @@ class TreePlanRenderTest {
     private fun tempHome(): File =
         Files.createTempDirectory("trellis-plan-tree-render").toFile().apply { deleteOnExit() }
 
-    private fun render(runtime: AppRuntime, fileName: String): ByteArray {
-        val scene = ImageComposeScene(width = 2880, height = 1800, density = Density(2f)) {
+    private fun render(runtime: AppRuntime, fileName: String, height: Int = 1800): ByteArray {
+        val scene = ImageComposeScene(width = 2880, height = height, density = Density(2f)) {
             AppTheme(
                 prefs = runtime.uiPrefs,
                 themeScheme = runtime.themeScheme(false),
@@ -56,12 +57,17 @@ class TreePlanRenderTest {
             runtime.treePlanService.createAction(planId, theme.id, "整理进程状态笔记")
             val done = runtime.treePlanService.createAction(planId, null, "画一张进程状态图")
             runtime.treePlanService.setActionDone(done.id, true)
+            runtime.saveTreePlanDoc("# 目标\n\n- 理解进程状态与调度\n- 能独立解释 CFS 的基本思路\n\n## 验收\n\n- 画出一张状态图\n- 写一篇调度笔记")
+            val milestone = requireNotNull(runtime.createTreeMilestone(planId, "能独立解释 CFS 调度"))
+            runtime.setTreeMilestoneDone(milestone, true)
+            runtime.addTreePlanWorkLog(planId, null, 35, TreeWorkSource.MANUAL, "补记：读完调度章节")
             val archivedId = requireNotNull(runtime.createTreePlan("已归档的旧计划"))
             runtime.setTreePlanArchived(archivedId, true)
             runtime.selectTreePlan(planId)
             runtime.currentTab = TAB_PLAN
 
             render(runtime, "build/ui-shot-plan-tree-skeleton.png")
+            render(runtime, "build/ui-shot-plan-tree-details.png", height = 3200)
             assertTrue(runtime.treePlanSnapshot?.summary?.themeCount == 2, "测试数据没进快照")
             assertTrue(runtime.treePlanAll.size == 2, "应有一个进行中 + 一个归档计划")
         } finally {
