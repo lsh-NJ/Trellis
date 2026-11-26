@@ -1,6 +1,6 @@
 # 计划模块重构：主题 + 行动
 
-> 状态：**Step 0 · 决策与依赖盘点**（2026-11-26）
+> 状态：**Step 1 · 契约与存储已完成**（2026-11-26）
 > 目标：把现有「学习计划（阶段 / 周 / occurrence / 复盘）」替换为「计划 → 主题 → 行动」模块。
 > 产品参考：`docs/design/plan-module-mvp.html`（只看信息架构；视觉走现行 UI 规范）。
 
@@ -38,8 +38,9 @@
 
 ## 3. 技术基线（暂定，Step 1 再定稿）
 
-- 契约：`sdk-domain` 新增 `plan/tree/`（暂名 `PlanTreeService`），不复用 `LearningPlanService` 的周/occurrence 类型。
-- 实现：新 feature 模块（暂名 `features:plan-tree`），SQLite；新库 `plans/plan-tree.db`，与旧 `plans/plan.db` 隔离。
+- 契约：`sdk-domain/src/commonMain/kotlin/dev/trellis/domain/plan/tree/`（`TreePlanService`），不复用 `LearningPlanService` 的周/occurrence 类型。
+- 实现：新 feature 模块 `:features:plan-tree`，SQLite；新库 `plans/plan-tree.db`，与旧 `plans/plan.db` 隔离。
+- Step 1 已落地：`TreePlan`/`TreeTheme`/`TreeAction`/`TreeMilestone`/`TreeWorkLog`、`SqliteTreePlanService`、9 组 jvmTest。
 - 表：
   - `plan(id, title, goal, created_at, archived_at)`
   - `plan_theme(id, plan_id, parent_id, title, sort_order)`
