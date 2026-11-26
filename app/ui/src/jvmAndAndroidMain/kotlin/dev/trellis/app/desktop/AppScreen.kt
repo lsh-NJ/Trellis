@@ -126,6 +126,14 @@ fun AppScreen(runtime: AppRuntime) {
         }
     }
 
+    // 计划页的内联计时不弹独立计时窗，因此秒表要由壳来推：只在「计划计时且窗口没开」时走。
+    LaunchedEffect(runtime.timerRunning, runtime.treeTimerTarget, runtime.timerVisible) {
+        while (runtime.timerRunning && runtime.treeTimerTarget != null && !runtime.timerVisible) {
+            delay(1_000)
+            runtime.timerTick()
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         // 左栏贴着窗口边，内容列限宽 1120 居中：
         // 宽屏上把内容拉满（2500px）时，KPI 之间会空出 500px——那不是留白，是没填满。

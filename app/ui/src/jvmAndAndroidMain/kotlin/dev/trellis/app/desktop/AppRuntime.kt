@@ -819,6 +819,11 @@ class AppRuntime private constructor() {
         timerMinutes = clampTimerMinutes(minutes)
     }
 
+    /** 计划页内联计时：开计时但不弹独立计时窗（秒表由壳的 ticker 推）。 */
+    internal fun hideTimerWindow() {
+        timerVisible = false
+    }
+
     fun startTimer() {
         // B-09：已经有一段「有主的」计时在跑（或暂停、到点没记入）时不再清零重来。
         // 正常入口（窗口里的「开始」/「再来一轮」）不会踩到这里：前者 timerStarted=false，
@@ -1170,8 +1175,8 @@ class AppRuntime private constructor() {
      * 新模块没有 occurrence/session：计时结束直接写一条 TreeWorkLog，因此开始/暂停/结束
      * 都不碰旧计划库。目标节点为空表示记到整份计划。
      */
-    internal fun openTreeActionTimer(planId: TreePlanId, node: PlanNodeRef?, title: String) {
-        if (keepExistingTimer()) return
+    internal fun openTreeActionTimer(planId: TreePlanId, node: PlanNodeRef?, title: String): Boolean {
+        if (keepExistingTimer()) return false
         endNodeSession()
         timerClosePromptVisible = false
         timerRunningBeforeClosePrompt = false
@@ -1186,6 +1191,7 @@ class AppRuntime private constructor() {
         timerElapsedSeconds = 0
         timerRunning = false
         timerFinished = false
+        return true
     }
 
     /**

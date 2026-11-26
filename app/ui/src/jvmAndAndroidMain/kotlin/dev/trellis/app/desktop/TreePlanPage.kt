@@ -1,0 +1,1608 @@
+package dev.trellis.app.desktop
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.trellis.domain.plan.tree.PlanNodeKind
+import dev.trellis.domain.plan.tree.PlanNodeRef
+import dev.trellis.domain.plan.tree.TreeAction
+import dev.trellis.domain.plan.tree.TreeMilestone
+import dev.trellis.domain.plan.tree.TreePlanId
+import dev.trellis.domain.plan.tree.TreePlanSnapshot
+import dev.trellis.domain.plan.tree.TreePlanSummary
+import dev.trellis.domain.plan.tree.TreeTheme
+import dev.trellis.domain.plan.tree.TreeThemeId
+import dev.trellis.domain.plan.tree.TreeWorkLog
+import dev.trellis.domain.plan.tree.TreeWorkSource
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
+
+/**
+ * 计划页 v2（2026-11-27 起）：按 docs/design/plan-module-mvp.html 复刻。
+ *
+ * 结构 = 左计划列表 / 中主列 / 右辅助栏；所有标题都进卡，卡外不再放区段标题。
+ * 数据仍来自 TreePlanSnapshot；计时在本版接计划根/主题/行动三种目标。
+ */
+@Composable
+internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
+    var showCreate by remember { mutableStateOf(false) }
+    var showArchived by remember { mutableStateOf(false) }
+    var addKind by remember { mutableStateOf<TreePlanAddKind?>(null) }
+    var showMilestone by remember { mutableStateOf(false) }
+    var showWorkLog by remember { mutableStateOf(false) }
+    var showDocEditor by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { runtime.refreshTreePlans() }
+
+    val snapshot = runtime.treePlanSnapshot
+    val plan = snapshot?.plan
+    var selected by remember(plan?.id) {
+        mutableStateOf(plan?.let { PlanNodeRef(PlanNodeKind.PLAN, it.id.value) })
+    }
+    val stats = if (snapshot != null) {
+        computeTreePlanStats(snapshot, runtime.clock.today(), runtime.clock.zone)
+    } else {
+        null
+    }
+    val effectiveSelected = selected?.takeIf { treeNodeExists(it, snapshot) }
+        ?: plan?.let { PlanNodeRef(PlanNodeKind.PLAN, it.id.value) }
+
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wide = maxWidth >= 1200.dp
+        Row(Modifier.fillMaxSize()) {
+            TreePlanSidebar(
+                runtime = runtime,
+                search = search,
+                onSearch = { search = it },
+                showArchived = showArchived,
+                onToggleArchived = { showArchived = !showArchived },
+                onCreate = { showCreate = true },
+                onSelect = { id -> scope.launch { runtime.selectTreePlan(id) } },
+            )
+            ListSidebarSplitter()
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                if (plan == null || snapshot == null || stats == null) {
+                    TreePlanEmpty(onCreate = { showCreate = true })
+                } else {
+                    val startTimer: (PlanNodeRef, String) -> Unit = { ref, title ->
+                        if (!plan.isArchived && runtime.openTreeActionTimer(plan.id, ref, title)) {
+                            // 计划页的计时只走右栏内联卡，不再弹独立计时窗。
+                            runtime.hideTimerWindow()
+                            runtime.startTimer()
+                        }
+                    }
+                    if (wide) {
+                        Row(Modifier.fillMaxSize()) {
+                            TreePlanMain(
+                                runtime = runtime,
+                                snapshot = snapshot,
+                                stats = stats,
+                                selected = effectiveSelected,
+                                onSelect = { selected = it },
+                                onStartTimer = startTimer,
+                                onArchive = { archived ->
+                                    scope.launch { runtime.setTreePlanArchived(plan.id, archived) }
+                                },
+                                onAddTheme = { addKind = TreePlanAddKind.Theme },
+                                onAddAction = { addKind = TreePlanAddKind.Action },
+                                onEditDoc = { showDocEditor = true },
+                                onAddMilestone = { showMilestone = true },
+                                onAddWorkLog = { showWorkLog = true },
+                                modifier = Modifier.weight(1f),
+                            )
+                            TreePlanRail(
+                                runtime = runtime,
+                                snapshot = snapshot,
+                                stats = stats,
+                                selected = effectiveSelected,
+                                onSelect = { selected = it },
+                                onStartTimer = startTimer,
+                                onEditDoc = { showDocEditor = true },
+                                onAddMilestone = { showMilestone = true },
+                                onAddAction = { addKind = TreePlanAddKind.Action },
+                                onAddWorkLog = { showWorkLog = true },
+                                onStopTimer = { scope.launch { runtime.stopTimerAndLog() } },
+                                onQuickLog = { minutes ->
+                                    scope.launch {
+                                        runtime.addTreePlanWorkLog(
+                                            planId = plan.id,
+                                            node = effectiveSelected,
+                                            minutes = minutes,
+                                            source = TreeWorkSource.MANUAL,
+                                            note = "补记",
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.width(324.dp).fillMaxHeight(),
+                            )
+                        }
+                    } else {
+                        TreePlanMain(
+                            runtime = runtime,
+                            snapshot = snapshot,
+                            stats = stats,
+                            selected = effectiveSelected,
+                            onSelect = { selected = it },
+                            onStartTimer = startTimer,
+                            onArchive = { archived ->
+                                scope.launch { runtime.setTreePlanArchived(plan.id, archived) }
+                            },
+                            onAddTheme = { addKind = TreePlanAddKind.Theme },
+                            onAddAction = { addKind = TreePlanAddKind.Action },
+                            onEditDoc = { showDocEditor = true },
+                            onAddMilestone = { showMilestone = true },
+                            onAddWorkLog = { showWorkLog = true },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreate) {
+        TreePlanCreateDialog(runtime = runtime, onDismiss = { showCreate = false })
+    }
+    val dialogSnapshot = runtime.treePlanSnapshot
+    val dialogKind = addKind
+    if (dialogKind != null && dialogSnapshot != null) {
+        TreePlanNodeDialog(
+            runtime = runtime,
+            snapshot = dialogSnapshot,
+            kind = dialogKind,
+            onDismiss = { addKind = null },
+        )
+    }
+    if (showDocEditor && dialogSnapshot != null) {
+        TreePlanDocDialog(runtime = runtime, onDismiss = { showDocEditor = false })
+    }
+    if (showMilestone && dialogSnapshot != null) {
+        TreePlanMilestoneDialog(
+            runtime = runtime,
+            planId = dialogSnapshot.plan.id,
+            onDismiss = { showMilestone = false },
+        )
+    }
+    if (showWorkLog && dialogSnapshot != null) {
+        TreePlanWorkDialog(
+            runtime = runtime,
+            planId = dialogSnapshot.plan.id,
+            onDismiss = { showWorkLog = false },
+        )
+    }
+}
+
+internal enum class TreePlanAddKind { Theme, Action }
+
+// ---------------------------------------------------------------------------
+// 左栏：计划列表
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TreePlanSidebar(
+    runtime: AppRuntime,
+    search: String,
+    onSearch: (String) -> Unit,
+    showArchived: Boolean,
+    onToggleArchived: () -> Unit,
+    onCreate: () -> Unit,
+    onSelect: (TreePlanId) -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val active = runtime.treePlanAll.filter { !it.plan.isArchived }
+    val archived = runtime.treePlanAll.filter { it.plan.isArchived }
+    val archivedVisible = showArchived || archived.any { it.plan.id == runtime.treePlanFocusId }
+    fun matches(s: TreePlanSummary): Boolean =
+        search.isBlank() ||
+            s.plan.title.contains(search, ignoreCase = true) ||
+            s.plan.goal.contains(search, ignoreCase = true)
+
+    Column(
+        modifier = Modifier
+            .width(ListSidebarState.width)
+            .fillMaxHeight()
+            .padding(start = t.space.m, end = t.space.s, top = t.space.s),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("PLANS", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
+                Text("学习计划", style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+            }
+            TreeIconChip(label = "＋", onClick = onCreate, size = 28.dp)
+        }
+        Spacer(Modifier.height(t.space.s))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(RoundedCornerShape(t.radius.small))
+                .background(t.colors.sunken)
+                .padding(horizontal = t.space.m),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicTextField(
+                value = search,
+                onValueChange = onSearch,
+                singleLine = true,
+                textStyle = t.type.meta.merge(TextStyle(color = t.colors.ink)),
+                cursorBrush = SolidColor(t.colors.accent),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    if (search.isEmpty()) {
+                        Text("搜索计划", style = t.type.meta, color = t.colors.ink3)
+                    }
+                    inner()
+                },
+            )
+        }
+        Spacer(Modifier.height(t.space.s))
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            item {
+                TreeSidebarLabel("进行中 · " + active.size)
+            }
+            val filteredActive = active.filter(::matches)
+            if (filteredActive.isEmpty()) {
+                item { TreeSidebarEmpty(if (active.isEmpty()) "还没有计划" else "没有匹配的计划") }
+            } else {
+                items(filteredActive, key = { it.plan.id.value }) { summary ->
+                    TreePlanSidebarRow(
+                        summary = summary,
+                        selected = summary.plan.id == runtime.treePlanFocusId,
+                        onClick = { onSelect(summary.plan.id) },
+                    )
+                }
+            }
+            if (archived.isNotEmpty()) {
+                item {
+                    TreeSidebarLabel(
+                        text = "已归档 · " + archived.size,
+                        onClick = onToggleArchived,
+                    )
+                }
+                if (archivedVisible) {
+                    items(archived.filter(::matches), key = { it.plan.id.value }) { summary ->
+                        TreePlanSidebarRow(
+                            summary = summary,
+                            selected = summary.plan.id == runtime.treePlanFocusId,
+                            onClick = { onSelect(summary.plan.id) },
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            "共 " + runtime.treePlanAll.size + " 份计划 · 计划不设完成状态",
+            style = t.type.caption,
+            color = t.colors.ink3,
+            modifier = Modifier.padding(horizontal = t.space.s, vertical = t.space.s),
+        )
+    }
+}
+
+@Composable
+private fun TreeSidebarLabel(text: String, onClick: (() -> Unit)? = null) {
+    val t = LocalTrellisTokens.current
+    Text(
+        text,
+        style = t.type.caption,
+        color = t.colors.ink3,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = t.space.s, vertical = t.space.xs)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+    )
+}
+
+@Composable
+private fun TreeSidebarEmpty(text: String) {
+    val t = LocalTrellisTokens.current
+    Text(
+        text,
+        style = t.type.meta,
+        color = t.colors.ink3,
+        modifier = Modifier.padding(horizontal = t.space.s, vertical = t.space.s),
+    )
+}
+
+@Composable
+private fun TreePlanSidebarRow(
+    summary: TreePlanSummary,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val plan = summary.plan
+    val shape = RoundedCornerShape(t.radius.small)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) t.colors.accentSoft.copy(alpha = 0.5f) else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = t.space.s, vertical = t.space.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (selected) t.colors.accent else if (plan.isArchived) t.colors.ink3 else t.colors.ruleStrong),
+        )
+        Spacer(Modifier.width(t.space.s))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                plan.title,
+                style = t.type.control,
+                color = if (selected) t.colors.accent else if (plan.isArchived) t.colors.ink2 else t.colors.ink,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                when {
+                    plan.isArchived -> "已归档 · 历史保留"
+                    summary.actionCount > 0 -> summary.themeCount.toString() + " 主题 · 行动 " + summary.doneActionCount + "/" + summary.actionCount
+                    else -> "空计划 · 可以直接计时"
+                },
+                style = t.type.caption,
+                color = t.colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(t.space.s))
+        Text(
+            treeShortMinutes(summary.loggedMinutes),
+            style = t.type.caption,
+            color = t.colors.ink3,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 中列：页头 / 指标 / 主题树 / 最近投入
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TreePlanMain(
+    runtime: AppRuntime,
+    snapshot: TreePlanSnapshot,
+    stats: TreePlanStats,
+    selected: PlanNodeRef?,
+    onSelect: (PlanNodeRef) -> Unit,
+    onStartTimer: (PlanNodeRef, String) -> Unit,
+    onArchive: (Boolean) -> Unit,
+    onAddTheme: () -> Unit,
+    onAddAction: () -> Unit,
+    onEditDoc: () -> Unit,
+    onAddMilestone: () -> Unit,
+    onAddWorkLog: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val t = LocalTrellisTokens.current
+    val plan = snapshot.plan
+    var collapsed by remember(plan.id) { mutableStateOf<Set<String>>(emptySet()) }
+
+    LazyColumn(
+        modifier = modifier.fillMaxHeight(),
+        contentPadding = PaddingValues(start = t.space.xl, end = t.space.xl, top = t.space.l, bottom = t.space.xl),
+        verticalArrangement = Arrangement.spacedBy(t.space.l),
+    ) {
+        item {
+            TreePlanHeader(
+                plan = plan,
+                summary = snapshot.summary,
+                onEditDoc = onEditDoc,
+                onArchive = { onArchive(!plan.isArchived) },
+            )
+        }
+        if (plan.isArchived) {
+            item { TreeArchiveBanner(onRestore = { onArchive(false) }) }
+        }
+        item { TreeMetrics(stats = stats, summary = snapshot.summary) }
+        item {
+            TreeTopicsCard(
+                runtime = runtime,
+                snapshot = snapshot,
+                stats = stats,
+                selected = selected,
+                collapsed = collapsed,
+                onToggleCollapse = { id ->
+                    collapsed = if (id in collapsed) collapsed - id else collapsed + id
+                },
+                onSelect = onSelect,
+                onStartTimer = onStartTimer,
+                onAddTheme = onAddTheme,
+                onAddAction = onAddAction,
+            )
+        }
+        item {
+            TreeRecentCard(
+                logs = stats.logsByRecency,
+                stats = stats,
+                pathOf = { ref -> if (ref == null) "整份计划" else treeNodePath(ref, snapshot) },
+            )
+        }
+        item {
+            Text(
+                "计划不设完成状态。行动是可勾选的待办；里程碑是更粗的标记；时间只负责记录投入。",
+                style = t.type.caption,
+                color = t.colors.ink3,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TreePlanHeader(
+    plan: dev.trellis.domain.plan.tree.TreePlan,
+    summary: TreePlanSummary,
+    onEditDoc: () -> Unit,
+    onArchive: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "PLAN MODULE · 主题与行动",
+                style = t.type.caption,
+                color = t.colors.ink3,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(plan.title, style = t.type.page, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+            if (plan.goal.isNotBlank()) {
+                Text(plan.goal, style = t.type.meta, color = t.colors.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.s)) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(t.colors.accent))
+                Text(
+                    "持续记录 · 不设完成状态 · 里程碑 " + summary.doneMilestoneCount + "/" + summary.milestoneCount +
+                        " · 行动 " + summary.doneActionCount + "/" + summary.actionCount,
+                    style = t.type.caption,
+                    color = t.colors.ink3,
+                )
+            }
+        }
+        Spacer(Modifier.width(t.space.l))
+        Row(horizontalArrangement = Arrangement.spacedBy(t.space.s), verticalAlignment = Alignment.CenterVertically) {
+            TrellisButton(label = "计划文档", onClick = onEditDoc, kind = TrellisButtonKind.Ghost, height = 32.dp)
+            TrellisButton(
+                label = if (plan.isArchived) "恢复跟踪" else "归档计划",
+                onClick = onArchive,
+                kind = TrellisButtonKind.Solid,
+                height = 32.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TreeArchiveBanner(onRestore: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.small))
+            .background(t.colors.sunken)
+            .padding(horizontal = t.space.l, vertical = t.space.m),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "已归档 · 没有任何完成要求；历史与统计保留，之后可以随时恢复。",
+            style = t.type.meta,
+            color = t.colors.ink2,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            "恢复跟踪",
+            style = t.type.meta,
+            color = t.colors.accent,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(t.radius.pill))
+                .clickable(onClick = onRestore)
+                .padding(horizontal = t.space.s, vertical = t.space.xs),
+        )
+    }
+}
+
+@Composable
+private fun TreeMetrics(stats: TreePlanStats, summary: TreePlanSummary) {
+    val t = LocalTrellisTokens.current
+    TrellisCardGroup {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = t.space.l, vertical = t.space.m),
+            horizontalArrangement = Arrangement.spacedBy(t.space.l),
+        ) {
+            TreeMetricCell("TOTAL INVESTED", treeShortMinutes(stats.totalMinutes), "只记录投入，不设目标", Modifier.weight(1f))
+            TreeMetricCell("THIS WEEK", treeShortMinutes(stats.weekMinutes), "自周一 · " + stats.weekStartLabel, Modifier.weight(1f))
+            TreeMetricCell("TODAY", treeShortMinutes(stats.todayMinutes), stats.todayLabel + " · 已记录", Modifier.weight(1f))
+            TreeMetricCell(
+                "ACTIONS",
+                if (summary.actionCount > 0) summary.doneActionCount.toString() + " / " + summary.actionCount else "未设",
+                "待办 · 完成不影响计划",
+                Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TreeMetricCell(label: String, value: String, hint: String, modifier: Modifier = Modifier) {
+    val t = LocalTrellisTokens.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(label, style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(value, style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(hint, style = t.type.caption, color = t.colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun TreeTopicsCard(
+    runtime: AppRuntime,
+    snapshot: TreePlanSnapshot,
+    stats: TreePlanStats,
+    selected: PlanNodeRef?,
+    collapsed: Set<String>,
+    onToggleCollapse: (String) -> Unit,
+    onSelect: (PlanNodeRef) -> Unit,
+    onStartTimer: (PlanNodeRef, String) -> Unit,
+    onAddTheme: () -> Unit,
+    onAddAction: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val plan = snapshot.plan
+    val scope = rememberCoroutineScope()
+    TrellisCardGroup {
+        Column(Modifier.fillMaxWidth().padding(start = t.space.l, end = t.space.l, top = t.space.l, bottom = t.space.s)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text("TOPICS", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
+                    Text("主题", style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "像文件夹一样组织；行动是待办，计划不设完成",
+                        style = t.type.caption,
+                        color = t.colors.ink3,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(t.space.s), verticalAlignment = Alignment.CenterVertically) {
+                    TrellisButton(label = "＋ 行动", onClick = onAddAction, kind = TrellisButtonKind.Ghost, enabled = !plan.isArchived, height = 30.dp)
+                    TrellisButton(label = "＋ 主题", onClick = onAddTheme, kind = TrellisButtonKind.Primary, enabled = !plan.isArchived, height = 30.dp)
+                }
+            }
+            Spacer(Modifier.height(t.space.s))
+            TreeRootRow(
+                planTitle = plan.title,
+                stats = stats,
+                selected = selected?.kind == PlanNodeKind.PLAN,
+                onClick = { onSelect(PlanNodeRef(PlanNodeKind.PLAN, plan.id.value)) },
+                onTimer = { onStartTimer(PlanNodeRef(PlanNodeKind.PLAN, plan.id.value), plan.title) },
+            )
+            val themesByParent = snapshot.themes.groupBy { it.parentId?.value }
+            val actionsByParent = snapshot.actions.groupBy { it.themeId?.value }
+            themesByParent[null].orEmpty().forEach { theme ->
+                TreeThemeBranch(
+                    theme = theme,
+                    depth = 0,
+                    themesByParent = themesByParent,
+                    actionsByParent = actionsByParent,
+                    stats = stats,
+                    selected = selected,
+                    archived = plan.isArchived,
+                    collapsed = collapsed,
+                    onToggleCollapse = onToggleCollapse,
+                    onSelect = onSelect,
+                    onStartTimer = onStartTimer,
+                    onToggleAction = { action ->
+                        scope.launch { runtime.setTreeActionDone(action.id, !action.done) }
+                    },
+                )
+            }
+            if (snapshot.themes.isEmpty()) {
+                Text(
+                    "还没有主题。空计划也可以直接开始——在计划根上计时，需要组织内容时再慢慢加。",
+                    style = t.type.meta,
+                    color = t.colors.ink3,
+                    modifier = Modifier.padding(horizontal = t.space.s, vertical = t.space.m),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreeRootRow(
+    planTitle: String,
+    stats: TreePlanStats,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onTimer: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.small))
+            .background(if (selected) t.colors.accentSoft.copy(alpha = 0.42f) else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = t.space.s, vertical = t.space.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spacer(Modifier.width(18.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.xs)) {
+                Text(planTitle, style = t.type.control, color = t.colors.ink, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                TreeTag("计划")
+            }
+            Text(
+                "今天 " + treeTodayMinutes(stats.todayMinutes) + " · 最近 " + treeLastLabel(stats.planLastAtMillis, stats) + " · " +
+                    stats.themeCount + " 个子主题",
+                style = t.type.caption,
+                color = t.colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(treeShortMinutes(stats.totalMinutes), style = t.type.meta, color = t.colors.ink2, fontWeight = FontWeight.Medium)
+            Text("今天 " + treeTodayMinutes(stats.todayMinutes), style = t.type.caption, color = t.colors.ink3)
+        }
+        Spacer(Modifier.width(t.space.s))
+        TreeTimerButton(onClick = onTimer)
+    }
+}
+
+@Composable
+private fun TreeThemeBranch(
+    theme: TreeTheme,
+    depth: Int,
+    themesByParent: Map<String?, List<TreeTheme>>,
+    actionsByParent: Map<String?, List<TreeAction>>,
+    stats: TreePlanStats,
+    selected: PlanNodeRef?,
+    archived: Boolean,
+    collapsed: Set<String>,
+    onToggleCollapse: (String) -> Unit,
+    onSelect: (PlanNodeRef) -> Unit,
+    onStartTimer: (PlanNodeRef, String) -> Unit,
+    onToggleAction: (TreeAction) -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val id = theme.id.value
+    val expanded = id !in collapsed
+    val kids = themesByParent[id].orEmpty()
+    val acts = actionsByParent[id].orEmpty()
+    val hasKids = kids.isNotEmpty() || acts.isNotEmpty()
+    val selectedRow = selected?.kind == PlanNodeKind.THEME && selected.id == id
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.small))
+            .background(if (selectedRow) t.colors.accentSoft.copy(alpha = 0.42f) else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable { onSelect(PlanNodeRef(PlanNodeKind.THEME, id)) }
+            .padding(start = t.space.xs + (depth * 18).dp, end = t.space.s, top = t.space.s, bottom = t.space.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TreeCaret(
+            expanded = expanded,
+            enabled = hasKids,
+            onClick = { onToggleCollapse(id) },
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                theme.title,
+                style = t.type.control,
+                color = if (selectedRow) t.colors.accent else t.colors.ink,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "今天 " + treeTodayMinutes(stats.themeToday[id] ?: 0) +
+                    " · 最近 " + treeLastLabel(stats.lastAt[id], stats) +
+                    (if (kids.isNotEmpty()) " · " + kids.size + " 个子主题" else "") +
+                    (if (acts.isNotEmpty()) " · 行动 " + (stats.themeDone[id] ?: 0) + "/" + (stats.themeTotal[id] ?: 0) else ""),
+                style = t.type.caption,
+                color = t.colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(treeShortMinutes(stats.themeMinutes[id] ?: 0), style = t.type.meta, color = t.colors.ink2, fontWeight = FontWeight.Medium)
+            Text("今天 " + treeTodayMinutes(stats.themeToday[id] ?: 0), style = t.type.caption, color = t.colors.ink3)
+        }
+        Spacer(Modifier.width(t.space.s))
+        TreeTimerButton(
+            enabled = !archived,
+            onClick = { onStartTimer(PlanNodeRef(PlanNodeKind.THEME, id), theme.title) },
+        )
+    }
+    if (expanded) {
+        kids.forEach { child ->
+            TreeThemeBranch(
+                theme = child,
+                depth = depth + 1,
+                themesByParent = themesByParent,
+                actionsByParent = actionsByParent,
+                stats = stats,
+                selected = selected,
+                archived = archived,
+                collapsed = collapsed,
+                onToggleCollapse = onToggleCollapse,
+                onSelect = onSelect,
+                onStartTimer = onStartTimer,
+                onToggleAction = onToggleAction,
+            )
+        }
+        if (acts.isNotEmpty()) {
+            Text(
+                "行动 · 待办",
+                style = t.type.caption,
+                color = t.colors.ink3,
+                modifier = Modifier.padding(start = t.space.xs + (depth * 18 + 26).dp, top = t.space.xs, bottom = 1.dp),
+            )
+            acts.forEach { action ->
+                TreeActionRow(
+                    action = action,
+                    depth = depth + 1,
+                    stats = stats,
+                    selected = selected,
+                    archived = archived,
+                    onClick = { onSelect(PlanNodeRef(PlanNodeKind.ACTION, action.id.value)) },
+                    onToggle = { onToggleAction(action) },
+                    onStartTimer = { onStartTimer(PlanNodeRef(PlanNodeKind.ACTION, action.id.value), action.title) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreeActionRow(
+    action: TreeAction,
+    depth: Int,
+    stats: TreePlanStats,
+    selected: PlanNodeRef?,
+    archived: Boolean,
+    onClick: () -> Unit,
+    onToggle: () -> Unit,
+    onStartTimer: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val id = action.id.value
+    val selectedRow = selected?.kind == PlanNodeKind.ACTION && selected.id == id
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.small))
+            .background(if (selectedRow) t.colors.accentSoft.copy(alpha = 0.42f) else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(start = t.space.xs + (depth * 18 + 26).dp, end = t.space.s, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TreeActionCheck(checked = action.done, enabled = !archived, onClick = onToggle)
+        Spacer(Modifier.width(t.space.s))
+        Text(
+            action.title,
+            style = t.type.control,
+            color = if (action.done) t.colors.ink3 else t.colors.ink,
+            textDecoration = if (action.done) TextDecoration.LineThrough else null,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(treeShortMinutes(stats.actionMinutes[id] ?: 0), style = t.type.meta, color = t.colors.ink3)
+        Spacer(Modifier.width(t.space.s))
+        TreeTimerButton(enabled = !archived, onClick = onStartTimer)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 右栏：计时 / 里程碑 / 文档 / Agent
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TreePlanRail(
+    runtime: AppRuntime,
+    snapshot: TreePlanSnapshot,
+    stats: TreePlanStats,
+    selected: PlanNodeRef?,
+    onSelect: (PlanNodeRef) -> Unit,
+    onStartTimer: (PlanNodeRef, String) -> Unit,
+    onEditDoc: () -> Unit,
+    onAddMilestone: () -> Unit,
+    onAddAction: () -> Unit,
+    onAddWorkLog: () -> Unit,
+    onStopTimer: () -> Unit,
+    onQuickLog: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val t = LocalTrellisTokens.current
+    val scroll = rememberScrollState()
+    Column(
+        modifier = modifier.verticalScroll(scroll).padding(start = t.space.s, end = t.space.xl, top = t.space.l, bottom = t.space.xl),
+        verticalArrangement = Arrangement.spacedBy(t.space.l),
+    ) {
+        TreeTimerCard(
+            runtime = runtime,
+            snapshot = snapshot,
+            selected = selected,
+            onStartTimer = onStartTimer,
+            onStopTimer = onStopTimer,
+            onAddWorkLog = onAddWorkLog,
+            onQuickLog = onQuickLog,
+        )
+        TreeMilestoneCard(
+            runtime = runtime,
+            milestones = snapshot.milestones,
+            archived = snapshot.plan.isArchived,
+            onAddMilestone = onAddMilestone,
+        )
+        TreeDocCard(doc = runtime.treePlanDoc, archived = snapshot.plan.isArchived, onEditDoc = onEditDoc)
+        TreeAgentCard(
+            snapshot = snapshot,
+            stats = stats,
+            selected = selected,
+            onAddAction = onAddAction,
+            onEditDoc = onEditDoc,
+        )
+        Text(
+            "计划不设完成状态；行动可勾选，计时不会替你勾。",
+            style = t.type.caption,
+            color = t.colors.ink3,
+        )
+    }
+}
+
+@Composable
+private fun TreeTimerCard(
+    runtime: AppRuntime,
+    snapshot: TreePlanSnapshot,
+    selected: PlanNodeRef?,
+    onStartTimer: (PlanNodeRef, String) -> Unit,
+    onStopTimer: () -> Unit,
+    onAddWorkLog: () -> Unit,
+    onQuickLog: (Int) -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val plan = snapshot.plan
+    val treeTarget = runtime.treeTimerTarget
+    val running = treeTarget != null
+    val targetRef = if (running) treeTarget?.node else selected
+    val targetTitle = if (running) treeTarget?.title.orEmpty() else selected?.let { treeNodePath(it, snapshot) }.orEmpty()
+    val clock = if (running) treeClockLabel(runtime.timerElapsedSeconds) else "00:00"
+    TrellisCardGroup {
+        Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("FOCUS TIMER", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (running) TreeTag(if (runtime.timerRunning) "进行中" else "已暂停")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.s)) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(t.colors.accent))
+                Text(
+                    targetTitle.ifBlank { "选一个主题或行动" },
+                    style = t.type.meta,
+                    color = t.colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(clock, style = t.type.stat, color = if (running) t.colors.accent else t.colors.ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                when {
+                    plan.isArchived -> "计划已归档，恢复后才能继续计时。"
+                    running -> "计时结束会写一条工作记录；不会勾行动。"
+                    else -> "先选一个主题或行动；空计划可以直接在计划根上计时。"
+                },
+                style = t.type.caption,
+                color = t.colors.ink3,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(t.space.s), verticalAlignment = Alignment.CenterVertically) {
+                val selectedRef = selected
+                TrellisButton(
+                    label = if (running) "结束并记入" else "开始计时",
+                    onClick = {
+                        if (running) {
+                            onStopTimer()
+                        } else if (selectedRef != null) {
+                            onStartTimer(selectedRef, treeNodePath(selectedRef, snapshot))
+                        }
+                    },
+                    kind = TrellisButtonKind.Primary,
+                    enabled = !plan.isArchived,
+                    height = 32.dp,
+                )
+                if (running) {
+                    TrellisButton(
+                        label = "取消",
+                        onClick = { runtime.closeTimer() },
+                        kind = TrellisButtonKind.Ghost,
+                        height = 32.dp,
+                    )
+                }
+            }
+            val targetLabel = when (selected?.kind) {
+                PlanNodeKind.ACTION -> "行动"
+                PlanNodeKind.THEME -> "主题"
+                PlanNodeKind.PLAN -> "计划"
+                null -> "主题"
+            }
+            Text("补记到当前" + targetLabel, style = t.type.caption, color = t.colors.ink3)
+            Row(horizontalArrangement = Arrangement.spacedBy(t.space.xs)) {
+                listOf(15, 30, 45, 60).forEach { minutes ->
+                    TreeQuickChip("+" + minutes + "m", enabled = !plan.isArchived && !running) { onQuickLog(minutes) }
+                }
+            }
+            Text(
+                "补记…",
+                style = t.type.caption,
+                color = t.colors.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(t.radius.pill))
+                    .clickable(enabled = !plan.isArchived && !running, onClick = onAddWorkLog)
+                    .padding(horizontal = t.space.s, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TreeMilestoneCard(
+    runtime: AppRuntime,
+    milestones: List<TreeMilestone>,
+    archived: Boolean,
+    onAddMilestone: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val scope = rememberCoroutineScope()
+    val sorted = milestones.sortedWith(compareBy<TreeMilestone> { it.done }.thenBy { it.sortOrder })
+    val done = milestones.count { it.done }
+    TrellisCardGroup {
+        Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text("MILESTONES", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
+                    Text("里程碑", style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.s)) {
+                    Text(
+                        if (milestones.isEmpty()) "未设" else done.toString() + " / " + milestones.size,
+                        style = t.type.meta,
+                        color = t.colors.ink3,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (!archived) TreeIconChip(label = "＋", onClick = onAddMilestone, size = 26.dp)
+                }
+            }
+            Text("代替阶段；不设日期，不绑定完成状态。", style = t.type.caption, color = t.colors.ink3)
+            if (sorted.isEmpty()) {
+                Text("还没有里程碑。它是唯一的勾选标记，随时可以加。", style = t.type.meta, color = t.colors.ink3)
+            } else {
+                sorted.forEach { milestone ->
+                    TreeMilestoneRow(
+                        milestone = milestone,
+                        enabled = !archived,
+                        onToggle = {
+                            scope.launch { runtime.setTreeMilestoneDone(milestone.id, !milestone.done) }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreeMilestoneRow(milestone: TreeMilestone, enabled: Boolean, onToggle: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.small))
+            .clickable(enabled = enabled, onClick = onToggle)
+            .padding(vertical = t.space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TreeCheckMark(checked = milestone.done, size = 18.dp)
+        Spacer(Modifier.width(t.space.s))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                milestone.title,
+                style = t.type.control,
+                color = if (milestone.done) t.colors.ink2 else t.colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (milestone.done) "已标记" else "未设日期 · 不驱动计划状态",
+                style = t.type.caption,
+                color = t.colors.ink3,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TreeDocCard(doc: String?, archived: Boolean, onEditDoc: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    val excerpt = doc.orEmpty()
+        .lineSequence()
+        .map { it.trim().trimStart('-', '*', '•').trim() }
+        .filter { it.isNotBlank() && !it.startsWith("#") }
+        .take(3)
+        .joinToString(" ")
+    TrellisCardGroup {
+        Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text("PLAN DOC", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
+                    Text("计划文档", style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+                }
+                Text("AGENT BASIS", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
+            }
+            if (excerpt.isBlank()) {
+                Text(
+                    "还没有计划文档。Agent 创建行动节点前会先读它。",
+                    style = t.type.meta,
+                    color = t.colors.ink3,
+                )
+            } else {
+                Text(excerpt, style = t.type.meta, color = t.colors.ink2, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            TrellisButton(
+                label = if (excerpt.isBlank()) "起草计划文档" else "查看全文",
+                onClick = onEditDoc,
+                kind = TrellisButtonKind.Ghost,
+                enabled = !archived,
+                height = 28.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TreeAgentCard(
+    snapshot: TreePlanSnapshot,
+    stats: TreePlanStats,
+    selected: PlanNodeRef?,
+    onAddAction: () -> Unit,
+    onEditDoc: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val plan = snapshot.plan
+    if (plan.isArchived) return
+    val selectedPath = selected?.let { treeNodePath(it, snapshot) }.orEmpty()
+    val text = when {
+        snapshot.plan.goal.isBlank() && snapshot.themes.isEmpty() ->
+            "这份计划还没有文档和主题。先写下目标与验收，再让 Agent 依据文档建行动。"
+        else ->
+            "「" + selectedPath.ifBlank { plan.title } + "」下面还有 " + (snapshot.summary.actionCount - snapshot.summary.doneActionCount) +
+                " 个未完成行动。Agent 只按计划文档建行动，文档改了建议也会变。"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.card))
+            .background(t.colors.accentSoft.copy(alpha = 0.42f))
+            .padding(t.space.l),
+        verticalArrangement = Arrangement.spacedBy(t.space.s),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.s)) {
+            Box(Modifier.size(22.dp).clip(CircleShape).background(t.colors.accent), contentAlignment = Alignment.Center) {
+                Text("✦", style = t.type.caption, color = t.colors.onAccent)
+            }
+            Text("Agent 建议", style = t.type.control, color = t.colors.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Text("ADMIN", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
+        }
+        Text(text, style = t.type.meta, color = t.colors.ink2)
+        TrellisButton(
+            label = if (snapshot.themes.isEmpty()) "起草计划文档" else "＋ 再添加一个行动",
+            onClick = if (snapshot.themes.isEmpty()) onEditDoc else onAddAction,
+            kind = TrellisButtonKind.Ghost,
+            height = 28.dp,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 最近投入
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TreeRecentCard(
+    logs: List<TreeWorkLog>,
+    stats: TreePlanStats,
+    pathOf: (PlanNodeRef?) -> String,
+) {
+    val t = LocalTrellisTokens.current
+    TrellisCardGroup {
+        Column(Modifier.fillMaxWidth().padding(start = t.space.l, end = t.space.l, top = t.space.l, bottom = t.space.s)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text("WORK LOG", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
+                    Text("最近投入", style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+                }
+                TreeWeekBars(stats = stats)
+            }
+            Spacer(Modifier.height(t.space.s))
+            if (logs.isEmpty()) {
+                Text(
+                    "还没有工作记录。开始一次计时，或补记一笔。",
+                    style = t.type.meta,
+                    color = t.colors.ink3,
+                    modifier = Modifier.padding(vertical = t.space.m),
+                )
+            } else {
+                logs.take(8).forEach { log ->
+                    TreeLogRow(log = log, stats = stats, path = pathOf(log.node))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreeLogRow(log: TreeWorkLog, stats: TreePlanStats, path: String) {
+    val t = LocalTrellisTokens.current
+    val date = Instant.ofEpochMilli(log.loggedAt).atZone(stats.zone).toLocalDate()
+    val time = Instant.ofEpochMilli(log.loggedAt).atZone(stats.zone).format(DateTimeFormatter.ofPattern("HH:mm"))
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = t.space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.width(64.dp)) {
+            Text(treeDayLabel(date, stats.today), style = t.type.meta, color = t.colors.ink2, fontWeight = FontWeight.Medium)
+            Text(time, style = t.type.caption, color = t.colors.ink3)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(path.ifBlank { "整份计划" }, style = t.type.control, color = t.colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                log.note.ifBlank { treeWorkSourceLabel(log) + "记录" },
+                style = t.type.caption,
+                color = t.colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(treeShortMinutes(log.minutes), style = t.type.meta, color = t.colors.ink2, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.width(t.space.s))
+        Text(
+            treeWorkSourceLabel(log),
+            style = t.type.caption,
+            color = if (log.source == TreeWorkSource.TIMER) t.colors.accent else t.colors.ink3,
+            modifier = Modifier
+                .clip(RoundedCornerShape(t.radius.pill))
+                .background(if (log.source == TreeWorkSource.TIMER) t.colors.accentSoft.copy(alpha = 0.5f) else t.colors.sunken)
+                .padding(horizontal = t.space.s, vertical = 1.dp),
+        )
+    }
+}
+
+@Composable
+private fun TreeWeekBars(stats: TreePlanStats) {
+    val t = LocalTrellisTokens.current
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.Bottom) {
+        stats.weekDays.forEachIndexed { index, day ->
+            val minutes = stats.weekDayMinutes.getOrElse(index) { 0 }
+            val max = stats.weekDayMinutes.maxOrNull()?.coerceAtLeast(1) ?: 1
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box(
+                    Modifier
+                        .width(12.dp)
+                        .height((2 + minutes * 26 / max).dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (day == stats.today) t.colors.accent else t.colors.ruleStrong.copy(alpha = 0.45f)),
+                )
+                Text(treeWeekdayLabel(day), style = t.type.caption, color = t.colors.ink3)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 小零件
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TreePlanEmpty(onCreate: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.widthIn(max = 420.dp),
+            verticalArrangement = Arrangement.spacedBy(t.space.m),
+        ) {
+            Text("还没有计划", style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                "计划只需要一个名字；目标可写可不写。主题、行动、里程碑都可以以后慢慢补，空计划也能直接开始计时。",
+                style = t.type.meta,
+                color = t.colors.ink2,
+            )
+            TrellisButton(label = "新建计划", onClick = onCreate, kind = TrellisButtonKind.Primary, height = 34.dp)
+        }
+    }
+}
+
+@Composable
+private fun TreeTag(text: String) {
+    val t = LocalTrellisTokens.current
+    Text(
+        text,
+        style = t.type.caption,
+        color = t.colors.accent,
+        modifier = Modifier
+            .clip(RoundedCornerShape(t.radius.pill))
+            .background(t.colors.accentSoft.copy(alpha = 0.55f))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+@Composable
+private fun TreeCaret(expanded: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    Box(
+        modifier = Modifier.size(18.dp).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!enabled) return@Box
+        Canvas(Modifier.size(9.dp)) {
+            val s = this.size.minDimension
+            val stroke = s * 0.16f
+            val tint = t.colors.ink3
+            if (expanded) {
+                drawLine(tint, Offset(s * 0.15f, s * 0.32f), Offset(s * 0.5f, s * 0.68f), stroke, cap = StrokeCap.Round)
+                drawLine(tint, Offset(s * 0.5f, s * 0.68f), Offset(s * 0.85f, s * 0.32f), stroke, cap = StrokeCap.Round)
+            } else {
+                drawLine(tint, Offset(s * 0.32f, s * 0.15f), Offset(s * 0.68f, s * 0.5f), stroke, cap = StrokeCap.Round)
+                drawLine(tint, Offset(s * 0.68f, s * 0.5f), Offset(s * 0.32f, s * 0.85f), stroke, cap = StrokeCap.Round)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreeTimerButton(enabled: Boolean = true, onClick: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    val shape = RoundedCornerShape(t.radius.small)
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .trellisContact(shape)
+            .clip(shape)
+            .background(t.colors.surface)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        TreeTimerGlyph(13.dp, if (enabled) t.colors.accent else t.colors.ink3)
+    }
+}
+
+@Composable
+private fun TreeIconChip(label: String, onClick: () -> Unit, size: Dp = 28.dp) {
+    val t = LocalTrellisTokens.current
+    val shape = RoundedCornerShape(t.radius.small)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .trellisContact(shape)
+            .clip(shape)
+            .background(t.colors.surface)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = t.type.meta, color = t.colors.ink2)
+    }
+}
+
+@Composable
+private fun TreeQuickChip(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    val shape = RoundedCornerShape(t.radius.pill)
+    Box(
+        modifier = Modifier
+            .trellisContact(shape)
+            .clip(shape)
+            .background(if (enabled) t.colors.surface else t.colors.sunken)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = t.space.m, vertical = 5.dp),
+    ) {
+        Text(label, style = t.type.caption, color = if (enabled) t.colors.ink2 else t.colors.ink3)
+    }
+}
+
+@Composable
+private fun TreeActionCheck(checked: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    val shape = RoundedCornerShape(5.dp)
+    Box(
+        modifier = Modifier
+            .size(18.dp)
+            .clip(shape)
+            .background(if (checked) t.colors.accent else t.colors.sunken)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) CheckMark(size = 11.dp, tint = t.colors.onAccent)
+    }
+}
+
+@Composable
+private fun TreeCheckMark(checked: Boolean, size: Dp) {
+    val t = LocalTrellisTokens.current
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (checked) t.colors.accent else t.colors.sunken),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) CheckMark(size = size * 0.62f, tint = t.colors.onAccent)
+    }
+}
+
+@Composable
+private fun TreeTimerGlyph(size: Dp, tint: androidx.compose.ui.graphics.Color) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val stroke = s * 0.11f
+        drawCircle(tint, radius = s * 0.33f, center = Offset(s * 0.5f, s * 0.58f), style = Stroke(width = stroke))
+        drawLine(tint, Offset(s * 0.33f, s * 0.16f), Offset(s * 0.67f, s * 0.16f), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(tint, Offset(s * 0.5f, s * 0.16f), Offset(s * 0.5f, s * 0.30f), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(tint, Offset(s * 0.5f, s * 0.58f), Offset(s * 0.5f, s * 0.40f), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 统计与格式化
+// ---------------------------------------------------------------------------
+
+private data class TreePlanStats(
+    val totalMinutes: Int,
+    val weekMinutes: Int,
+    val todayMinutes: Int,
+    val themeCount: Int,
+    val themeMinutes: Map<String, Int>,
+    val themeToday: Map<String, Int>,
+    val themeDone: Map<String, Int>,
+    val themeTotal: Map<String, Int>,
+    val actionMinutes: Map<String, Int>,
+    val lastAt: Map<String, Long>,
+    val planLastAtMillis: Long?,
+    val logsByRecency: List<TreeWorkLog>,
+    val today: LocalDate,
+    val zone: ZoneId,
+    val weekStartLabel: String,
+    val todayLabel: String,
+    val weekDays: List<LocalDate>,
+    val weekDayMinutes: List<Int>,
+)
+
+private fun computeTreePlanStats(snapshot: TreePlanSnapshot, today: LocalDate, zone: ZoneId): TreePlanStats {
+    val themeById = snapshot.themes.associateBy { it.id.value }
+    val actionById = snapshot.actions.associateBy { it.id.value }
+    val themeMinutes = mutableMapOf<String, Int>()
+    val themeToday = mutableMapOf<String, Int>()
+    val actionMinutes = mutableMapOf<String, Int>()
+    val lastAt = mutableMapOf<String, Long>()
+    var planLast: Long? = null
+    var weekMinutes = 0
+    var todayMinutes = 0
+    val weekStart = today.with(DayOfWeek.MONDAY)
+    val weekDays = (0..6).map { weekStart.plusDays(it.toLong()) }
+    val weekDayMinutes = MutableList(7) { 0 }
+
+    fun themeChain(start: String?): List<String> {
+        val out = mutableListOf<String>()
+        var cur = start
+        var guard = 0
+        while (cur != null && guard < 64) {
+            out += cur
+            cur = themeById[cur]?.parentId?.value
+            guard++
+        }
+        return out
+    }
+
+    snapshot.workLogs.forEach { log ->
+        val date = Instant.ofEpochMilli(log.loggedAt).atZone(zone).toLocalDate()
+        planLast = maxOf(planLast ?: log.loggedAt, log.loggedAt)
+        val index = weekDays.indexOf(date)
+        if (index >= 0) {
+            weekMinutes += log.minutes
+            weekDayMinutes[index] += log.minutes
+        }
+        if (date == today) todayMinutes += log.minutes
+        val ref = log.node
+        val ids: List<String> = when (ref?.kind) {
+            PlanNodeKind.ACTION -> {
+                val themeId = actionById[ref.id]?.themeId?.value
+                listOf(ref.id) + themeChain(themeId)
+            }
+            PlanNodeKind.THEME -> themeChain(ref.id)
+            PlanNodeKind.PLAN, null -> emptyList()
+        }
+        if (ref?.kind == PlanNodeKind.ACTION) {
+            actionMinutes[ref.id] = (actionMinutes[ref.id] ?: 0) + log.minutes
+            lastAt[ref.id] = maxOf(lastAt[ref.id] ?: log.loggedAt, log.loggedAt)
+        }
+        ids.forEach { id ->
+            themeMinutes[id] = (themeMinutes[id] ?: 0) + log.minutes
+            lastAt[id] = maxOf(lastAt[id] ?: log.loggedAt, log.loggedAt)
+            if (date == today) themeToday[id] = (themeToday[id] ?: 0) + log.minutes
+        }
+    }
+
+    val themeDone = mutableMapOf<String, Int>()
+    val themeTotal = mutableMapOf<String, Int>()
+    fun countTheme(id: String): Pair<Int, Int> {
+        var done = snapshot.actions.count { it.themeId?.value == id && it.done }
+        var total = snapshot.actions.count { it.themeId?.value == id }
+        snapshot.themes.filter { it.parentId?.value == id }.forEach { child ->
+            val (childDone, childTotal) = countTheme(child.id.value)
+            done += childDone
+            total += childTotal
+        }
+        themeDone[id] = done
+        themeTotal[id] = total
+        return done to total
+    }
+    snapshot.themes.filter { it.parentId == null }.forEach { countTheme(it.id.value) }
+
+    val logs = snapshot.workLogs.sortedByDescending { it.loggedAt }
+    return TreePlanStats(
+        totalMinutes = snapshot.summary.loggedMinutes,
+        weekMinutes = weekMinutes,
+        todayMinutes = todayMinutes,
+        themeCount = snapshot.summary.themeCount,
+        themeMinutes = themeMinutes,
+        themeToday = themeToday,
+        themeDone = themeDone,
+        themeTotal = themeTotal,
+        actionMinutes = actionMinutes,
+        lastAt = lastAt,
+        planLastAtMillis = planLast,
+        logsByRecency = logs,
+        today = today,
+        zone = zone,
+        weekStartLabel = (today.with(DayOfWeek.MONDAY).monthValue).toString() + "/" + today.with(DayOfWeek.MONDAY).dayOfMonth,
+        todayLabel = (today.monthValue).toString() + "/" + today.dayOfMonth + " " + treeWeekdayName(today),
+        weekDays = weekDays,
+        weekDayMinutes = weekDayMinutes,
+    )
+}
+
+private fun treeNodeExists(ref: PlanNodeRef, snapshot: TreePlanSnapshot?): Boolean {
+    if (snapshot == null) return false
+    return when (ref.kind) {
+        PlanNodeKind.PLAN -> ref.id == snapshot.plan.id.value
+        PlanNodeKind.THEME -> snapshot.themes.any { it.id.value == ref.id }
+        PlanNodeKind.ACTION -> snapshot.actions.any { it.id.value == ref.id }
+    }
+}
+
+private fun treeNodePath(ref: PlanNodeRef, snapshot: TreePlanSnapshot): String {
+    return when (ref.kind) {
+        PlanNodeKind.PLAN -> snapshot.plan.title
+        PlanNodeKind.THEME -> {
+            val byId = snapshot.themes.associateBy { it.id.value }
+            val parts = mutableListOf<String>()
+            var id: String? = ref.id
+            var guard = 0
+            while (id != null && guard < 64) {
+                val theme = byId[id] ?: break
+                parts.add(0, theme.title)
+                id = theme.parentId?.value
+                guard++
+            }
+            (listOf(snapshot.plan.title) + parts).joinToString(" / ")
+        }
+        PlanNodeKind.ACTION -> {
+            val action = snapshot.actions.firstOrNull { it.id.value == ref.id } ?: return snapshot.plan.title
+            val themeId = action.themeId?.value
+            val base = if (themeId != null) {
+                treeNodePath(PlanNodeRef(PlanNodeKind.THEME, themeId), snapshot)
+            } else {
+                snapshot.plan.title
+            }
+            base + " / " + action.title
+        }
+    }
+}
+
+private fun treeTodayMinutes(minutes: Int): String = if (minutes <= 0) "0m" else treeShortMinutes(minutes)
+
+private fun treeShortMinutes(minutes: Int): String {
+    if (minutes <= 0) return "—"
+    val hours = minutes / 60
+    val rest = minutes % 60
+    return when {
+        hours <= 0 -> rest.toString() + "m"
+        rest == 0 -> hours.toString() + "h"
+        else -> hours.toString() + "h " + rest + "m"
+    }
+}
+
+private fun treeClockLabel(seconds: Int): String {
+    val m = seconds / 60
+    val s = seconds % 60
+    return m.toString().padStart(2, '0') + ":" + s.toString().padStart(2, '0')
+}
+
+private fun treeLastLabel(atMillis: Long?, stats: TreePlanStats): String {
+    if (atMillis == null) return "—"
+    val at = Instant.ofEpochMilli(atMillis).atZone(stats.zone)
+    val date = at.toLocalDate()
+    return when (date) {
+        stats.today -> at.format(DateTimeFormatter.ofPattern("HH:mm"))
+        stats.today.minusDays(1) -> "昨天 " + at.format(DateTimeFormatter.ofPattern("HH:mm"))
+        else -> date.monthValue.toString() + "/" + date.dayOfMonth
+    }
+}
+
+private fun treeDayLabel(date: LocalDate, today: LocalDate): String = when (date) {
+    today -> "今天"
+    today.minusDays(1) -> "昨天"
+    else -> date.monthValue.toString() + "/" + date.dayOfMonth
+}
+
+private fun treeWeekdayLabel(date: LocalDate): String = when (date.dayOfWeek) {
+    DayOfWeek.MONDAY -> "一"
+    DayOfWeek.TUESDAY -> "二"
+    DayOfWeek.WEDNESDAY -> "三"
+    DayOfWeek.THURSDAY -> "四"
+    DayOfWeek.FRIDAY -> "五"
+    DayOfWeek.SATURDAY -> "六"
+    DayOfWeek.SUNDAY -> "日"
+}
+
+private fun treeWeekdayName(date: LocalDate): String = "周" + treeWeekdayLabel(date)

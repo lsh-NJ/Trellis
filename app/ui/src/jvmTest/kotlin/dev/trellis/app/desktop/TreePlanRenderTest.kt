@@ -49,6 +49,7 @@ class TreePlanRenderTest {
     @Test
     fun rendersTreePlanSkeleton() = runBlocking {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))
         try {
             val planId = requireNotNull(runtime.createTreePlan("操作系统", "把进程、内存和调度吃透"))
             val theme = runtime.treePlanService.createTheme(planId, null, "进程与调度")
@@ -78,6 +79,7 @@ class TreePlanRenderTest {
     @Test
     fun rendersEmptyTreePlan() = runBlocking {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))
         try {
             runtime.currentTab = TAB_PLAN
             render(runtime, "build/ui-shot-plan-tree-empty.png")

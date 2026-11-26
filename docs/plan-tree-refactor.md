@@ -165,3 +165,14 @@
 
 每阶段结束：2× 截图对比 + 相关测试全绿，再进下一阶段。
 
+
+### 8.3 进度
+
+- **Phase 1（骨架）已完成（2026-11-27）**：
+  - 左计划列表（ListSidebarState.width）/ 主列 / 右辅助栏 324dp；< 1200dp 自动收掉右栏。
+  - 标题全部进卡（kicker + title），删除卡外 ChromeSectionHeader。
+  - 概览改 4 格指标条（总投入 / 本周 / 今天 / 行动）；主题与行动合并成一张主卡；最近投入独立一张；右栏计时 / 里程碑 / 文档 / Agent 四卡。
+  - 计划根、主题、行动三种计时目标都已接；计划页内联计时不弹独立计时窗，秒表由 AppScreen 的 ticker 推。
+  - 行动勾选、里程碑勾选、归档/恢复、新建主题/行动/里程碑、补记、+15/30/45/60 快速补记都可操作。
+  - 雾面皮肤 2× 截图：design/refactor/plan-tree-skeleton.png、plan-tree-details.png、plan-tree-empty.png。
+- 已知缺口：Phase 5 再处理行距/树缩进/页头字样的细节对齐；手机端仍未切换。

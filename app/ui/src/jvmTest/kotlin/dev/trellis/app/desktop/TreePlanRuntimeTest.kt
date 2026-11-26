@@ -103,6 +103,38 @@ class TreePlanRuntimeTest {
 
 
     @Test
+    fun themeAndPlanTimerWriteWorkLogs() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = assertNotNull(runtime.createTreePlan("计时"))
+            val themeId = assertNotNull(runtime.createTreeTheme(planId, null, "主题"))
+
+            runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.THEME, themeId.value), "主题")
+            runtime.hideTimerWindow()
+            runtime.startTimer()
+            runtime.timerTick(150)
+            runtime.stopTimerAndLog()
+            val themeLog = assertNotNull(runtime.treePlanSnapshot?.workLogs?.singleOrNull())
+            assertEquals(PlanNodeKind.THEME, themeLog.node?.kind)
+            assertEquals(themeId.value, themeLog.node?.id)
+            assertEquals(3, themeLog.minutes)
+            assertEquals(TreeWorkSource.TIMER, themeLog.source)
+
+            runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.PLAN, planId.value), "计时")
+            runtime.hideTimerWindow()
+            runtime.startTimer()
+            runtime.timerTick(61)
+            runtime.stopTimerAndLog()
+            val logs = runtime.treePlanSnapshot?.workLogs.orEmpty()
+            assertEquals(2, logs.size)
+            assertEquals(2, logs.first { it.node?.kind == PlanNodeKind.PLAN }.minutes)
+            assertEquals(5, runtime.treePlanSnapshot?.summary?.loggedMinutes)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
     fun savesPlanDocAddsMilestoneAndWorkLog() = runTest {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
         try {
