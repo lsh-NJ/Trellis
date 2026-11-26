@@ -56,7 +56,14 @@ import dev.trellis.domain.plan.StageView
 import dev.trellis.domain.plan.UnitDraft
 import dev.trellis.domain.plan.UnitProgress
 import dev.trellis.domain.plan.WeekDay
+import dev.trellis.domain.plan.tree.PlanNodeRef
+import dev.trellis.domain.plan.tree.TreePlanId
+import dev.trellis.domain.plan.tree.TreePlanService
+import dev.trellis.domain.plan.tree.TreePlanSnapshot
+import dev.trellis.domain.plan.tree.TreePlanSummary
+import dev.trellis.domain.plan.tree.TreeWorkSource
 import dev.trellis.feature.learning.LearningPlanStore
+import dev.trellis.feature.plan.tree.openSqliteTreePlanService
 import dev.trellis.feature.learning.PlanDocStore
 import dev.trellis.feature.learning.PlanWorkflowStore
 import dev.trellis.feature.exams.ExamSeed
@@ -5373,6 +5380,27 @@ class AppRuntime private constructor() {
     var planFocusId by mutableStateOf<String?>(null)
         private set
 
+    // ---------------- 新「主题+行动」计划模块 ----------------
+
+    /** 只有 dev flag 打开时才初始化；旧计划页在过渡期仍默认可用。 */
+    internal lateinit var treePlanService: TreePlanService
+
+    var planTreeEnabled by mutableStateOf(false)
+        private set
+
+    /** 新模块左栏：含归档计划；页面自己分组。 */
+    var treePlanAll by mutableStateOf<List<TreePlanSummary>>(emptyList())
+        private set
+
+    var treePlanFocusId by mutableStateOf<TreePlanId?>(null)
+        private set
+
+    var treePlanSnapshot by mutableStateOf<TreePlanSnapshot?>(null)
+        private set
+
+    /** 新模块自己的页头提示，不和旧 planMessage 混用。 */
+    var treePlanMessage by mutableStateOf<String?>(null)
+
     /** 计划的大类（显示用标签）：planId → 大类名。 */
     internal var planCategories by mutableStateOf<Map<String, String>>(emptyMap())
         private set
@@ -6244,6 +6272,116 @@ class AppRuntime private constructor() {
 
     /** 今天所在的 ISO 周，比如 "2026-W44"（走注入时钟，开发者模式拨日期后跟着变）。 */
     private fun currentIsoWeek(): String = clock.isoWeek()
+
+    // ---------------- 新「主题+行动」计划模块：运行时入口 ----------------
+
+    private fun treePlanServiceOrNull(): TreePlanService? =
+        if (planTreeEnabled && this::treePlanService.isInitialized) treePlanService else null
+
+    /**
+     * 取计划列表 + 当前计划快照。Step 2 只接计划级状态；主题/行动/里程碑的页面操作在后续步骤接。
+     *
+     * @param focus 新建/切换后要聚焦的计划；不传沿用当前焦点。
+     */
+    suspend fun refreshTreePlans(focus: TreePlanId? = null) {
+        val service = treePlanServiceOrNull() ?: return
+        if (focus != null) treePlanFocusId = focus
+        runCatching {
+            treePlanAll = service.plans(includeArchived = true)
+            val current = treePlanFocusId?.takeIf { id -> treePlanAll.any { it.plan.id == id } }
+                ?: treePlanAll.firstOrNull { !it.plan.isArchived }?.plan?.id
+                ?: treePlanAll.firstOrNull()?.plan?.id
+            treePlanFocusId = current
+            treePlanSnapshot = current?.let { service.snapshot(it) }
+        }.onFailure {
+            treePlanMessage = "计划库打不开：" + (it.message ?: "未知错误")
+        }
+    }
+
+    suspend fun selectTreePlan(planId: TreePlanId?) {
+        treePlanFocusId = planId
+        refreshTreePlans()
+    }
+
+    suspend fun createTreePlan(title: String, goal: String = ""): TreePlanId? {
+        val service = treePlanServiceOrNull() ?: return null
+        return try {
+            val plan = service.createPlan(title, goal)
+            treePlanMessage = "已新建计划「" + plan.title + "」"
+            refreshTreePlans(plan.id)
+            plan.id
+        } catch (e: Exception) {
+            treePlanMessage = "新建计划失败：" + (e.message ?: "未知错误")
+            null
+        }
+    }
+
+    suspend fun updateTreePlan(planId: TreePlanId, title: String, goal: String): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            service.updatePlan(planId, title, goal)
+            treePlanMessage = "计划已更新"
+            refreshTreePlans(planId)
+            true
+        } catch (e: Exception) {
+            treePlanMessage = "更新计划失败：" + (e.message ?: "未知错误")
+            false
+        }
+    }
+
+    suspend fun setTreePlanArchived(planId: TreePlanId, archived: Boolean): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            service.setPlanArchived(planId, archived)
+            treePlanMessage = if (archived) "计划已归档" else "计划已恢复"
+            refreshTreePlans(planId)
+            true
+        } catch (e: Exception) {
+            treePlanMessage = "归档操作失败：" + (e.message ?: "未知错误")
+            false
+        }
+    }
+
+    suspend fun deleteTreePlan(planId: TreePlanId): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            service.deletePlan(planId)
+            treePlanMessage = "计划已删除"
+            if (treePlanFocusId == planId) treePlanFocusId = null
+            refreshTreePlans()
+            true
+        } catch (e: Exception) {
+            treePlanMessage = "删除计划失败：" + (e.message ?: "未知错误")
+            false
+        }
+    }
+
+    /**
+     * 先给新模块一个「手动补记」入口；FocusTimer 的 target 迁移在节点行做出来之后接（Step 4/5）。
+     * 只记录投入，不勾行动。
+     */
+    suspend fun addTreePlanWorkLog(
+        planId: TreePlanId,
+        node: PlanNodeRef?,
+        minutes: Int,
+        source: TreeWorkSource = TreeWorkSource.MANUAL,
+        note: String = "",
+    ): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            service.addWorkLog(planId, node, minutes, source, note)
+            treePlanMessage = "已记录 " + minutes + " 分钟"
+            refreshTreePlans(planId)
+            true
+        } catch (e: Exception) {
+            treePlanMessage = "记录时间失败：" + (e.message ?: "未知错误")
+            false
+        }
+    }
+
+    fun clearTreePlanMessage() {
+        treePlanMessage = null
+    }
 
     fun selectPlan(planId: String?) {
         planFocusId = planId
@@ -7160,6 +7298,7 @@ class AppRuntime private constructor() {
         undoScope.cancel()
         syncJob?.cancel()
         syncScope.cancel()
+        if (this::treePlanService.isInitialized) runCatching { treePlanService.close() }
         if (this::kernel.isInitialized) kernel.shutdown()
     }
 
@@ -8100,6 +8239,8 @@ class AppRuntime private constructor() {
              * 又没有任何真实用途，已经移到这里之外的测试夹具里了。
              */
             extraBuiltins: List<Plugin> = emptyList(),
+            /** Step 3 接入前先用 dev flag 看新计划页；默认仍走旧计划页。 */
+            planTreeEnabled: Boolean = System.getenv("TRELLIS_PLAN_TREE")?.trim() == "1",
         ): AppRuntime {
             val runtime = AppRuntime()
             // 时间源先定：内核、计划后端、AI 工具都从同一个钟取时间（规范见 docs/time-conventions.md）。
@@ -8160,6 +8301,18 @@ class AppRuntime private constructor() {
             runtime.storeFile = storeFile
             runtime.pluginsDir = pluginsDir
             runtime.home = home
+            // 新计划模块的 SQLite 与旧 plan.db 隔离；只有 dev flag 打开时才建/读。
+            runtime.planTreeEnabled = planTreeEnabled
+            if (planTreeEnabled) {
+                runCatching {
+                    runtime.treePlanService = openSqliteTreePlanService(
+                        File(home, "plans/plan-tree.db").toPath(),
+                    ) { runtime.clock.nowMs() }
+                }.onFailure {
+                    runtime.planTreeEnabled = false
+                    runtime.treePlanMessage = "新计划库打不开：" + (it.message ?: "未知错误")
+                }
+            }
             // 模拟时间必须让人看见：启动日志 + 页面徽章，不允许静默生效。
             runtime.simulatedToday = clockSetup.clock.simulatedDate()
             if (runtime.simulatedToday != null) {
@@ -8218,10 +8371,11 @@ class AppRuntime private constructor() {
             runtime.reloadExamBank()
             runtime.wireApprovalDialog()
 
-            if (plan.plans().isEmpty()) plan.createPlan("我的第一个计划")
+            if (!runtime.planTreeEnabled && plan.plans().isEmpty()) plan.createPlan("我的第一个计划")
             runtime.refresh()
             // 待办板上的计划节点是启动时就要有的：不点计划页也得看得见。
             runtime.refreshPlan()
+            if (runtime.planTreeEnabled) runtime.refreshTreePlans()
             // 账号：本地缓存先读出来（离线也能显示），后台用 token 校验一次。
             runtime.accountStore = AccountStore(home)
             runtime.account = runtime.accountStore.load()?.let { saved ->

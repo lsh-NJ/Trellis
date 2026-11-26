@@ -1,6 +1,6 @@
 # 计划模块重构：主题 + 行动
 
-> 状态：**Step 1 · 契约与存储已完成**（2026-11-26）
+> 状态：**Step 2 · AppRuntime 接入已完成**（2026-11-26）
 > 目标：把现有「学习计划（阶段 / 周 / occurrence / 复盘）」替换为「计划 → 主题 → 行动」模块。
 > 产品参考：`docs/design/plan-module-mvp.html`（只看信息架构；视觉走现行 UI 规范）。
 
@@ -79,11 +79,11 @@
 - 覆盖：嵌套主题、循环防护、行动完成不改变主题/计划、归档只读、时间汇总。
 - 不接 UI。
 
-### Step 2 · AppRuntime 接入
-- 新 service 注入 runtime；计划列表、当前计划、创建/归档/恢复、刷新。
-- 计时器接新 work log（只记录，不自动勾选）。
-- 加新页面开关；旧页保持默认可用。
-- 产出：runtime 测试 + 编译。
+### Step 2 · AppRuntime 接入（已完成）
+- 新 service 注入 runtime；计划列表、当前计划、创建/归档/恢复/删除/刷新。
+- 加 `TRELLIS_PLAN_TREE=1` / `create(planTreeEnabled=…)` 开关；旧页保持默认可用。
+- 手动补记 work log 已接；FocusTimer 的目标类型迁移放到节点行做出来之后（Step 4/5），避免没有节点 UI 时先写死一套临时 target。
+- 产出：`TreePlanRuntimeTest`（3 组）+ 编译。
 
 ### Step 3 · 新计划页骨架
 - 新 `PlanTreeScreen`：计划列表、页头（名称/目标/归档）、新建、空态、计划文档入口。

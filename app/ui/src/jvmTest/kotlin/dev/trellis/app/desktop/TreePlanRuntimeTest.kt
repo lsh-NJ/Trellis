@@ -1,0 +1,92 @@
+package dev.trellis.app.desktop
+
+import dev.trellis.domain.plan.tree.TreeWorkSource
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+
+/**
+ * Step 2：新计划模块的运行时入口。
+ *
+ * 这里不渲染页面，只验证「service 注入 → 列表/焦点/快照 → 新建/改名/归档/恢复/删除/补记」
+ * 这一层；主题/行动节点操作在后续步骤接。
+ */
+class TreePlanRuntimeTest {
+
+    private fun tempHome(): File =
+        Files.createTempDirectory("trellis-plan-tree-runtime").toFile().apply { deleteOnExit() }
+
+    @Test
+    fun enabledRuntimeCreatesListsAndDeletesTreePlan() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            assertTrue(runtime.planTreeEnabled)
+            assertTrue(runtime.treePlanAll.isEmpty())
+            assertNull(runtime.treePlanFocusId)
+            assertNull(runtime.treePlanSnapshot)
+
+            val id = assertNotNull(runtime.createTreePlan("操作系统", "把进程与内存吃透"))
+            assertEquals("操作系统", runtime.treePlanSnapshot?.plan?.title)
+            assertEquals(1, runtime.treePlanAll.size)
+            assertTrue(runtime.treePlanMessage?.contains("已新建") == true)
+
+            assertTrue(runtime.updateTreePlan(id, "操作系统 2", "新目标"))
+            assertEquals("操作系统 2", runtime.treePlanSnapshot?.plan?.title)
+            assertEquals("新目标", runtime.treePlanSnapshot?.plan?.goal)
+
+            assertTrue(runtime.addTreePlanWorkLog(id, null, 25, TreeWorkSource.MANUAL, "补记"))
+            assertEquals(25, runtime.treePlanSnapshot?.summary?.loggedMinutes)
+
+            assertTrue(runtime.setTreePlanArchived(id, true))
+            assertTrue(runtime.treePlanAll.single().plan.isArchived)
+            assertTrue(runtime.treePlanSnapshot?.plan?.isArchived == true)
+            assertTrue(runtime.setTreePlanArchived(id, false))
+            assertFalse(runtime.treePlanAll.single().plan.isArchived)
+
+            assertTrue(runtime.deleteTreePlan(id))
+            assertTrue(runtime.treePlanAll.isEmpty())
+            assertNull(runtime.treePlanSnapshot)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun focusFallsBackToActivePlanAndDeleteMovesFocus() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val first = assertNotNull(runtime.createTreePlan("A"))
+            val second = assertNotNull(runtime.createTreePlan("B"))
+            assertEquals(second, runtime.treePlanFocusId)
+
+            runtime.setTreePlanArchived(second, true)
+            runtime.selectTreePlan(first)
+            assertEquals(first, runtime.treePlanFocusId)
+
+            runtime.deleteTreePlan(first)
+            assertEquals(second, runtime.treePlanFocusId)
+            assertTrue(runtime.treePlanAll.single().plan.isArchived)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun flagOffKeepsOldPlanPathAndDoesNotOpenTreeDb() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = false)
+        try {
+            assertFalse(runtime.planTreeEnabled)
+            assertTrue(runtime.treePlanAll.isEmpty())
+            assertNull(runtime.treePlanSnapshot)
+            assertFalse(File(runtime.home, "plans/plan-tree.db").exists())
+        } finally {
+            runtime.shutdown()
+        }
+    }
+}
