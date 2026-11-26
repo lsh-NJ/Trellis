@@ -62,6 +62,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -94,6 +95,15 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
     }
     val effectiveSelected = selected?.takeIf { treeNodeExists(it, snapshot) }
         ?: plan?.let { PlanNodeRef(PlanNodeKind.PLAN, it.id.value) }
+    val runningRef = runtime.treeTimerTarget?.node
+
+    // 页头回执：4 秒后自动收起，别让它变成常驻噪音。
+    LaunchedEffect(runtime.treePlanMessage) {
+        if (runtime.treePlanMessage != null) {
+            delay(4_000)
+            runtime.treePlanMessage = null
+        }
+    }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = maxWidth >= 1200.dp
@@ -126,6 +136,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                 snapshot = snapshot,
                                 stats = stats,
                                 selected = effectiveSelected,
+                                runningRef = runningRef,
                                 onSelect = { selected = it },
                                 onStartTimer = startTimer,
                                 onArchive = { archived ->
@@ -149,15 +160,15 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                 onAddMilestone = { showMilestone = true },
                                 onAddAction = { addKind = TreePlanAddKind.Action },
                                 onAddWorkLog = { showWorkLog = true },
-                                onStopTimer = { scope.launch { runtime.stopTimerAndLog() } },
-                                onQuickLog = { minutes ->
+                                onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
+                                onQuickLog = { minutes, note ->
                                     scope.launch {
                                         runtime.addTreePlanWorkLog(
                                             planId = plan.id,
                                             node = effectiveSelected,
                                             minutes = minutes,
                                             source = TreeWorkSource.MANUAL,
-                                            note = "补记",
+                                            note = note.ifBlank { "补记" },
                                         )
                                     }
                                 },
@@ -170,6 +181,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                             snapshot = snapshot,
                             stats = stats,
                             selected = effectiveSelected,
+                            runningRef = runningRef,
                             onSelect = { selected = it },
                             onStartTimer = startTimer,
                             onArchive = { archived ->
@@ -419,6 +431,7 @@ private fun TreePlanMain(
     snapshot: TreePlanSnapshot,
     stats: TreePlanStats,
     selected: PlanNodeRef?,
+    runningRef: PlanNodeRef?,
     onSelect: (PlanNodeRef) -> Unit,
     onStartTimer: (PlanNodeRef, String) -> Unit,
     onArchive: (Boolean) -> Unit,
@@ -449,6 +462,9 @@ private fun TreePlanMain(
         if (plan.isArchived) {
             item { TreeArchiveBanner(onRestore = { onArchive(false) }) }
         }
+        runtime.treePlanMessage?.let { message ->
+            item { TreeMessageBanner(message) { runtime.treePlanMessage = null } }
+        }
         item { TreeMetrics(stats = stats, summary = snapshot.summary) }
         item {
             TreeTopicsCard(
@@ -456,6 +472,7 @@ private fun TreePlanMain(
                 snapshot = snapshot,
                 stats = stats,
                 selected = selected,
+                runningRef = runningRef,
                 collapsed = collapsed,
                 onToggleCollapse = { id ->
                     collapsed = if (id in collapsed) collapsed - id else collapsed + id
@@ -557,6 +574,58 @@ private fun TreeArchiveBanner(onRestore: () -> Unit) {
 }
 
 @Composable
+private fun TreeMessageBanner(message: String, onDismiss: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.small))
+            .background(t.colors.accentSoft.copy(alpha = 0.5f))
+            .padding(horizontal = t.space.l, vertical = t.space.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(message, style = t.type.meta, color = t.colors.ink2, modifier = Modifier.weight(1f))
+        TreeTextAction("知道了", onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun TreeTextAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val t = LocalTrellisTokens.current
+    Text(
+        label,
+        style = t.type.caption,
+        color = if (enabled) t.colors.accent else t.colors.ink3,
+        modifier = Modifier
+            .clip(RoundedCornerShape(t.radius.pill))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = t.space.s, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun TreeNoteField(value: String, onValueChange: (String) -> Unit, placeholder: String) {
+    val t = LocalTrellisTokens.current
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = t.type.caption.merge(TextStyle(color = t.colors.ink)),
+        cursorBrush = SolidColor(t.colors.accent),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(32.dp)
+            .clip(RoundedCornerShape(t.radius.small))
+            .background(t.colors.sunken)
+            .padding(horizontal = t.space.m, vertical = 7.dp),
+        decorationBox = { inner ->
+            if (value.isEmpty()) Text(placeholder, style = t.type.caption, color = t.colors.ink3)
+            inner()
+        },
+    )
+}
+
+@Composable
 private fun TreeMetrics(stats: TreePlanStats, summary: TreePlanSummary) {
     val t = LocalTrellisTokens.current
     TrellisCardGroup {
@@ -564,9 +633,14 @@ private fun TreeMetrics(stats: TreePlanStats, summary: TreePlanSummary) {
             modifier = Modifier.fillMaxWidth().padding(horizontal = t.space.l, vertical = t.space.m),
             horizontalArrangement = Arrangement.spacedBy(t.space.l),
         ) {
-            TreeMetricCell("TOTAL INVESTED", treeShortMinutes(stats.totalMinutes), "只记录投入，不设目标", Modifier.weight(1f))
-            TreeMetricCell("THIS WEEK", treeShortMinutes(stats.weekMinutes), "自周一 · " + stats.weekStartLabel, Modifier.weight(1f))
-            TreeMetricCell("TODAY", treeShortMinutes(stats.todayMinutes), stats.todayLabel + " · 已记录", Modifier.weight(1f))
+            TreeMetricCell("TOTAL INVESTED", treeTodayMinutes(stats.totalMinutes), "只记录投入，不设目标", Modifier.weight(1f))
+            TreeMetricCell("THIS WEEK", treeTodayMinutes(stats.weekMinutes), "自周一 · " + stats.weekStartLabel, Modifier.weight(1f))
+            TreeMetricCell(
+                "TODAY",
+                treeTodayMinutes(stats.todayMinutes),
+                stats.todayLabel + if (stats.todayMinutes > 0) " · 已记录" else " · 还没有记录",
+                Modifier.weight(1f),
+            )
             TreeMetricCell(
                 "ACTIONS",
                 if (summary.actionCount > 0) summary.doneActionCount.toString() + " / " + summary.actionCount else "未设",
@@ -593,6 +667,7 @@ private fun TreeTopicsCard(
     snapshot: TreePlanSnapshot,
     stats: TreePlanStats,
     selected: PlanNodeRef?,
+    runningRef: PlanNodeRef?,
     collapsed: Set<String>,
     onToggleCollapse: (String) -> Unit,
     onSelect: (PlanNodeRef) -> Unit,
@@ -625,6 +700,7 @@ private fun TreeTopicsCard(
                 planTitle = plan.title,
                 stats = stats,
                 selected = selected?.kind == PlanNodeKind.PLAN,
+                running = runningRef?.kind == PlanNodeKind.PLAN,
                 onClick = { onSelect(PlanNodeRef(PlanNodeKind.PLAN, plan.id.value)) },
                 onTimer = { onStartTimer(PlanNodeRef(PlanNodeKind.PLAN, plan.id.value), plan.title) },
             )
@@ -638,6 +714,7 @@ private fun TreeTopicsCard(
                     actionsByParent = actionsByParent,
                     stats = stats,
                     selected = selected,
+                    runningRef = runningRef,
                     archived = plan.isArchived,
                     collapsed = collapsed,
                     onToggleCollapse = onToggleCollapse,
@@ -665,6 +742,7 @@ private fun TreeRootRow(
     planTitle: String,
     stats: TreePlanStats,
     selected: Boolean,
+    running: Boolean,
     onClick: () -> Unit,
     onTimer: () -> Unit,
 ) {
@@ -673,7 +751,13 @@ private fun TreeRootRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(t.radius.small))
-            .background(if (selected) t.colors.accentSoft.copy(alpha = 0.42f) else androidx.compose.ui.graphics.Color.Transparent)
+            .background(
+                when {
+                    running -> t.colors.accentSoft.copy(alpha = 0.7f)
+                    selected -> t.colors.accentSoft.copy(alpha = 0.42f)
+                    else -> androidx.compose.ui.graphics.Color.Transparent
+                },
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = t.space.s, vertical = t.space.s),
         verticalAlignment = Alignment.CenterVertically,
@@ -681,8 +765,14 @@ private fun TreeRootRow(
         Spacer(Modifier.width(18.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.xs)) {
-                Text(planTitle, style = t.type.control, color = t.colors.ink, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                TreeTag("计划")
+                Text(
+                    planTitle,
+                    style = t.type.control,
+                    color = if (running) t.colors.accent else t.colors.ink,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                TreeTag(if (running) "计时中" else "计划")
             }
             Text(
                 "今天 " + treeTodayMinutes(stats.todayMinutes) + " · 最近 " + treeLastLabel(stats.planLastAtMillis, stats) + " · " +
@@ -698,7 +788,7 @@ private fun TreeRootRow(
             Text("今天 " + treeTodayMinutes(stats.todayMinutes), style = t.type.caption, color = t.colors.ink3)
         }
         Spacer(Modifier.width(t.space.s))
-        TreeTimerButton(onClick = onTimer)
+        TreeTimerButton(running = running, onClick = onTimer)
     }
 }
 
@@ -710,6 +800,7 @@ private fun TreeThemeBranch(
     actionsByParent: Map<String?, List<TreeAction>>,
     stats: TreePlanStats,
     selected: PlanNodeRef?,
+    runningRef: PlanNodeRef?,
     archived: Boolean,
     collapsed: Set<String>,
     onToggleCollapse: (String) -> Unit,
@@ -724,11 +815,18 @@ private fun TreeThemeBranch(
     val acts = actionsByParent[id].orEmpty()
     val hasKids = kids.isNotEmpty() || acts.isNotEmpty()
     val selectedRow = selected?.kind == PlanNodeKind.THEME && selected.id == id
+    val runningRow = runningRef?.kind == PlanNodeKind.THEME && runningRef.id == id
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(t.radius.small))
-            .background(if (selectedRow) t.colors.accentSoft.copy(alpha = 0.42f) else androidx.compose.ui.graphics.Color.Transparent)
+            .background(
+                when {
+                    runningRow -> t.colors.accentSoft.copy(alpha = 0.7f)
+                    selectedRow -> t.colors.accentSoft.copy(alpha = 0.42f)
+                    else -> androidx.compose.ui.graphics.Color.Transparent
+                },
+            )
             .clickable { onSelect(PlanNodeRef(PlanNodeKind.THEME, id)) }
             .padding(start = t.space.xs + (depth * 18).dp, end = t.space.s, top = t.space.s, bottom = t.space.s),
         verticalAlignment = Alignment.CenterVertically,
@@ -742,7 +840,7 @@ private fun TreeThemeBranch(
             Text(
                 theme.title,
                 style = t.type.control,
-                color = if (selectedRow) t.colors.accent else t.colors.ink,
+                color = if (selectedRow || runningRow) t.colors.accent else t.colors.ink,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -765,6 +863,7 @@ private fun TreeThemeBranch(
         Spacer(Modifier.width(t.space.s))
         TreeTimerButton(
             enabled = !archived,
+            running = runningRow,
             onClick = { onStartTimer(PlanNodeRef(PlanNodeKind.THEME, id), theme.title) },
         )
     }
@@ -777,6 +876,7 @@ private fun TreeThemeBranch(
                 actionsByParent = actionsByParent,
                 stats = stats,
                 selected = selected,
+                runningRef = runningRef,
                 archived = archived,
                 collapsed = collapsed,
                 onToggleCollapse = onToggleCollapse,
@@ -787,7 +887,7 @@ private fun TreeThemeBranch(
         }
         if (acts.isNotEmpty()) {
             Text(
-                "行动 · 待办",
+                "行动 · 待办 · 可勾完成；不影响计划",
                 style = t.type.caption,
                 color = t.colors.ink3,
                 modifier = Modifier.padding(start = t.space.xs + (depth * 18 + 26).dp, top = t.space.xs, bottom = 1.dp),
@@ -798,6 +898,7 @@ private fun TreeThemeBranch(
                     depth = depth + 1,
                     stats = stats,
                     selected = selected,
+                    running = runningRef?.kind == PlanNodeKind.ACTION && runningRef.id == action.id.value,
                     archived = archived,
                     onClick = { onSelect(PlanNodeRef(PlanNodeKind.ACTION, action.id.value)) },
                     onToggle = { onToggleAction(action) },
@@ -814,6 +915,7 @@ private fun TreeActionRow(
     depth: Int,
     stats: TreePlanStats,
     selected: PlanNodeRef?,
+    running: Boolean,
     archived: Boolean,
     onClick: () -> Unit,
     onToggle: () -> Unit,
@@ -826,7 +928,13 @@ private fun TreeActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(t.radius.small))
-            .background(if (selectedRow) t.colors.accentSoft.copy(alpha = 0.42f) else androidx.compose.ui.graphics.Color.Transparent)
+            .background(
+                when {
+                    running -> t.colors.accentSoft.copy(alpha = 0.7f)
+                    selectedRow -> t.colors.accentSoft.copy(alpha = 0.42f)
+                    else -> androidx.compose.ui.graphics.Color.Transparent
+                },
+            )
             .clickable(onClick = onClick)
             .padding(start = t.space.xs + (depth * 18 + 26).dp, end = t.space.s, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -836,7 +944,11 @@ private fun TreeActionRow(
         Text(
             action.title,
             style = t.type.control,
-            color = if (action.done) t.colors.ink3 else t.colors.ink,
+            color = when {
+                running -> t.colors.accent
+                action.done -> t.colors.ink3
+                else -> t.colors.ink
+            },
             textDecoration = if (action.done) TextDecoration.LineThrough else null,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -844,7 +956,7 @@ private fun TreeActionRow(
         )
         Text(treeShortMinutes(stats.actionMinutes[id] ?: 0), style = t.type.meta, color = t.colors.ink3)
         Spacer(Modifier.width(t.space.s))
-        TreeTimerButton(enabled = !archived, onClick = onStartTimer)
+        TreeTimerButton(enabled = !archived, running = running, onClick = onStartTimer)
     }
 }
 
@@ -864,8 +976,8 @@ private fun TreePlanRail(
     onAddMilestone: () -> Unit,
     onAddAction: () -> Unit,
     onAddWorkLog: () -> Unit,
-    onStopTimer: () -> Unit,
-    onQuickLog: (Int) -> Unit,
+    onStopTimer: (String) -> Unit,
+    onQuickLog: (Int, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val t = LocalTrellisTokens.current
@@ -911,22 +1023,24 @@ private fun TreeTimerCard(
     snapshot: TreePlanSnapshot,
     selected: PlanNodeRef?,
     onStartTimer: (PlanNodeRef, String) -> Unit,
-    onStopTimer: () -> Unit,
+    onStopTimer: (String) -> Unit,
     onAddWorkLog: () -> Unit,
-    onQuickLog: (Int) -> Unit,
+    onQuickLog: (Int, String) -> Unit,
 ) {
     val t = LocalTrellisTokens.current
     val plan = snapshot.plan
     val treeTarget = runtime.treeTimerTarget
-    val running = treeTarget != null
-    val targetRef = if (running) treeTarget?.node else selected
-    val targetTitle = if (running) treeTarget?.title.orEmpty() else selected?.let { treeNodePath(it, snapshot) }.orEmpty()
-    val clock = if (running) treeClockLabel(runtime.timerElapsedSeconds) else "00:00"
+    val attached = treeTarget != null
+    val paused = attached && !runtime.timerRunning
+    val targetTitle = if (attached) treeTarget?.title.orEmpty() else selected?.let { treeNodePath(it, snapshot) }.orEmpty()
+    val clock = if (attached) treeClockLabel(runtime.timerElapsedSeconds) else "00:00"
+    var note by remember { mutableStateOf("") }
+
     TrellisCardGroup {
         Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("FOCUS TIMER", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (running) TreeTag(if (runtime.timerRunning) "进行中" else "已暂停")
+                if (attached) TreeTag(if (paused) "已暂停" else "计时中")
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.s)) {
                 Box(Modifier.size(6.dp).clip(CircleShape).background(t.colors.accent))
@@ -938,61 +1052,88 @@ private fun TreeTimerCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(clock, style = t.type.stat, color = if (running) t.colors.accent else t.colors.ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                clock,
+                style = t.type.stat,
+                color = when {
+                    paused -> t.colors.ink2
+                    attached -> t.colors.accent
+                    else -> t.colors.ink
+                },
+                fontWeight = FontWeight.SemiBold,
+            )
             Text(
                 when {
                     plan.isArchived -> "计划已归档，恢复后才能继续计时。"
-                    running -> "计时结束会写一条工作记录；不会勾行动。"
+                    paused -> "已暂停；继续后这段仍然算同一次计时。"
+                    attached -> "计时结束会写一条工作记录；不会勾行动。"
                     else -> "先选一个主题或行动；空计划可以直接在计划根上计时。"
                 },
                 style = t.type.caption,
                 color = t.colors.ink3,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(t.space.s), verticalAlignment = Alignment.CenterVertically) {
-                val selectedRef = selected
-                TrellisButton(
-                    label = if (running) "结束并记入" else "开始计时",
-                    onClick = {
-                        if (running) {
-                            onStopTimer()
-                        } else if (selectedRef != null) {
-                            onStartTimer(selectedRef, treeNodePath(selectedRef, snapshot))
-                        }
-                    },
-                    kind = TrellisButtonKind.Primary,
-                    enabled = !plan.isArchived,
-                    height = 32.dp,
-                )
-                if (running) {
+                if (!attached) {
                     TrellisButton(
-                        label = "取消",
-                        onClick = { runtime.closeTimer() },
-                        kind = TrellisButtonKind.Ghost,
+                        label = "开始计时",
+                        onClick = {
+                            selected?.let { onStartTimer(it, treeNodePath(it, snapshot)) }
+                        },
+                        kind = TrellisButtonKind.Primary,
+                        enabled = !plan.isArchived && selected != null,
+                        height = 32.dp,
+                    )
+                } else {
+                    TrellisButton(
+                        label = if (paused) "继续" else "暂停",
+                        onClick = { runtime.toggleTimerPause() },
+                        kind = TrellisButtonKind.Solid,
+                        enabled = !plan.isArchived,
+                        height = 32.dp,
+                    )
+                    TrellisButton(
+                        label = "结束并记入",
+                        onClick = {
+                            onStopTimer(note)
+                            note = ""
+                        },
+                        kind = TrellisButtonKind.Primary,
+                        enabled = !plan.isArchived,
                         height = 32.dp,
                     )
                 }
             }
-            val targetLabel = when (selected?.kind) {
-                PlanNodeKind.ACTION -> "行动"
-                PlanNodeKind.THEME -> "主题"
-                PlanNodeKind.PLAN -> "计划"
-                null -> "主题"
+            if (attached) {
+                TreeTextAction("取消这次计时", enabled = !plan.isArchived) { runtime.closeTimer() }
+                TreeNoteField(
+                    value = note,
+                    onValueChange = { note = it },
+                    placeholder = "这次计时的备注（可选）",
+                )
             }
-            Text("补记到当前" + targetLabel, style = t.type.caption, color = t.colors.ink3)
-            Row(horizontalArrangement = Arrangement.spacedBy(t.space.xs)) {
-                listOf(15, 30, 45, 60).forEach { minutes ->
-                    TreeQuickChip("+" + minutes + "m", enabled = !plan.isArchived && !running) { onQuickLog(minutes) }
+            if (!attached) {
+                val targetLabel = when (selected?.kind) {
+                    PlanNodeKind.ACTION -> "行动"
+                    PlanNodeKind.THEME -> "主题"
+                    PlanNodeKind.PLAN -> "计划"
+                    null -> "主题"
                 }
+                Text("补记到当前" + targetLabel, style = t.type.caption, color = t.colors.ink3)
+                Row(horizontalArrangement = Arrangement.spacedBy(t.space.xs)) {
+                    listOf(15, 30, 45, 60).forEach { minutes ->
+                        TreeQuickChip("+" + minutes + "m", enabled = !plan.isArchived) {
+                            onQuickLog(minutes, note)
+                            note = ""
+                        }
+                    }
+                }
+                TreeNoteField(
+                    value = note,
+                    onValueChange = { note = it },
+                    placeholder = "补记备注（可选）",
+                )
+                TreeTextAction("补记…", enabled = !plan.isArchived, onClick = onAddWorkLog)
             }
-            Text(
-                "补记…",
-                style = t.type.caption,
-                color = t.colors.accent,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(t.radius.pill))
-                    .clickable(enabled = !plan.isArchived && !running, onClick = onAddWorkLog)
-                    .padding(horizontal = t.space.s, vertical = 2.dp),
-            )
         }
     }
 }
@@ -1311,7 +1452,7 @@ private fun TreeCaret(expanded: Boolean, enabled: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun TreeTimerButton(enabled: Boolean = true, onClick: () -> Unit) {
+private fun TreeTimerButton(enabled: Boolean = true, running: Boolean = false, onClick: () -> Unit) {
     val t = LocalTrellisTokens.current
     val shape = RoundedCornerShape(t.radius.small)
     Box(
@@ -1319,11 +1460,11 @@ private fun TreeTimerButton(enabled: Boolean = true, onClick: () -> Unit) {
             .size(26.dp)
             .trellisContact(shape)
             .clip(shape)
-            .background(t.colors.surface)
+            .background(if (running) t.colors.accentSoft.copy(alpha = 0.75f) else t.colors.surface)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        TreeTimerGlyph(13.dp, if (enabled) t.colors.accent else t.colors.ink3)
+        TreeTimerGlyph(13.dp, if (!enabled) t.colors.ink3 else t.colors.accent)
     }
 }
 

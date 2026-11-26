@@ -135,6 +135,31 @@ class TreePlanRuntimeTest {
     }
 
     @Test
+    fun pauseDoesNotCountAndStopKeepsNote() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = assertNotNull(runtime.createTreePlan("暂停"))
+            val themeId = assertNotNull(runtime.createTreeTheme(planId, null, "主题"))
+            runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.THEME, themeId.value), "主题")
+            runtime.hideTimerWindow()
+            runtime.startTimer()
+            runtime.timerTick(60)
+            runtime.toggleTimerPause()
+            assertFalse(runtime.timerRunning)
+            runtime.timerTick(300)
+            runtime.toggleTimerPause()
+            assertTrue(runtime.timerRunning)
+            runtime.timerTick(60)
+            runtime.stopTimerAndLog("复盘 Dijkstra")
+            val log = assertNotNull(runtime.treePlanSnapshot?.workLogs?.singleOrNull())
+            assertEquals(2, log.minutes)
+            assertEquals("复盘 Dijkstra", log.note)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
     fun savesPlanDocAddsMilestoneAndWorkLog() = runTest {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
         try {

@@ -3,6 +3,8 @@ package dev.trellis.app.desktop
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.unit.Density
+import dev.trellis.domain.plan.tree.PlanNodeKind
+import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeWorkSource
 import java.io.File
 import java.nio.file.Files
@@ -71,6 +73,30 @@ class TreePlanRenderTest {
             render(runtime, "build/ui-shot-plan-tree-details.png", height = 3200)
             assertTrue(runtime.treePlanSnapshot?.summary?.themeCount == 2, "测试数据没进快照")
             assertTrue(runtime.treePlanAll.size == 2, "应有一个进行中 + 一个归档计划")
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun rendersRunningTreeTimer() = runBlocking {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))
+        try {
+            val planId = requireNotNull(runtime.createTreePlan("操作系统", "把进程、内存和调度吃透"))
+            val theme = runtime.treePlanService.createTheme(planId, null, "进程与调度")
+            runtime.treePlanService.createTheme(planId, theme.id, "调度策略")
+            runtime.treePlanService.createAction(planId, theme.id, "读 CFS 调度器")
+            runtime.selectTreePlan(planId)
+            runtime.currentTab = TAB_PLAN
+
+            runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.THEME, theme.id.value), "进程与调度")
+            runtime.hideTimerWindow()
+            runtime.startTimer()
+            runtime.timerTick(90)
+            render(runtime, "build/ui-shot-plan-tree-timer.png")
+            assertTrue(runtime.treeTimerTarget != null)
+            runtime.stopTimerAndLog("渲染计时")
         } finally {
             runtime.shutdown()
         }

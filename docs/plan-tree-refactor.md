@@ -176,3 +176,11 @@
   - 行动勾选、里程碑勾选、归档/恢复、新建主题/行动/里程碑、补记、+15/30/45/60 快速补记都可操作。
   - 雾面皮肤 2× 截图：design/refactor/plan-tree-skeleton.png、plan-tree-details.png、plan-tree-empty.png。
 - 已知缺口：Phase 5 再处理行距/树缩进/页头字样的细节对齐；手机端仍未切换。
+
+### 8.4 Phase 2 · 计时闭环（已完成）
+
+- 右栏计时卡：开始 / 暂停 / 继续 / 结束并记入 / 取消；暂停期间秒表不累计（有运行时测试钉住）。
+- 计时中：右栏显示「计时中 · 目标路径 · 01:30」，树上对应行高亮、计时钮换成强调底，计划根/主题/行动都支持。
+- 备注：计时结束的备注会写进工作记录；补记备注会写进补记记录。
+- 结束回执：页头横幅 4 秒自动收起（成功/失败都有）。
+- 测试：新增 pauseDoesNotCountAndStopKeepsNote；TreePlanRenderTest 增加计时中场景截图 plan-tree-timer.png。

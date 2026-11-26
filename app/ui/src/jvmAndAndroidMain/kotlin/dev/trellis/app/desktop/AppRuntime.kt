@@ -891,7 +891,7 @@ class AppRuntime private constructor() {
      * 计划侧要的是「这段时间在做什么」，分钟由 session 的起止自己算。
      * 计划节点记完后再看一眼累计计时：够预估时长就自动勾上（[autoCompleteNodeFromTimer]）。
      */
-    suspend fun stopTimerAndLog() {
+    suspend fun stopTimerAndLog(note: String = "计时") {
         val minutes = minutesToLog(timerElapsedSeconds)
         val treeTarget = treeTimerTarget
         if (treeTarget != null) {
@@ -903,7 +903,7 @@ class AppRuntime private constructor() {
                         node = treeTarget.node,
                         minutes = minutes,
                         source = TreeWorkSource.TIMER,
-                        note = "计时",
+                        note = note,
                     )
                     treePlanMessage = "记了 " + minutes + " 分钟：" + treeTarget.title
                     refreshTreePlans(treeTarget.planId)
