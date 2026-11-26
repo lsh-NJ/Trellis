@@ -156,16 +156,14 @@ internal fun ListSidebarSplitter(modifier: Modifier = Modifier) {
             },
         contentAlignment = Alignment.Center,
     ) {
+        // 平时不画任何东西：8dp 命中区还在，鼠标移上去才浮出 2dp 强调条（拒绝一切线）。
+        // 以前常驻 1dp 灰线，等于给每页画了一条谁也没要的分隔线。
         Box(
             Modifier
-                .width(if (active) 2.dp else 1.dp)
+                .width(2.dp)
                 .fillMaxHeight()
                 .background(
-                    if (active) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    },
+                    if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                 ),
         )
     }
@@ -177,28 +175,29 @@ internal fun ListSidebarSplitter(modifier: Modifier = Modifier) {
  */
 @Composable
 internal fun Modifier.listRowSurface(selected: Boolean, hovered: Boolean): Modifier {
+    val tokens = LocalTrellisTokens.current
+    // 侧栏是「背景块」（淡主题色），行是它上面唯一可交互的东西：
+    // 选中 = 纯白（跟背景块拉开一档），hover = 半透明白，未选中 = 透明。
+    // 不再用主题淡色块 + 左侧竖条：那条竖条本身也是一条线。
     val background = when {
-        selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        hovered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.06f)
+        selected -> tokens.colors.surface
+        hovered -> tokens.colors.surface.copy(alpha = 0.45f)
         else -> Color.Transparent
     }
     return this
         // A-30：46dp 是行高下限，不锁死 —— 大字号下标题+副标题两行会超过 46dp，
         // 固定高度会把副标题裁掉；改 defaultMinSize 后行高只长不裁。
         .defaultMinSize(minHeight = 46.dp)
-        .clip(RoundedCornerShape(4.dp))
+        .clip(RoundedCornerShape(tokens.radius.control))
         .background(background)
 }
 
-/** 选中行左侧的 2dp 主色竖条（对话页会话行、知识库笔记/概念行共用）。 */
+/**
+ * 选中行的左侧竖条——**已停用**。
+ *
+ * 它本质上是画了一条 2dp 的线，和「拒绝一切线」冲突；选中的表达已经交给
+ * 整行纯白背景（见 [listRowSurface]）。函数保留成空实现，调用点不用改。
+ */
 @Composable
-internal fun ListRowSelectionBar(selected: Boolean) {
-    if (selected) {
-        Box(
-            Modifier
-                .width(2.dp)
-                .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.primary),
-        )
-    }
-}
+@Suppress("UNUSED_PARAMETER")
+internal fun ListRowSelectionBar(selected: Boolean) = Unit

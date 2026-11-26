@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head><meta charset="utf-8"><title>雾面玻璃 · 桌面端样张</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'light';</script>
+<link rel="stylesheet" href="mist-glass-tokens.css">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;font-family:var(--font);font-size:var(--fs-body);
+  color:var(--ink-1);background:linear-gradient(180deg,var(--bg-top),var(--bg-bottom))}
+.app{display:grid;grid-template-rows:38px 1fr 28px;height:900px}
+
+/* —— 窗口标题栏 —— */
+.titlebar{display:flex;align-items:center;gap:14px;padding:0 14px;border-bottom:var(--hairline) solid var(--divider)}
+.lights{display:flex;gap:7px}
+.lights i{width:11px;height:11px;border-radius:var(--r-pill);background:var(--line-strong);display:block}
+.titlebar .name{font-size:var(--fs-small);font-weight:600;color:var(--ink-2)}
+.titlebar .spacer{flex:1}
+.kbd{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:var(--r-1);
+  border:var(--hairline) solid var(--line-strong);color:var(--ink-3);font-size:var(--fs-micro)}
+.kbd b{font:600 11px/1 "SF Mono",Menlo,monospace;color:var(--ink-2)}
+.avatar{width:22px;height:22px;border-radius:var(--r-pill);background:var(--accent-weak);color:var(--accent);
+  display:grid;place-items:center;font-size:var(--fs-micro);font-weight:600}
+
+/* —— 主体三栏 —— */
+.body{display:grid;grid-template-columns:64px 268px 1fr;overflow:hidden}
+.rail{border-right:var(--hairline) solid var(--divider);display:flex;flex-direction:column;align-items:center;
+  padding:14px 0;gap:4px}
+.rail .logo{width:30px;height:30px;border-radius:var(--r-2);background:var(--accent);color:var(--on-accent);
+  display:grid;place-items:center;font-weight:700;font-size:15px;margin-bottom:12px}
+.nav{width:44px;height:34px;border-radius:var(--r-2);display:grid;place-items:center;
+  font-size:var(--fs-micro);color:var(--ink-3);cursor:pointer}
+.nav:hover{background:var(--hover-tint);color:var(--ink-2)}
+.nav.on{background:var(--accent-weak);color:var(--accent);font-weight:600}
+
+/* —— 列表栏 —— */
+.list{border-right:var(--hairline) solid var(--divider);display:flex;flex-direction:column;min-width:0;position:relative}
+.list-hd{display:flex;align-items:center;justify-content:space-between;padding:12px 12px 8px}
+.list-hd h3{font-size:var(--fs-small);font-weight:600;color:var(--ink-2)}
+.search{height:30px;margin:0 12px 8px;border-radius:var(--r-2);border:var(--hairline) solid var(--divider);
+  background:var(--surface-sunken);display:flex;align-items:center;padding:0 10px;gap:8px;
+  font-size:var(--fs-small);color:var(--ink-3)}
+.group{padding:10px 12px 4px;font-size:var(--fs-micro);font-weight:600;letter-spacing:.4px;color:var(--ink-3)}
+.item{display:flex;align-items:center;gap:10px;height:34px;margin:1px 8px;padding:0 8px;border-radius:var(--r-2);
+  font-size:13px;color:var(--ink-1);cursor:pointer}
+.item .dot{width:6px;height:6px;border-radius:var(--r-pill);background:var(--line-strong);flex:none}
+.item .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .n{font-size:var(--fs-micro);color:var(--ink-3);font-variant-numeric:tabular-nums}
+.item:hover{background:var(--hover-tint)}
+.item.sel{background:var(--accent-weak);color:var(--accent);font-weight:500}
+.item.sel .dot{background:var(--accent)}
+.item.sel .n{color:var(--accent)}
+.item.ctx{background:var(--hover-tint)}
+
+/* 可拖拽分栏把手 */
+.splitter{position:absolute;top:0;right:-3px;width:6px;height:100%;cursor:col-resize;z-index:5}
+.splitter:hover::after{content:"";position:absolute;top:0;left:2px;width:2px;height:100%;background:var(--accent-line)}
+
+/* —— 内容区 —— */
+.main{overflow:hidden;padding:24px 32px;min-width:0}
+.content{max-width:940px}
+.page-hd{display:flex;align-items:flex-start;gap:16px;margin-bottom:20px}
+.page-hd h1{font-size:var(--fs-title);font-weight:700;line-height:1.25;letter-spacing:-.4px}
+.page-hd p{font-size:var(--fs-small);color:var(--ink-2);margin-top:4px}
+.page-hd .acts{margin-left:auto;display:flex;gap:8px}
+.btn{height:32px;padding:0 14px;border-radius:var(--r-2);border:var(--hairline) solid var(--line-strong);
+  background:var(--surface);color:var(--ink-1);font:500 13px/1 var(--font);cursor:pointer}
+.btn:hover{background:var(--surface);box-shadow:inset 0 0 0 100px var(--hover-tint)}
+.btn:active{box-shadow:inset 0 0 0 100px var(--press-tint)}
+.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.btn.focus{outline:2px solid var(--accent);outline-offset:2px}
+
+.cards{display:grid;grid-template-columns:1.4fr 1fr;gap:12px;margin-bottom:14px}
+.card{background:var(--surface);border:var(--hairline) solid var(--edge);border-radius:var(--r-4);padding:16px}
+.card h4{font-size:var(--fs-card);font-weight:600;line-height:1.4;letter-spacing:-.1px}
+.card .sub{font-size:var(--fs-micro);color:var(--ink-3);margin-top:2px}
+.card .rowline{display:flex;align-items:baseline;gap:8px;margin-top:14px}
+.card .big{font-size:var(--fs-title);font-weight:700;letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+.card .unit{font-size:var(--fs-small);color:var(--ink-2)}
+.card .delta{font-size:var(--fs-micro);font-weight:600;color:var(--ok);margin-left:auto}
+.bars{display:flex;align-items:flex-end;gap:6px;height:56px;margin-top:12px}
+.bars i{flex:1;background:var(--accent-weak);border-radius:3px;display:block}
+.bars i.hi{background:var(--accent)}
+.legend{display:flex;gap:12px;margin-top:10px;font-size:var(--fs-micro);color:var(--ink-3)}
+.legend span{display:flex;align-items:center;gap:5px}
+.legend b{width:6px;height:6px;border-radius:2px;background:var(--accent-weak);display:block}
+.legend b.hi{background:var(--accent)}
+
+.table{background:var(--surface);border:var(--hairline) solid var(--edge);border-radius:var(--r-4);overflow:hidden}
+.table .th,.table .tr{display:grid;grid-template-columns:2.2fr 1fr .8fr .9fr;align-items:center;gap:12px;padding:0 16px}
+.table .th{height:32px;font-size:var(--fs-micro);font-weight:600;color:var(--ink-3);letter-spacing:.3px;
+  border-bottom:var(--hairline) solid var(--edge)}
+.table .tr{height:36px;font-size:13px;border-bottom:var(--hairline) solid var(--edge)}
+.table .tr:last-child{border-bottom:0}
+.table .tr:hover{box-shadow:inset 0 0 0 100px var(--hover-tint)}
+.table .num{font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.tag{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--r-pill);
+  font-size:var(--fs-micro);font-weight:600;background:var(--accent-weak);color:var(--accent)}
+.tag.quiet{background:transparent;color:var(--ink-2);border:var(--hairline) solid var(--line-strong)}
+.tag.ok{background:transparent;color:var(--ok);border:var(--hairline) solid var(--ok)}
+
+/* —— 右键菜单 —— */
+.menu{position:absolute;left:296px;top:196px;width:196px;background:var(--surface-2);
+  border:var(--hairline) solid var(--divider);border-radius:var(--r-3);padding:5px;
+  box-shadow:var(--shadow-overlay);z-index:20}
+.menu b{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 8px;
+  border-radius:var(--r-1);font-size:13px;font-weight:400;color:var(--ink-1);cursor:default}
+.menu b:hover{background:var(--hover-tint)}
+.menu b.hot{background:var(--hover-tint)}
+.menu b em{font-style:normal;font-size:var(--fs-micro);color:var(--ink-3);font-family:"SF Mono",Menlo,monospace}
+.menu hr{border:0;border-top:var(--hairline) solid var(--divider);margin:5px 4px}
+.menu b.danger{color:var(--danger)}
+
+/* —— 状态栏 —— */
+.changes{background:var(--surface);border:var(--hairline) solid var(--edge);border-radius:var(--r-4);overflow:hidden}
+.ch{display:grid;grid-template-columns:56px 1fr auto;align-items:center;gap:12px;height:34px;padding:0 16px;
+  font-size:13px;border-bottom:var(--hairline) solid var(--divider)}
+.ch:last-child{border-bottom:0}
+.ch:hover{box-shadow:inset 0 0 0 100px var(--hover-tint)}
+.ch .when{font-size:var(--fs-micro);color:var(--ink-3);font-variant-numeric:tabular-nums}
+.status{display:flex;align-items:center;gap:16px;padding:0 14px;border-top:var(--hairline) solid var(--divider);
+  font-size:var(--fs-micro);color:var(--ink-3)}
+.status .right{margin-left:auto;display:flex;gap:14px}
+.status i{display:inline-block;width:6px;height:6px;border-radius:var(--r-pill);background:var(--ok);margin-right:5px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <span class="name">工作台</span>
+    <div class="spacer"></div>
+    <span class="kbd">搜索 <b>⌘K</b></span>
+    <span class="kbd">新建 <b>⌘N</b></span>
+    <span class="avatar">青</span>
+  </div>
+
+  <div class="body">
+    <nav class="rail">
+      <div class="logo">M</div>
+      <div class="nav on">概览</div>
+      <div class="nav">项目</div>
+      <div class="nav">资源</div>
+      <div class="nav">设置</div>
+    </nav>
+
+    <aside class="list">
+      <div class="splitter"></div>
+      <div class="list-hd"><h3>项目</h3><span style="font-size:11px;color:var(--ink-3)">12</span></div>
+      <div class="search">搜索项目</div>
+      <div class="group">进行中</div>
+      <div class="item sel"><span class="dot"></span><span class="t">桌面端规范迁移</span><span class="n">8</span></div>
+      <div class="item ctx"><span class="dot"></span><span class="t">测量台与令牌校准</span><span class="n">5</span></div>
+      <div class="item"><span class="dot"></span><span class="t">对比度抽检</span><span class="n">3</span></div>
+      <div class="group">已归档</div>
+      <div class="item"><span class="dot"></span><span class="t">旧版配色清理</span><span class="n">—</span></div>
+      <div class="item"><span class="dot"></span><span class="t">移动端基线</span><span class="n">—</span></div>
+    </aside>
+
+    <main class="main">
+     <div class="content">
+      <div class="page-hd">
+        <div>
+          <h1>桌面端规范迁移</h1>
+          <p>把移动端的材质与层级关系，按桌面的尺度与交互重新计算</p>
+        </div>
+        <div class="acts">
+          <button class="btn focus">导出对照</button>
+          <button class="btn primary">开始校准</button>
+        </div>
+      </div>
+
+      <div class="cards">
+        <div class="card">
+          <h4>本周测量</h4>
+          <div class="sub">对比度 / 行高 / 字宽，全部由渲染实测</div>
+          <div class="rowline">
+            <span class="big">24</span><span class="unit">项通过</span>
+            <span class="delta">+6</span>
+          </div>
+          <div class="bars">
+            <i style="height:38%"></i><i style="height:52%"></i><i style="height:44%"></i>
+            <i style="height:66%"></i><i style="height:58%"></i><i class="hi" style="height:88%"></i>
+            <i style="height:62%"></i><i style="height:70%"></i><i style="height:55%"></i>
+            <i style="height:74%"></i><i style="height:48%"></i><i style="height:60%"></i>
+          </div>
+          <div class="legend"><span><b></b>基线</span><span><b class="hi"></b>本周</span></div>
+        </div>
+
+        <div class="card">
+          <h4>待办</h4>
+          <div class="sub">按桌面命中区下限排优先级</div>
+          <div style="margin-top:12px;display:grid;gap:2px">
+            <div class="item" style="margin:0;height:32px"><span class="dot"></span><span class="t">补齐悬停态</span><span class="n">今日</span></div>
+            <div class="item" style="margin:0;height:32px"><span class="dot"></span><span class="t">右键菜单改用浮层材质</span><span class="n">明日</span></div>
+            <div class="item" style="margin:0;height:32px"><span class="dot"></span><span class="t">检查聚焦环可见性</span><span class="n">周四</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="table">
+        <div class="th"><span>令牌</span><span>浅色</span><span>数值</span><span>状态</span></div>
+        <div class="tr"><span>正文 ink-1</span><span class="num">#1E2B36</span><span class="num">13.96:1</span><span><span class="tag ok">通过</span></span></div>
+        <div class="tr"><span>弱文字 ink-3</span><span class="num">#7E8E9B</span><span class="num">3.26:1</span><span><span class="tag ok">通过</span></span></div>
+        <div class="tr"><span>强调 accent</span><span class="num">#256185</span><span class="num">6.49:1</span><span><span class="tag">唯一强调</span></span></div>
+        <div class="tr"><span>边界 --edge</span><span class="num">rgba(30,43,54,.06)</span><span class="num">ΔE 4.26</span><span><span class="tag quiet">只锐化</span></span></div>
+        <div class="tr"><span>同色分隔 --divider</span><span class="num">rgba(30,43,54,.10)</span><span class="num">ΔE 7.40</span><span><span class="tag quiet">唯一信号</span></span></div>
+        <div class="tr"><span>结构 --line-strong</span><span class="num">rgba(30,43,54,.18)</span><span class="num">ΔE 13.24</span><span><span class="tag quiet">承重</span></span></div>
+      </div>
+
+      <div style="display:flex;align-items:baseline;gap:10px;margin:22px 0 10px">
+        <h4 style="font-size:var(--fs-card);font-weight:600">最近变更</h4>
+        <span style="font-size:var(--fs-micro);color:var(--ink-3)">按时间倒序</span>
+        <span style="margin-left:auto;font-size:var(--fs-small);color:var(--accent);font-weight:500">全部记录</span>
+      </div>
+      <div class="changes">
+        <div class="ch"><span class="when">13:08</span><span class="what">弱文字 ink-3 由 #8FA0AD 改为 #7E8E9B</span><span class="tag ok">对比度达标</span></div>
+        <div class="ch"><span class="when">12:58</span><span class="what">行高定为紧凑 32 / 舒适 36 两档</span><span class="tag quiet">已实测</span></div>
+        <div class="ch"><span class="when">12:41</span><span class="what">描边拆成 --edge / --divider / --line-strong 三级</span><span class="tag ok">已实测</span></div>
+        <div class="ch"><span class="when">12:20</span><span class="what">正文列宽上限 620px（约 44 字/行）</span><span class="tag">新规则</span></div>
+        <div class="ch"><span class="when">11:54</span><span class="what">浮层阴影收到 24px 模糊 / 16% 透明度</span><span class="tag ok">已实测</span></div>
+      </div>
+     </div>
+    </main>
+  </div>
+
+  <div class="status">
+    <span><i></i>已连接</span>
+    <span>6 项待校准</span>
+    <div class="right"><span>DPR 2×</span><span>1440 × 900</span></div>
+  </div>
+</div>
+
+</body></html>

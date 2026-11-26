@@ -67,6 +67,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
@@ -133,12 +136,14 @@ fun AppScreen(runtime: AppRuntime) {
         val flushPage = runtime.currentTab == TAB_CHAT ||
             runtime.currentTab == TAB_KNOWLEDGE ||
             runtime.currentTab == TAB_PLAN
-        Row(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
+        // 导航栏「顶天立地」：整行不留上下边距，导航自己吃满窗口高度；
+        // 上下 16dp 的呼吸改由正文列承担（以前是整行 pad，导航跟着被削掉一截）。
+        Row(Modifier.fillMaxSize()) {
             if (navLeft) {
                 NavRail(runtime)
             }
             Column(
-                modifier = Modifier.weight(1f).fillMaxHeight(),
+                modifier = Modifier.weight(1f).fillMaxHeight().padding(vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // 审批条长在最上面：它是「规则要动手了」的唯一信号。
@@ -275,8 +280,15 @@ internal fun navColorRoles(scheme: ColorScheme, navTone: String): NavColors = wh
 }
 
 @Composable
-private fun navColors(runtime: AppRuntime): NavColors =
-    navColorRoles(MaterialTheme.colorScheme, runtime.uiPrefs.navTone)
+private fun navColors(runtime: AppRuntime): NavColors {
+    val roles = navColorRoles(MaterialTheme.colorScheme, runtime.uiPrefs.navTone)
+    // 雾面皮肤下导航是**背景块**，不是功能组件：用背景块的色，不用纯白。
+    return if (runtime.uiPrefs.skin == SKIN_MIST) {
+        roles.copy(container = LocalTrellisTokens.current.colors.surfaceBase)
+    } else {
+        roles
+    }
+}
 
 /** 导航里的六页，顺序就是标签栏/左栏的顺序。 */
 private val NAV_TABS = listOf(TAB_TASKS, TAB_PLAN, TAB_KNOWLEDGE, TAB_CHAT, TAB_ACTIVITY, TAB_SETTINGS)
@@ -414,8 +426,8 @@ private fun BrandMark(runtime: AppRuntime, size: Dp) {
         modifier = Modifier
             .size(size)
             .clip(shape)
-            .background(scheme.primaryContainer)
-            .border(1.dp, if (hovered) tokens.colors.accent else tokens.colors.ruleStrong, shape)
+            // 不描边：悬停直接把底色提亮一档（浅色=凸起）。
+            .background(if (hovered) tokens.colors.accentSoft else scheme.primaryContainer)
             .hoverable(interaction)
             .clickable(
                 interactionSource = interaction,
@@ -494,21 +506,27 @@ private fun TabBar(runtime: AppRuntime) {
 private fun NavRail(runtime: AppRuntime) {
     val nav = navColors(runtime)
     val tokens = LocalTrellisTokens.current
-    // 导航与内容之间是一条装饰竖线，不承担边界职责：读发丝线 rule（≈1.4–1.5:1），
-    // 不要读已经抬到 ≥3:1 的 outlineVariant，否则整条导航栏会变成一道硬边。
-    val divider = LocalTrellisTokens.current.colors.rule
+    val dark = tokens.colors.bg.luminance() < 0.5f
+    // 平面玻璃：主体**不渐变**（整面渐一变就成曲面了），只在边缘做切面。
+    val edgeLight = Color.White.copy(alpha = if (dark) 0.10f else 0.75f)
+    val edgeShade = Color.Black.copy(alpha = if (dark) 0.35f else 0.06f)
     Column(
         modifier = Modifier.fillMaxHeight().width(88.dp)
             .background(nav.container)
-            // 样片里左栏和内容之间是一条 1dp 的细线，不靠阴影分隔。
             .drawBehind {
-                val x = size.width - 1.dp.toPx()
-                drawLine(
-                    color = divider,
-                    start = Offset(x, 0f),
-                    end = Offset(x, size.height),
-                    strokeWidth = 1.dp.toPx(),
+                val edge = 2.dp.toPx()
+                // 右缘切面：内侧一条 2dp 亮边，像玻璃被切了一刀。
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        listOf(Color.Transparent, edgeLight),
+                        startX = size.width - edge,
+                        endX = size.width,
+                    ),
+                    topLeft = Offset(size.width - edge, 0f),
+                    size = Size(edge, size.height),
                 )
+                // 不再往右投影：导航与内容的分界只靠「面 vs 底」的明暗差，
+                // 再加 2dp 切边；投影一律不要（用户定的）。
             }
             // A-27：导航留白走 TokenSpace（14/6/10 → 12/8/12），不再用奇数散值。
             .padding(vertical = tokens.space.m),
@@ -525,6 +543,7 @@ private fun NavRail(runtime: AppRuntime) {
 @Composable
 private fun NavRailItem(runtime: AppRuntime, nav: NavColors, tab: Int) {
     val tokens = LocalTrellisTokens.current
+    val dark = tokens.colors.bg.luminance() < 0.5f
     // 插件页、诊断页不在导航里：停在那里时点亮「设置」，因为用户是从设置进来的。
     val selected = navIndexOf(runtime.currentTab) == navIndexOf(tab)
     // A-15：选中态也不写死 —— accent 底上再刷 accent 会看不见，所以「选中底/字」
@@ -536,8 +555,30 @@ private fun NavRailItem(runtime: AppRuntime, nav: NavColors, tab: Int) {
             .fillMaxWidth()
             .padding(horizontal = tokens.space.m)
             // A-19：导航项圆角走 token（原来写死 4dp）。
+            .then(
+                if (selected) {
+                    Modifier.trellisRaised(tokens.elevation.pill, RoundedCornerShape(tokens.radius.control))
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(tokens.radius.control))
             .background(container)
+            // 选中块同样「主体平面 + 边缘切面」：只在上下各 1.5dp 做出亮/暗边，
+            // 中间一点渐变都不做——整面渐变会把它变成一块曲面。
+            .drawBehind {
+                if (!selected) return@drawBehind
+                val edge = 1.5.dp.toPx()
+                drawRect(
+                    brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.6f), Color.Transparent)),
+                    size = Size(size.width, edge),
+                )
+                drawRect(
+                    brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.05f))),
+                    topLeft = Offset(0f, size.height - edge),
+                    size = Size(size.width, edge),
+                )
+            }
             .clickable { runtime.currentTab = tab }
             .padding(vertical = tokens.space.s),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -912,27 +953,8 @@ private fun BentoCard(
     } else {
         MaterialTheme.colorScheme.surface
     }
-    // A-18：贴纸样式（hardShadow）以前只把右下角缩进 4dp，阴影从来没画出来 ——
-    // 于是「扁平 / 贴纸」两种卡片外观在任务页看起来一样。这里补上和插件卡
-    // SlotArea 完全相同的画法：先垫一块偏移 4dp 的实心色，再把卡片本体压上去。
-    val shadowColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-    Box(
-        modifier = modifier.fillMaxWidth().then(
-            if (framed && style.hardShadow) Modifier.padding(end = 4.dp, bottom = 4.dp) else Modifier,
-        ),
-    ) {
-        if (framed && style.hardShadow) {
-            Box(
-                Modifier.matchParentSize().drawBehind {
-                    drawRoundRect(
-                        color = shadowColor,
-                        topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
-                        size = Size(size.width, size.height),
-                        cornerRadius = CornerRadius(style.radius.toPx()),
-                    )
-                },
-            )
-        }
+    // 不再画贴纸硬阴影：立体感只靠「卡面 vs 页面底」的色阶差（用户定的）。
+    Box(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = if (!framed) {
                 Modifier.fillMaxWidth()
@@ -940,14 +962,8 @@ private fun BentoCard(
                 Modifier
                     .fillMaxWidth()
                     .clip(shape)
+                    // 「描边卡」不再描边：卡片就是一块比页面底更亮的面，边界靠明暗差（拒绝一切线）。
                     .background(container)
-                    .then(
-                        if (style.border) {
-                            Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                        } else {
-                            Modifier
-                        },
-                    )
                     .padding(18.dp)
             },
         ) {
@@ -1070,7 +1086,6 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                 // 不再同一样式只靠颜色区分层级。
                 GroupLabel(label, groupTasks.size)
                 groupTasks.forEach { task ->
-                    HorizontalDivider(thickness = 1.dp, color = LocalTrellisTokens.current.colors.rule)
                     TaskRow(
                         task = task,
                         nowMs = now,
@@ -1093,8 +1108,7 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                 )
                 if (doneOpen) {
                     done.forEach { task ->
-                        HorizontalDivider(thickness = 1.dp, color = LocalTrellisTokens.current.colors.rule)
-                        TaskRow(
+                            TaskRow(
                             task = task,
                             nowMs = now,
                             zone = zone,
@@ -1548,13 +1562,8 @@ internal fun Header(runtime: AppRuntime, framed: Boolean = true) {
 
 @Composable
 private fun QuadDivider() {
-    // KPI 竖分隔是装饰线：读发丝线 rule，不用 ≥3:1 的卡片边界色。
-    Box(
-        Modifier.padding(horizontal = 16.dp)
-            .width(1.dp)
-            .height(42.dp)
-            .background(LocalTrellisTokens.current.colors.rule),
-    )
+    // KPI 之间不再画竖线：分界交给空气（拒绝一切线）。
+    Spacer(Modifier.width(32.dp))
 }
 
 @Composable

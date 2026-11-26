@@ -101,8 +101,8 @@ internal fun KnowledgeGraphPopover(
             .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
             .width(popoverWidth.dp)
             .heightIn(max = estimatedHeight.dp)
+            // 浮窗是功能组件：白面 + 圆角，不描边（靠和画布底的明暗差分开）。
             .background(scheme.surface, RoundedCornerShape(12.dp))
-            .border(1.dp, extra.dataTrack, RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -111,7 +111,7 @@ internal fun KnowledgeGraphPopover(
         PopoverPath(isCategory, pathNodes, node, extra, scheme)
 
         if (relations.isNotEmpty()) {
-            Text("直接关联", style = LocalTrellisTokens.current.type.caption, color = extra.dataMuted)
+            PopoverSectionLabel("直接关联")
             relations.forEach { relation ->
                 RelationRow(relation, extra, scheme, onSelectNode)
             }
@@ -149,6 +149,22 @@ internal fun KnowledgeGraphPopover(
     }
 }
 
+/**
+ * 浮窗里的小节标题（所属分类 / 直接关联 / 定义 / 来源）。
+ *
+ * 以前每处都各自写 `type.caption + dataMuted`：11sp 的小字压在 ~3:1 的灰上，
+ * 既读不清也不统一。现在收成一个零件：12sp、ink3（4.5:1 以上）。
+ */
+@Composable
+private fun PopoverSectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = LocalTrellisTokens.current.type.meta,
+        color = LocalTrellisTokens.current.colors.ink3,
+        modifier = modifier,
+    )
+}
+
 @Composable
 private fun PopoverHeader(
     isCategory: Boolean,
@@ -160,11 +176,15 @@ private fun PopoverHeader(
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = if (isCategory) "分类" else "概念",
-            style = LocalTrellisTokens.current.type.caption,
-            color = extra.dataMuted,
+            // 类型标签用强调淡底：和概念 chip、选中态同一套色，不再是一块灰。
+            style = LocalTrellisTokens.current.type.meta,
+            color = LocalTrellisTokens.current.colors.onAccentSoft,
             modifier = Modifier
-                .background(extra.dataTrack, RoundedCornerShape(4.dp))
-                .padding(horizontal = 5.dp, vertical = 1.dp),
+                .background(
+                    LocalTrellisTokens.current.colors.accentSoft,
+                    RoundedCornerShape(LocalTrellisTokens.current.radius.micro),
+                )
+                .padding(horizontal = 6.dp, vertical = 1.dp),
         )
         Spacer(Modifier.width(6.dp))
         Text(
@@ -186,7 +206,7 @@ private fun PopoverPath(
     extra: ExtraColors,
     scheme: androidx.compose.material3.ColorScheme,
 ) {
-    Text(if (isCategory) "所属路径" else "所属分类", style = LocalTrellisTokens.current.type.caption, color = extra.dataMuted)
+    PopoverSectionLabel(if (isCategory) "所属路径" else "所属分类")
     Text(
         text = when {
             isCategory -> (pathNodes + node).joinToString(" / ") { it.name }
@@ -248,7 +268,7 @@ private fun CategoryBody(
         }
     }
     if (children.isNotEmpty()) {
-        Text("包含", style = LocalTrellisTokens.current.type.caption, color = extra.dataMuted)
+        PopoverSectionLabel("包含")
         children.take(10).forEach { child ->
             Text(
                 text = (if (child.kind == GraphNodeKind.CATEGORY) "▸ " else "· ") + child.name,
@@ -279,7 +299,7 @@ private fun ConceptBody(
     var draft by remember(node.key, node.definition) { mutableStateOf(node.definition) }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("定义", style = LocalTrellisTokens.current.type.caption, color = extra.dataMuted, modifier = Modifier.weight(1f))
+        PopoverSectionLabel("定义", modifier = Modifier.weight(1f))
         if (!editing) {
             ChromeTextLink("编辑", onClick = {
                 draft = graph.nodes[node.key]?.definition ?: ""
@@ -310,7 +330,7 @@ private fun ConceptBody(
         )
     }
 
-    Text("来源", style = LocalTrellisTokens.current.type.caption, color = extra.dataMuted)
+    PopoverSectionLabel("来源")
     if (sources.isEmpty()) {
         Text("（笔记里还没有可定位的片段）", style = LocalTrellisTokens.current.type.meta, color = extra.dataMuted)
     } else {

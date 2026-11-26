@@ -1,5 +1,7 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -10,6 +12,8 @@ import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -48,7 +52,7 @@ internal fun AppTheme(
 ) {
     val base = LocalDensity.current
     val scheme = themeScheme ?: if (dark) darkSchemeFor(prefs) else schemeFor(prefs)
-    val tokens = TrellisTokens.of(prefs, chrome, scheme, extra)
+    val tokens = TrellisTokens.of(prefs, chrome, scheme, extra, base.density)
     // 字号要**乘**系统的缩放，而不是替换它。
     // 以前的写法是 `Density(..., prefs.fontScale)`，等于把用户在系统设置里调大的字号
     // 一律按 100% 处理 —— 视力不好的人把系统字体调到最大，进这个应用还是小的。
@@ -88,12 +92,29 @@ internal fun AppTheme(
             LocalExtraColors provides extra,
             LocalTrellisTokens provides tokens,
         ) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background,
-                contentColor = MaterialTheme.colorScheme.onBackground,
-                content = content,
-            )
+            // 雾面皮肤：整页铺一层竖向渐变底（上端往卡面提、下端往黑压），
+            // 材质差就是从这里来的——卡面本身不必再加重描边。
+            val mist = prefs.skin == SKIN_MIST
+            Box(
+                modifier = Modifier.fillMaxSize().then(
+                    if (mist) {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(tokens.colors.bgTop, tokens.colors.bgBottom),
+                            ),
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = if (mist) Color.Transparent else MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
+                    content = content,
+                )
+            }
         }
     }
 }

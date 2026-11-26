@@ -371,52 +371,27 @@ private fun DrawScope.drawTreeNode(
         else -> node?.name ?: box.key
     }
     val corner = 8.dp.toPx()
-    val border = if (selected) colors.accent else if (isCategory) colors.categoryBorder else colors.conceptBorder
-    val borderWidth = if (selected) 2.dp.toPx() else 1.dp.toPx()
-    val borderAlpha = if (selected) 1f else if (isCategory) 0.75f else 0.55f
+    val nodeRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner)
 
-    if (isCategory) {
-        // 虚节点：空心 + 虚线边。
+    // 节点一律**填充不描边**（拒绝一切线）：
+    // 概念 = 纯白（画布是淡主题色的背景块，白色节点自己就跳出来了）；
+    // 分类 = 半透明白（虚节点，退到后面去）；选中 = 叠一层强调色。
+    val fill = when {
+        isCategory -> colors.conceptFill.copy(alpha = 0.42f * alpha)
+        else -> colors.conceptFill.copy(alpha = colors.conceptFill.alpha * alpha)
+    }
+    drawRoundRect(
+        color = fill,
+        topLeft = Offset(left, top),
+        size = Size(width, height),
+        cornerRadius = nodeRadius,
+    )
+    if (selected) {
         drawRoundRect(
-            color = border.copy(alpha = border.alpha * borderAlpha * alpha),
+            color = colors.accent.copy(alpha = 0.22f),
             topLeft = Offset(left, top),
             size = Size(width, height),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner),
-            style = Stroke(
-                width = borderWidth,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
-            ),
-        )
-        if (selected) {
-            drawRoundRect(
-                color = colors.accent.copy(alpha = 0.12f),
-                topLeft = Offset(left, top),
-                size = Size(width, height),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner),
-            )
-        }
-    } else {
-        // 实节点：实心 + 细边。
-        drawRoundRect(
-            color = colors.conceptFill.copy(alpha = colors.conceptFill.alpha * alpha),
-            topLeft = Offset(left, top),
-            size = Size(width, height),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner),
-        )
-        if (selected) {
-            drawRoundRect(
-                color = colors.accent.copy(alpha = 0.16f),
-                topLeft = Offset(left, top),
-                size = Size(width, height),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner),
-            )
-        }
-        drawRoundRect(
-            color = border.copy(alpha = border.alpha * borderAlpha * alpha),
-            topLeft = Offset(left, top),
-            size = Size(width, height),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner),
-            style = Stroke(width = borderWidth),
+            cornerRadius = nodeRadius,
         )
     }
 

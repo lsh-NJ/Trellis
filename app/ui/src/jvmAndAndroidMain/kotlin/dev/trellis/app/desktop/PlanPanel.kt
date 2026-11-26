@@ -105,10 +105,13 @@ fun PlanSidebar(
             .width(width)
             .fillMaxHeight()
             .padding(top = 8.dp, bottom = 12.dp)
-            .clip(RoundedCornerShape(8.dp))
-            // 卡片边界不叠 alpha：主题层的 outlineVariant 对卡片面 ≥3:1，叠透明度会掉回去。
-            .border(1.dp, scheme.outlineVariant, RoundedCornerShape(8.dp))
-            .background(scheme.surface.copy(alpha = 0.5f)),
+            .clip(RoundedCornerShape(tokens.radius.card))
+            // 执行清单是**背景块**：淡主题色渐变，和左栏/对话区同一套；不描边。
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(tokens.colors.panelTop, tokens.colors.panelBottom),
+                ),
+            ),
     ) {
         // 标题行：执行清单 2/4 + 状态 + 关闭
         Row(
@@ -140,17 +143,11 @@ fun PlanSidebar(
                 Spacer(Modifier.width(8.dp))
             }
             if (collapsed) {
-                ChromeTextLink("展开", onClick = { collapsed = false })
+                ChromeActionChip("展开", onClick = { collapsed = false })
+                Spacer(Modifier.width(6.dp))
             }
-            Box(
-                Modifier
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("×", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-            }
+            // 关闭也是功能动作：给一块自己的载体，不用裸字。
+            ChromeActionChip("×", onClick = onClose, compact = true)
         }
 
         // E-32：历史会话里的旧清单要标清「属于哪一轮/哪份计划」，别冒充当前进度。
@@ -171,7 +168,7 @@ fun PlanSidebar(
                 diffCount = diffCount,
                 undoable = undoable,
                 undone = undone,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
         } else {
             // 进度条：完成数 / 总数，靛色
@@ -236,29 +233,36 @@ fun PlanDock(
         modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
-            .clip(RoundedCornerShape(6.dp))
-            // 同 PlanSidebar：常驻条也是卡片边界，读不透明的 outlineVariant。
-            .border(1.dp, scheme.outlineVariant, RoundedCornerShape(6.dp))
-            .background(scheme.surfaceVariant.copy(alpha = 0.35f))
+            .clip(RoundedCornerShape(tokens.radius.control))
+            // 同 PlanSidebar：常驻条也是背景块，不描边。
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(tokens.colors.panelTop, tokens.colors.panelBottom),
+                ),
+            )
             .clickable(onClick = onOpen)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PlanStepGlyph(if (current?.state == PlanStepState.Running) PlanStepState.Running else status.glyph())
         Spacer(Modifier.width(8.dp))
+        // 标题是「计量」（1/3 · 第几轮），退成次级；真正要读的是右边那句当前步骤。
         Text(
             if (caption.isBlank()) "执行清单 " + settledCount(plan) + "/" + plan.size
             else "执行清单 " + settledCount(plan) + "/" + plan.size + " · " + caption,
             style = tokens.type.meta,
             fontFamily = FontFamily.Monospace,
-            color = scheme.onSurfaceVariant,
+            color = tokens.colors.ink3,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            // 计量部分最多占 220dp：再长就截断，把宽度让给当前步骤那句话。
+            modifier = Modifier.widthIn(max = 220.dp),
         )
         Spacer(Modifier.width(10.dp))
         Text(
             current?.text ?: status.label(),
-            style = MaterialTheme.typography.bodySmall,
+            style = tokens.type.control,
+            color = tokens.colors.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Medium,
@@ -267,9 +271,10 @@ fun PlanDock(
         Spacer(Modifier.weight(1f))
         if (running) {
             // E-31：停止动作全站统一叫「停止生成」。
-            ChromeTextLink(ChatCopy.stop, onClick = onStop)
+            ChromeActionChip(ChatCopy.stop, onClick = onStop, danger = true)
+            Spacer(Modifier.width(6.dp))
         }
-        ChromeTextLink("展开", onClick = onOpen)
+        ChromeActionChip("展开", onClick = onOpen)
     }
 }
 
@@ -288,13 +293,20 @@ private fun PlanSummaryRow(
     // E-08：折叠摘要和页脚必须同一口径 —— 完成/失败/跳过分开算，不能把失败、跳过
     // 也写成「已完成」；没有 diff 时不提「可撤销」。
     val undoText = undoSummaryText(diffCount, undoable, undone)
-    Column(modifier.fillMaxWidth()) {
+    // 折叠摘要也是一块**功能组件**：白底 + 圆角，压在淡主题色的背景块上。
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(tokens.radius.control))
+            .background(tokens.colors.surface)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PlanStepGlyph(if (counts.failed > 0) PlanStepState.Failed else PlanStepState.Done)
             Spacer(Modifier.width(8.dp))
             Text(
                 planOutcomeSummary(plan),
-                style = MaterialTheme.typography.bodySmall,
+                style = tokens.type.control,
                 fontWeight = FontWeight.Medium,
             )
             // E-15：耗时不在右栏重复播报 —— 时间/步数/耗时只由对话回合尾部那一行统一给出。
@@ -313,8 +325,7 @@ private fun PlanSummaryRow(
             Text(
                 parts.joinToString(" · "),
                 style = tokens.type.meta,
-                fontFamily = FontFamily.Monospace,
-                color = if (counts.failed > 0) extra.danger else extra.dataMuted,
+                color = if (counts.failed > 0) extra.danger else tokens.colors.ink3,
             )
         }
     }
@@ -361,9 +372,10 @@ private fun PlanStepRow(index: Int, step: PlanStep, last: Boolean) {
     val tokens = LocalTrellisTokens.current
     val active = step.state == PlanStepState.Running
     val awaiting = step.state == PlanStepState.Awaiting
+    // 正在跑的那一步是这一屏的重点：白底（其余行透明，落在背景块上）。
     val rowBg = when {
-        active -> extra.warningContainer
-        awaiting -> extra.warningContainer.copy(alpha = 0.45f)
+        active -> tokens.colors.surface
+        awaiting -> tokens.colors.surface.copy(alpha = 0.7f)
         else -> Color.Transparent
     }
     val titleColor = when (step.state) {
@@ -379,8 +391,10 @@ private fun PlanStepRow(index: Int, step: PlanStep, last: Boolean) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .clip(RoundedCornerShape(tokens.radius.control))
                 .background(rowBg)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Box(Modifier.width(22.dp), contentAlignment = Alignment.CenterStart) {
@@ -391,15 +405,15 @@ private fun PlanStepRow(index: Int, step: PlanStep, last: Boolean) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         (index + 1).toString().padStart(2, '0'),
-                        style = tokens.type.caption,
+                        style = tokens.type.meta,
                         fontFamily = FontFamily.Monospace,
-                        color = scheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        color = tokens.colors.ink3,
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         step.text,
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                             textDecoration = if (step.state == PlanStepState.Done ||
                                 step.state == PlanStepState.Skipped
@@ -417,7 +431,7 @@ private fun PlanStepRow(index: Int, step: PlanStep, last: Boolean) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     stepMeta(step, active),
-                    style = tokens.type.caption.copy(fontSize = 10.5.sp),
+                    style = tokens.type.meta,
                     fontFamily = FontFamily.Monospace,
                     color = if (step.state == PlanStepState.Failed) {
                         extra.danger
@@ -437,9 +451,9 @@ private fun PlanStepRow(index: Int, step: PlanStep, last: Boolean) {
                     .fillMaxWidth()
                     .padding(start = 42.dp, end = 12.dp)
                     .padding(vertical = 6.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(extra.dataTrack.copy(alpha = 0.45f))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .clip(RoundedCornerShape(tokens.radius.control))
+                    .background(tokens.colors.surface)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
@@ -460,14 +474,8 @@ private fun PlanStepRow(index: Int, step: PlanStep, last: Boolean) {
             }
         }
 
-        if (!last) {
-            HorizontalDivider(
-                Modifier.padding(start = 42.dp, end = 12.dp),
-                thickness = 1.dp,
-                // 步骤之间是装饰分隔，不是卡片边界：统一走发丝线 rule，别用被抬重的 outlineVariant。
-                color = tokens.colors.rule,
-            )
-        }
+        // 步骤之间不再画分隔线：靠行内边距和状态字形分隔（拒绝一切线）。
+        if (!last) Spacer(Modifier.height(2.dp))
     }
 }
 
@@ -486,23 +494,23 @@ private fun PlanFooter(
     val extra = LocalExtraColors.current
     val tokens = LocalTrellisTokens.current
     Column {
-        // 页脚上方同样只是装饰分隔：发丝线 rule。
-        HorizontalDivider(color = tokens.colors.rule)
+        // 页脚不再画分隔线：留白就是分隔。
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when {
                 running -> {
-                    ChromeTextLink(ChatCopy.stop, onClick = onStop)
+                    ChromeActionChip(ChatCopy.stop, onClick = onStop, danger = true)
                 }
                 // E-08：有 diff 才谈撤销；但「能不能撤销」看运行时的固化判断，
                 // 不能安全撤销时只给「看差异」，不写「可撤销」。
                 diffCount > 0 -> {
                     if (undoable) {
-                        ChromeTextLink("撤销这次改动", onClick = onUndo)
+                        ChromeActionChip("撤销这次改动", onClick = onUndo)
+                        Spacer(Modifier.width(6.dp))
                     }
-                    ChromeTextLink("看差异", onClick = onDiff)
+                    ChromeActionChip("看差异", onClick = onDiff)
                     if (undone) {
                         Text(
                             "已撤销这次改动",
@@ -537,17 +545,21 @@ private fun PlanFooter(
 private fun PlanStepGlyph(state: PlanStepState) {
     val scheme = MaterialTheme.colorScheme
     val extra = LocalExtraColors.current
+    val tokens = LocalTrellisTokens.current
     Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
         when (state) {
             PlanStepState.Pending -> Box(
                 Modifier
                     .size(14.dp)
-                    .border(1.dp, scheme.onSurfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(4.dp)),
+                    .clip(RoundedCornerShape(4.dp))
+                    // 未开始 = 一个凹下去的浅槽，不描边。
+                    .background(tokens.colors.sunken),
             )
             PlanStepState.Awaiting -> Box(
                 Modifier
                     .size(14.dp)
-                    .border(1.5.dp, extra.warning, RoundedCornerShape(7.dp)),
+                    .clip(CircleShape)
+                    .background(extra.warning.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(

@@ -229,8 +229,12 @@ class R3ShellTest {
         assertTrue(src.contains("onClickLabel = \"回到任务首页\""), "品牌块不是可点的首页入口")
         assertTrue(src.contains("BrandMark(runtime, size = 32.dp)"), "顶栏没有品牌块")
         assertTrue(src.contains("BrandMark(runtime, size = 40.dp)"), "左栏品牌块被换掉了")
-        // 描边读强线角色，边界 ≥3:1（原来对底 1.22:1）。
-        assertTrue(src.contains("tokens.colors.ruleStrong"), "品牌块没有用强线描边")
+        // 新语言：不描边，悬停把底色提到 accentSoft（浅色=凸起）。
+        assertTrue(
+            src.contains("if (hovered) tokens.colors.accentSoft else scheme.primaryContainer"),
+            "品牌块没有用悬停换底代替描边",
+        )
+        assertFalse(src.contains("tokens.colors.ruleStrong"), "品牌块又画回描边了")
     }
 
     // ------------------------------------------------------------------ B-14 术语
@@ -247,12 +251,13 @@ class R3ShellTest {
     // ------------------------------------------------------------------ A-18 贴纸卡阴影
 
     @Test
-    fun hardShadowCardStyleActuallyDrawsAShadow() {
+    fun cardStyleNeverDrawsAShadow() {
+        // 规则翻转（用户 2026-11-25 定）：立体感只靠色阶，**任何卡片都不许画阴影**。
+        // A-18 当年要的那块偏移色块也在删除之列，这条测试改成守「删干净」。
         val src = stripComments(appScreenSource())
-        // A-18：贴纸样式以前只缩进 4dp、不画阴影；现在必须有偏移色块。
-        assertTrue(src.contains("style.hardShadow"), "BentoCard 不再处理 hardShadow")
-        assertTrue(src.contains("Modifier.matchParentSize().drawBehind"), "贴纸卡没有画阴影色块")
-        assertTrue(src.contains("drawRoundRect("), "贴纸卡阴影没有用圆角矩形")
+        assertFalse(src.contains("style.hardShadow"), "BentoCard 又在处理 hardShadow")
+        assertFalse(src.contains("shadowColor"), "BentoCard 又留了阴影色变量")
+        assertFalse(src.contains("Modifier.matchParentSize().drawBehind"), "又画回了阴影色块")
     }
 
     // ------------------------------------------------------------------ A-20 插件卡控件（ui-kernel）

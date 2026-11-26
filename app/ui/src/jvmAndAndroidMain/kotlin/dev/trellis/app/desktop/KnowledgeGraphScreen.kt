@@ -476,18 +476,14 @@ internal fun KnowledgeGraphView(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        KnowledgePaneTab(
-                            label = "笔记",
-                            selected = false,
-                            onClick = { onSwitchTab(KnowledgeTab.Notes) },
-                        )
-                        KnowledgePaneTab(
-                            label = "网络",
-                            selected = true,
-                            onClick = {},
-                        )
-                    }
+                    TrellisSegmented(
+                        options = listOf("笔记", "网络"),
+                        selectedIndex = 1,
+                        onSelect = { index ->
+                            if (index == 0) onSwitchTab(KnowledgeTab.Notes)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Spacer(Modifier.height(6.dp))
                     KnowledgeGraphLeftPanel(
                         graph = graph,
@@ -522,16 +518,16 @@ internal fun KnowledgeGraphView(
                     .fillMaxHeight()
                     .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 12.dp),
             ) {
-                // 画布卡片：圆角视口 + 细边框，和左栏/页头的圆角语言一致。
+                // 画布是「背景块」：淡主题色渐变，节点用白色浮在上面；不描边。
+                val canvasTokens = LocalTrellisTokens.current
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(12.dp),
+                        .clip(RoundedCornerShape(canvasTokens.radius.card))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(canvasTokens.colors.panelTop, canvasTokens.colors.panelBottom),
+                            ),
                         ),
                 ) {
                 if (graph.nodes.isEmpty()) {

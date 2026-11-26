@@ -1,0 +1,72 @@
+/* 雾面玻璃 · 桌面端令牌
+   唯一来源：docs/design/mist-glass-desktop-*.html 三个样张共用。
+   数值来历见 docs/mist-glass-desktop.md §2 与附录 B（测量台实测）。 */
+
+:root{
+  /* 底 / 面（材质三档：平面 / 半透明 / 浮层） */
+  --bg-top:#EFF6FC; --bg-bottom:#DCE9F6;
+  --surface:#FAFBFE;            /* 平面：内容层卡面 */
+  --surface-2:#FFFFFF;          /* 浮层：对话框 / 菜单 */
+  --surface-sunken:#EDF3FA;     /* 凹陷：输入框 / 搜索框 */
+
+  /* 线：三种职责，别混用（来历见规范 §2.7「三条线的分工」） */
+  --edge:rgba(30,43,54,.06);        /* 材质边界：卡面 vs 页面底。只是把已有材质差锐化，不承担分割 */
+  --divider:rgba(30,43,54,.10);     /* 同色相接：行与行、面板与面板。材质差为 0，这条线是唯一信号 */
+  --line-strong:rgba(30,43,54,.18); /* 结构边界：分栏、标题栏、输入框 */
+
+  /* 墨（三级） */
+  --ink-1:#1E2B36;              /* 13.96:1 */
+  --ink-2:#5E6E7B;              /* 5.08:1  */
+  --ink-3:#7E8E9B;              /* 3.26:1（原取样 #8FA0AD 只有 2.60:1，已修正） */
+
+  /* 强调（唯一彩色，占屏 ≤10%） */
+  --accent:#256185;
+  --accent-weak:rgba(37,97,133,.13);
+  --accent-line:rgba(37,97,133,.55);
+  --on-accent:#FFFFFF;
+
+  /* 状态（小面积 + 必须配文字） */
+  --ok:#2C6B52; --warn:#7A531F; --danger:#A3352F; --info:#256185;
+
+  /* 交互位移（叠加层，可用在任何面上） */
+  --hover-tint:rgba(30,43,54,.05);   /* ΔE 3.56 */
+  --press-tint:rgba(30,43,54,.10);   /* ΔE 7.40 */
+
+  /* 字级（正文 14 为基准） */
+  --fs-display:28px; --fs-title:26px; --fs-card:18px; --fs-body:14px;
+  --fs-row:14px; --fs-small:12px; --fs-micro:11px;
+
+  /* 圆角：随层级递增，嵌套内层 ≤ 外层 − 4 */
+  --r-1:8px; --r-2:10px; --r-3:12px; --r-4:14px; --r-5:16px; --r-pill:999px;
+
+  /* 描边：0.5px = 恒 1 物理像素（1×/2×/3× 实测一致） */
+  --hairline:0.5px;
+
+  /* 间距（基准 4） */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:32px;
+
+  /* 阴影：仅浮层 */
+  --shadow-overlay:0 12px 32px rgba(22,38,52,.16), 0 2px 6px rgba(22,38,52,.08);
+
+  --font:-apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+}
+
+[data-theme="dark"]{
+  --bg-top:#1F2A34; --bg-bottom:#151E26;
+  --surface:#28323C; --surface-2:#313C47; --surface-sunken:#202A33;
+  /* 深色里同一条线反过来了：divider 是 10% 的白，本身就是「亮边」 */
+  --edge:rgba(234,241,249,.05);
+  --divider:rgba(234,241,249,.10);
+  --line-strong:rgba(234,241,249,.18);
+  --ink-1:#EAF1F9;              /* 11.45:1 */
+  --ink-2:#9AA7B4;              /* 5.31:1  */
+  --ink-3:#6E7C8A;              /* 3.05:1  */
+  --accent:#8CB9D8;
+  --accent-weak:rgba(140,185,216,.16);
+  --accent-line:rgba(140,185,216,.55);
+  --on-accent:#16222B;
+  --ok:#7FC3A6; --warn:#D9B27C; --danger:#E08B84; --info:#8CB9D8;
+  --hover-tint:rgba(234,241,249,.06);  /* ΔE 5.07 */
+  --press-tint:rgba(234,241,249,.12);  /* ΔE 10.24 */
+  --shadow-overlay:0 12px 32px rgba(0,0,0,.45), 0 2px 6px rgba(0,0,0,.3);
+}

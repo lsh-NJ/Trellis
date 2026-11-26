@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head><meta charset="utf-8"><title>雾面玻璃 · 边界线取证</title>
+<script>document.documentElement.dataset.theme=new URLSearchParams(location.search).get('theme')||'light';</script>
+<link rel="stylesheet" href="mist-glass-tokens.css">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;min-height:100vh;padding:28px 32px 36px;font-family:var(--font);color:var(--ink-1);font-size:14px;
+  background:linear-gradient(180deg,var(--bg-top),var(--bg-bottom))}
+h1{font-size:24px;font-weight:700;letter-spacing:-.4px}
+.lede{font-size:12px;color:var(--ink-2);margin:4px 0 18px}
+h2{font-size:11px;font-weight:600;color:var(--ink-3);letter-spacing:.4px;margin:22px 0 8px}
+.row{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.card{background:var(--surface);border-radius:var(--r-4);padding:16px;height:112px}
+.card.edge{border:var(--hairline) solid var(--edge)}
+.card.old{border:var(--hairline) solid var(--divider)}
+.card h3{font-size:18px;font-weight:600;line-height:1.4}
+.card p{font-size:12px;color:var(--ink-2);margin-top:4px}
+.meta{font-size:11px;color:var(--ink-3);margin-top:6px;font-family:"SF Mono",Menlo,monospace}
+
+/* 面接面：两块同色面板贴在一起 */
+.stack{background:var(--surface);border-radius:var(--r-4);overflow:hidden;height:132px}
+.stack .pane{height:64px;padding:12px 16px}
+.stack .pane b{font-size:13px;font-weight:500}
+.stack.sep .pane+.pane{border-top:var(--hairline) solid var(--divider)}
+.stack.nosep .pane+.pane{border-top:0}
+.note{font-size:11px;color:var(--ink-3);margin-top:6px}
+</style></head>
+<body>
+<h1>组件边界：这条线到底在做什么</h1>
+<div class="lede">同一套令牌，两种场景。数值由本页按实际渲染颜色现算（ΔE CIE76，阈值 2.0 才算看得见）。</div>
+
+<h2>场景一 · 面对页面底（材质差已存在，线只做锐化）</h2>
+<div class="row">
+  <div>
+    <div class="card edge"><h3>本周测量</h3><p>对比度 / 行高 / 字宽，全部由渲染实测</p></div>
+    <div class="meta" id="m1"></div>
+  </div>
+  <div>
+    <div class="card"><h3>本周测量</h3><p>对比度 / 行高 / 字宽，全部由渲染实测</p></div>
+    <div class="meta" id="m2"></div>
+  </div>
+  <div>
+    <div class="card old"><h3>本周测量</h3><p>对比度 / 行高 / 字宽，全部由渲染实测</p></div>
+    <div class="meta" id="m3"></div>
+  </div>
+</div>
+
+<h2>场景二 · 面接面（材质差为 0，线是唯一信号）</h2>
+<div class="row">
+  <div>
+    <div class="stack sep"><div class="pane"><b>今天</b>　4 项</div><div class="pane"><b>明天</b>　2 项</div></div>
+    <div class="meta">有 --divider：两行分隔</div>
+  </div>
+  <div>
+    <div class="stack nosep"><div class="pane"><b>今天</b>　4 项</div><div class="pane"><b>明天</b>　2 项</div></div>
+    <div class="meta">无分隔线：两块同色面粘成一片</div>
+  </div>
+  <div>
+    <div class="note" style="margin-top:0;line-height:1.6">
+      这里的两个面板颜色完全相同，亮度差是 0。
+      <br>没有这条线，用户看不出「今天」和「明天」是两个对象——
+      <br>这就是它必须是<b>发丝线</b>而不是边框的原因：需要的是 1 像素的不连续，不是一块颜色。
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const cs=getComputedStyle(document.documentElement), t=n=>cs.getPropertyValue(n).trim();
+  function parse(s){let m=s.match(/^#([0-9a-f]{3,8})$/i);if(m){let h=m[1];if(h.length===3)h=h.split('').map(c=>c+c).join('');
+    return{r:parseInt(h.slice(0,2),16),g:parseInt(h.slice(2,4),16),b:parseInt(h.slice(4,6),16),a:1};}
+    m=s.match(/rgba?\(([^)]+)\)/);if(m){const p=m[1].split(',').map(Number);return{r:p[0],g:p[1],b:p[2],a:p.length>3?p[3]:1};}return null;}
+  const lin=v=>{v/=255;return v<=0.04045?v/12.92:Math.pow((v+0.055)/1.055,2.4);};
+  function lab(c){const R=lin(c.r),G=lin(c.g),B=lin(c.b);
+    const X=R*.4124564+G*.3575761+B*.1804375,Y=R*.2126729+G*.7151522+B*.0721750,Z=R*.0193339+G*.1191920+B*.9503041;
+    const f=x=>x>0.008856?Math.cbrt(x):7.787*x+16/116;const fx=f(X/.95047),fy=f(Y),fz=f(Z/1.08883);
+    return[116*fy-16,500*(fx-fy),200*(fy-fz)];}
+  const de=(a,b)=>{const A=lab(a),B=lab(b);return Math.sqrt(A.reduce((s,v,i)=>s+(v-B[i])**2,0));};
+  // 按 8-bit 取整合成，和测量台 / 实际渲染像素一致（否则同一根线会算出两个 ΔE）
+  const over=(fg,a,bg)=>({r:Math.round(fg.r*a+bg.r*(1-a)),g:Math.round(fg.g*a+bg.g*(1-a)),b:Math.round(fg.b*a+bg.b*(1-a)),a:1});
+
+  const bg=parse(t('--bg-top')), surf=parse(t('--surface'));
+  const eTok=parse(t('--edge')), dTok=parse(t('--divider'));
+  const edge=over(eTok, eTok.a, surf);      // 必须带 token 自己的 alpha 合成
+  const div=over(dTok, dTok.a, surf);
+  const dbg=de(bg,surf);
+  document.getElementById('m1').textContent = '底↔面 ΔE '+dbg.toFixed(2)+' · 线↔面 ΔE '+de(edge,surf).toFixed(2)+' → 锐化 '+(de(edge,surf)/dbg).toFixed(1)+'×';
+  document.getElementById('m2').textContent = '底↔面 ΔE '+dbg.toFixed(2)+' → 无描边，只靠材质差（仍可辨，但更软）';
+  document.getElementById('m3').textContent = '底↔面 ΔE '+dbg.toFixed(2)+' · 线↔面 ΔE '+de(div,surf).toFixed(2)+' → 旧写法：线比材质强 '+(de(div,surf)/dbg).toFixed(1)+'×';
+})();
+</script>
+</body></html>

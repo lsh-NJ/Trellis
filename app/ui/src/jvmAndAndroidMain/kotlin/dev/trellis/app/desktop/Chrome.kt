@@ -200,7 +200,8 @@ internal fun chromeButtonPaint(
         !filled && pressed -> accent.copy(alpha = 0.12f)
         !filled && hovered -> accent.copy(alpha = 0.06f)
         filled -> accent
-        else -> Color.Transparent
+        // 去掉描边后，无填充按钮靠一层很淡的强调底保持「这是可点的」。
+        else -> accent.copy(alpha = 0.07f)
     }
     val text = when {
         destructive && filled -> scheme.onError
@@ -238,18 +239,15 @@ internal fun ChromeButton(
         scheme = MaterialTheme.colorScheme,
         tokens = tokens.colors,
     )
-    val border = when {
-        // B-10：禁用态的边界用发丝线，明确「现在不可执行」，又不会像主色描边那样抢眼。
-        !enabled -> tokens.colors.rule
-        filled -> paint.background
-        else -> controlBorder()
-    }
+    // C16 + 单行规则：按钮都是单行文字，所以两端是**半圆**（胶囊形），
+    // 和 chip、动作片、滑动胶囊同一套；不再各处写死 4dp。
+    // 同时去掉 1dp 描边：无填充的按钮改用淡强调底表达「可点」，靠明暗而不是线。
+    val shape = RoundedCornerShape(trellisRadius(ContentShape.SingleLine, tokens.radius))
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = ControlHeight)
-            .clip(ControlShape)
+            .clip(shape)
             .background(paint.background)
-            .border(1.dp, border, ControlShape)
             .chromeFocusRing(focused)
             .clickable(
                 interactionSource = interaction,
@@ -375,15 +373,22 @@ internal fun ChromeTextField(
     val tokens = LocalTrellisTokens.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val borderColor = if (focused) MaterialTheme.colorScheme.primary else controlBorder()
+    // 输入框是「立体 + 单行」的组合：单行半圆、多行走卡片圆角，由模板判定。
+    val fieldShape = RoundedCornerShape(
+        trellisRadius(if (singleLine) ContentShape.SingleLine else ContentShape.Block, tokens.radius),
+    )
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier
             .defaultMinSize(minHeight = ControlHeight)
-            .clip(ControlShape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(if (focused) 1.5.dp else 1.dp, borderColor, ControlShape)
+            .clip(fieldShape)
+            // 输入框是**功能组件**：在主题底色上给纯白，靠明暗读成「一块抬起来的东西」。
+            // 平时不描边；聚焦时才加一圈强调描边——键盘焦点必须一眼看见。
+            .background(tokens.colors.surface)
+            .then(
+                if (focused) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, fieldShape) else Modifier,
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         enabled = enabled,
         singleLine = singleLine,
@@ -468,7 +473,7 @@ internal fun ChromeSecondaryHeader(
  * 描边选内侧是因为外扩会把相邻元素挤动一像素级；2dp 在 44dp 控件上已经足够辨认。
  */
 @Composable
-private fun Modifier.chromeFocusRing(visible: Boolean, corner: Dp = CONTROL_RADIUS_DP.dp): Modifier {
+internal fun Modifier.chromeFocusRing(visible: Boolean, corner: Dp = CONTROL_RADIUS_DP.dp): Modifier {
     val color = MaterialTheme.colorScheme.primary
     if (!visible) return this
     return this.drawWithContent {
@@ -533,6 +538,78 @@ internal fun ChromeTextLink(
 }
 
 /**
+ * 动作片：**带载体的**小按钮（展开 / 停止生成 / 撤销 / 看差异 / 关闭）。
+ *
+ * 和 [ChromeTextLink] 的区别只在载体：文字链接是「一段可点的字」，动作片是「一块东西」。
+ * 用户明确要求功能按钮必须有自己的组件载体——尤其它们站在执行清单这种淡主题色的背景块上，
+ * 光靠字会被读成说明文字。填充用纯白（功能组件那一档），悬停叠强调淡色，圆角走 control。
+ */
+@Composable
+internal fun ChromeActionChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    /** 破坏性/停止类动作：文字用 danger，载体保持白。 */
+    danger: Boolean = false,
+    /** 图标型动作（如 ×）：不收水平内边距，做成近似方形。 */
+    compact: Boolean = false,
+) {
+    val tokens = LocalTrellisTokens.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    // 单行组件统一「两端半圆」：具体数值来自模板，不在组件里写死。
+    val shape = RoundedCornerShape(trellisRadius(ContentShape.SingleLine, tokens.radius))
+    // 视觉 28dp、命中区 ≥40dp（和 ChromeChip 同一套做法）：按钮不该在 44dp 的条目里显得笨重。
+    val hit = tokens.rows.active.coerceAtLeast(MinHitTarget)
+    val pad = ((hit - 26.dp) * 0.5f).coerceAtLeast(0.dp)
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = hit)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
+            .chromeFocusRing(focused, tokens.radius.control)
+            .padding(vertical = pad),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 26.dp)
+                .clip(shape)
+                .background(
+                    when {
+                        !enabled -> tokens.colors.sunken
+                        pressed -> tokens.colors.accentSoft
+                        hovered -> tokens.colors.accentSoft.copy(alpha = 0.7f)
+                        else -> tokens.colors.surface
+                    },
+                )
+                .padding(
+                    horizontal = if (compact) 6.dp else 10.dp,
+                    vertical = 2.dp,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = tokens.type.meta.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                color = when {
+                    !enabled -> tokens.colors.ink3
+                    danger -> tokens.colors.danger
+                    else -> tokens.colors.ink
+                },
+            )
+        }
+    }
+}
+
+/**
  * 选择片：单选/多选项、过滤器。选中用强调色浅底，未选中只留描边。
  *
  * 之前全应用有 10 种手写 chip（Pill / Tag / FilterChip / 自绘方框…），高度 22–32dp 不等。
@@ -553,11 +630,14 @@ internal fun ChromeChip(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(percent = 50)
+    val shape = RoundedCornerShape(trellisRadius(ContentShape.SingleLine, tokens.radius))
+    // 未选中的 chip 也是功能控件，必须有载体：用扁平档的凹槽色，
+    // 不能用 Transparent——否则它和旁边的说明文字长得一样。
     val background = when {
         selected -> tokens.colors.accentSoft
-        hovered && enabled -> tokens.colors.sunken
-        else -> Color.Transparent
+        !enabled -> tokens.colors.sunken.copy(alpha = 0.5f)
+        hovered -> tokens.colors.sunken.copy(alpha = 0.75f)
+        else -> tokens.colors.sunken
     }
     // 视觉 28dp 居中，上下各补 (命中区-28)/2 的透明垫片。
     // A-30：28dp 是**下限**不是固定高度 —— 主题 1.2 × 系统字号 1.15 时文字行高已经超过 28dp，
@@ -578,7 +658,7 @@ internal fun ChromeChip(
             .defaultMinSize(minHeight = 28.dp)
             .clip(shape)
             .background(background)
-            .border(1.dp, if (selected) tokens.colors.accentSoft else tokens.colors.rule, shape)
+            // 不再画 1dp 边：选中态本身就是浅强调底，边界靠底色差表达（拒绝一切线）。
             .padding(horizontal = tokens.space.m, vertical = tokens.space.xs),
         contentAlignment = Alignment.Center,
     ) {

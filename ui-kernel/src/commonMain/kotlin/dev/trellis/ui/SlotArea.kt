@@ -202,40 +202,15 @@ private fun SlotCard(
     // 单个插件可以有自己的卡片样式；没设过就回到全局样式。
     val style = LocalPluginCardStyle.current(owner) ?: LocalCardStyle.current
     val shape = RoundedCornerShape(style.radius)
-    val shadowColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-    Box(
-        modifier = Modifier.fillMaxWidth().then(
-            // 硬阴影要在布局里留出右下角那 4dp，否则会画到邻居上面去。
-            if (style.hardShadow) Modifier.padding(end = 4.dp, bottom = 4.dp) else Modifier,
-        ),
-    ) {
-        if (style.hardShadow) {
-            Box(
-                Modifier.matchParentSize().drawBehind {
-                    drawRoundRect(
-                        color = shadowColor,
-                        topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
-                        size = Size(size.width, size.height),
-                        cornerRadius = CornerRadius(style.radius.toPx()),
-                    )
-                },
-            )
-        }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // 不再画贴纸硬阴影：立体感只靠「卡面 vs 页面底」的色阶差（用户定的）。
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                // 每张插件卡片由宿主画边框和圆角：卡片之间的边界是宿主的事，
-                // 插件只能决定里面写什么。用户要「每张卡有个圆角边界」时，
-                // 这一步就已经给他了，不需要为此新造插件。
-                // 具体样式可以经由界面偏好调（AppTheme 提供 LocalCardStyle）——
+                // 宿主给卡片圆角与面，但**不画描边**：卡片比页面底亮一档，边界靠明暗差。
+                // 具体样式仍可经由界面偏好调（AppTheme 提供 LocalCardStyle）——
                 // 调的是宿主，不是插件契约。
-                .then(
-                    if (style.border) {
-                        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                    } else {
-                        Modifier
-                    },
-                ),
+                ,
             shape = shape,
             colors = CardDefaults.cardColors(
                 containerColor = if (style.filled) {

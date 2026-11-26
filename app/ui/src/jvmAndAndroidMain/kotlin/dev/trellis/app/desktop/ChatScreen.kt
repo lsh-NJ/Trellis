@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -269,7 +272,20 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
             customTitles = customTitles,
             onRenameChat = renameChat,
             onInputFocusChanged = { inputFocused = it },
-            modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = conversationPadding),
+            // 对话区同样是一块抬起的卡：与左栏、知识库同一套 12dp 外缝与圆角。
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(horizontal = conversationPadding, vertical = 12.dp)
+                .clip(RoundedCornerShape(LocalTrellisTokens.current.radius.card))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            LocalTrellisTokens.current.colors.panelTop,
+                            LocalTrellisTokens.current.colors.panelBottom,
+                        ),
+                    ),
+                ),
         )
         if (planSidebarVisible) {
             PlanSidebar(
@@ -344,6 +360,11 @@ private fun ChatSessionList(
         }
 
     ListSidebar(
+        // 与知识库同一套外壳：12dp 外缝 + 同圆角，左栏是一块抬起的卡。
+        modifier = Modifier
+            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+            .clip(RoundedCornerShape(tokens.radius.card))
+            .background(Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom))),
         title = "会话",
         count = filtered.size,
         actionLabel = "新对话",
@@ -806,6 +827,9 @@ private fun ChatConversation(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
+                        // 正文不能贴到卡片边界上（C19）：左右各留 24dp 呼吸位，
+                        // 首行再往下压一点，标题不会顶在卡片的圆角上。
+                        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         // E-26：块之间按天插一条日期分隔行（今天/昨天/MM-dd）。
@@ -920,8 +944,7 @@ private fun ChatConversation(
                 )
             }
 
-            HorizontalDivider()
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
 
             // E-11：没配模型时不再整条移除输入条 —— 保留输入框，上面加一张引导卡
             // （一句人话 + 「去设置导入模型」；等宽 JSON 教程折叠进「技术细节」）。
@@ -1058,7 +1081,6 @@ private fun ConversationHeader(name: String, onRename: (() -> Unit)?) {
                 ChromeTextLink(label = "重命名", onClick = onRename)
             }
         }
-        HorizontalDivider(Modifier.padding(top = 6.dp), color = tokens.colors.rule)
     }
 }
 
@@ -1087,10 +1109,8 @@ private fun AskCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(tokens.colors.surface)
-            // 卡片边界要看得见（A-01）：主题层保证 outlineVariant 对卡片面 ≥3:1；
-            // 行间分隔线是装饰，保持弱化的 rule。
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+            // 不描边：卡片比对话底亮一档，边界靠明暗（拒绝一切线）。
+            .background(tokens.colors.surface),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1121,18 +1141,13 @@ private fun AskCard(
                     .verticalScroll(optionsScroll),
             ) {
                 ask.options.forEachIndexed { index, choice ->
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        thickness = 1.dp,
-                        color = tokens.colors.rule.copy(alpha = 0.55f),
-                    )
                     ChoiceOptionRow(index = index, choice = choice, tokens = tokens, onClick = { onPick(choice) })
                 }
             }
         }
         // E-23：选项超出限高时给一句可见的滚动提示（滚动条只在 hover 时露出来）。
         if (optionsScroll.maxValue > 0) {
-            HorizontalDivider(color = tokens.colors.rule)
+            Spacer(Modifier.height(6.dp))
             Text(
                 ChatCopy.scrollOptions,
                 style = tokens.type.meta,
@@ -1229,8 +1244,8 @@ private fun EmptyConversation(onPick: (String) -> Unit, modifier: Modifier) {
             Row(
                 modifier = Modifier
                     .padding(vertical = 3.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(tokens.radius.control))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                     .clickable { onPick(example) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1248,8 +1263,10 @@ private fun UserBubble(line: ChatLine, maxWidth: Dp = 560.dp) {
         Column(
             modifier = Modifier
                 .widthIn(max = maxWidth)
-                .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomEnd = 3.dp, bottomStart = 10.dp))
-                .background(MaterialTheme.colorScheme.primaryContainer)
+                // 对话区是二级背景，用户气泡是**纯白**的重点组件——层级靠明暗，不靠描边。
+                // 圆角也统一成卡片那一档（原来 10/10/3/10 四个角各写各的）。
+                .clip(RoundedCornerShape(tokens.radius.card))
+                .background(tokens.colors.surface)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             Text(
@@ -1344,11 +1361,13 @@ private fun PlanThreadLink(line: ChatLine, running: Boolean, onOpen: () -> Unit)
         else -> scheme.onSurfaceVariant
     }
 
+    // 单行状态条：它是功能入口，所以要有自己的载体——白色胶囊。
     Row(
         Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(percent = 50))
+            .background(tokens.colors.surface)
             .clickable(onClick = onOpen)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 14.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1527,7 +1546,7 @@ private fun RoundView(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (processOpen) "▴" else "▾",
-                    style = tokens.type.caption,
+                    style = tokens.type.meta,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 )
             }
@@ -1714,7 +1733,6 @@ private fun RoundView(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(4.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp))
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -1867,6 +1885,7 @@ internal fun ProcessRows(
     /** E-28：工具详情里「复制参数 / 复制结果」的实现（返回是否真的复制了）。 */
     onCopy: ((String) -> Boolean)? = null,
 ) {
+    val tokens = LocalTrellisTokens.current
     val scroll = rememberScrollState()
     var revealBottom by remember { mutableStateOf(false) }
     // 运行中：新行冒出来、思考还在长，窗口自己跟到底，别让人手动追。
@@ -1886,9 +1905,11 @@ internal fun ProcessRows(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // 过程区不铺底：一行一行贴在对话的背景上，
+                // 「块」的感觉只由行首的图标圆片提供（用户要的是图标带底，不是整块带底）。
                 .heightIn(max = maxHeight)
                 .verticalScroll(scroll),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             for ((index, line) in steps.withIndex()) {
                 val open = openStepId == line.id
@@ -1923,8 +1944,12 @@ private fun ProcessTextRow(
 ) {
     val tokens = LocalTrellisTokens.current
     val detail = view.detail
-    val label = if (active && view.label == ThinkingLabel) ThinkingActiveLabel else view.label
+    val thinking = view.label == ThinkingLabel
+    val label = if (active && thinking) ThinkingActiveLabel else view.label
     val error = view.label.startsWith("出错了")
+    // 折叠态在「思考」后面带一句最新的思考（最后一行非空文本）：
+    // 展开才看整段，但折起来也得知道它刚才在想什么。
+    val latest = remember(detail) { detail?.lines()?.lastOrNull { it.isNotBlank() }?.trim() }
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1934,23 +1959,54 @@ private fun ProcessTextRow(
                 .padding(vertical = 1.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // 思考的图标坐在一个浅色圆片里（只给图标背景，不给整行背景）。
+            if (thinking) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(tokens.colors.accentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = ProcessThinkingIcon,
+                        contentDescription = null,
+                        tint = LocalExtraColors.current.accentText,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            } else {
+                Spacer(Modifier.width(20.dp))
+            }
+            Spacer(Modifier.width(8.dp))
             Text(
                 label,
-                style = tokens.type.caption,
-                fontFamily = FontFamily.Monospace,
+                // 原来的 caption 只有 11sp，13 行的过程区读起来很吃力，提到 control 档。
+                style = tokens.type.control,
                 color = if (error) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (active) 1f else 0.8f),
+                else tokens.colors.ink2.copy(alpha = if (active) 1f else 0.9f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                // 标签自己撑开会把 ▾ 挤出屏幕：只按内容占宽（fill=false），剩余宽度留白给整行点按。
-                modifier = Modifier.weight(1f, fill = false),
             )
+            if (!open && thinking && !latest.isNullOrBlank()) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    latest,
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             if (detail != null) {
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
                     if (open) "▴" else "▾",
-                    style = tokens.type.caption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
                 )
             }
         }
@@ -1981,10 +2037,10 @@ private fun ToolStepRow(
     onCopy: ((String) -> Boolean)? = null,
 ) {
     val tokens = LocalTrellisTokens.current
-    val dotColor = when {
+    val iconColor = when {
         trace.isError -> MaterialTheme.colorScheme.error
         trace.running -> LocalExtraColors.current.data
-        else -> LocalExtraColors.current.data.copy(alpha = 0.6f)
+        else -> tokens.colors.ink3
     }
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -1995,29 +2051,41 @@ private fun ToolStepRow(
                 .padding(vertical = 1.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(5.dp).height(5.dp).clip(CircleShape).background(dotColor))
+            // 工具图标同样坐在浅色圆片里；错误/运行中用文字颜色区分，不改圆片。
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(tokens.colors.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = ProcessToolIcon,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
             Spacer(Modifier.width(8.dp))
             Text(
                 trace.tool,
-                style = tokens.type.caption,
+                // 与思考行同档：caption 太小，工具名又是要扫读的。
+                style = tokens.type.control,
                 fontFamily = FontFamily.Monospace,
-                color = if (trace.isError) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (trace.isError) MaterialTheme.colorScheme.error else tokens.colors.ink2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                // 同 ProcessTextRow：工具名再长也不许把「运行中」/▾ 挤出去。
                 modifier = Modifier.weight(1f, fill = false),
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(6.dp))
             Text(
                 when {
                     trace.running -> "运行中"
                     open -> "▴"
                     else -> "▾"
                 },
-                style = tokens.type.caption,
-                color = if (trace.running) LocalExtraColors.current.data
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                style = tokens.type.meta,
+                color = if (trace.running) LocalExtraColors.current.data else tokens.colors.ink3,
             )
         }
         if (open) ToolStepDetail(trace, onCopy)
@@ -2057,8 +2125,8 @@ private fun ToolStepDetail(trace: ChatToolTrace, onCopy: ((String) -> Boolean)? 
         if (trace.notes.isNotEmpty()) {
             Text(
                 "系统提示",
-                style = tokens.type.caption,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                style = tokens.type.meta,
+                color = tokens.colors.ink3,
             )
             trace.notes.forEach { note ->
                 Text(
@@ -2103,8 +2171,8 @@ private fun ToolDetailTextBlock(
     ) {
         Text(
             label,
-            style = tokens.type.caption,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            style = tokens.type.meta,
+            color = tokens.colors.ink3,
         )
         Spacer(Modifier.weight(1f))
         if (long) {
@@ -2132,8 +2200,8 @@ private fun ToolDetailTextBlock(
     note?.let {
         Text(
             it,
-            style = tokens.type.caption,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            style = tokens.type.meta,
+            color = tokens.colors.ink3,
         )
     }
 }
@@ -2228,8 +2296,7 @@ private fun FailureBlock(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
-            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -2283,10 +2350,9 @@ private fun LlmSetupCard(hint: String, onOpenSettings: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(tokens.colors.surface)
-            // 和 AskCard 一致：卡片边界读 outlineVariant（≥3:1），不是发丝线 rule。
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            // 它是「提示块」不是卡片：用凹槽色沉下去，和上面白色的对话卡拉开一层。
+            .background(tokens.colors.sunken)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
@@ -2300,7 +2366,8 @@ private fun LlmSetupCard(hint: String, onOpenSettings: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ChromeButton(label = "去设置导入模型", onClick = onOpenSettings)
+            // 不用实心大绿：这张卡本身已经是白面，按钮只要够醒目就行。
+            ChromeButton(label = "去设置导入模型", onClick = onOpenSettings, filled = false)
             Spacer(Modifier.width(10.dp))
             ChromeTextLink(
                 label = if (detailsOpen) "收起技术细节" else "技术细节",
@@ -2395,7 +2462,8 @@ private fun InputBar(
         Text(
             "Enter 发送 · Shift+Enter 换行 · ↑/↓ 召回历史 · Esc " + ChatCopy.stop,
             style = tokens.type.meta,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            // 用 ink3 角色而不是压 alpha：压暗会把对比度掉到 3:1 以下。
+            color = tokens.colors.ink3,
         )
     }
 }
@@ -2617,7 +2685,6 @@ private fun StewardProposalCard(
                     listOf(StewardViolet.copy(alpha = 0.16f), StewardViolet.copy(alpha = 0f)),
                 ),
             )
-            .border(1.dp, StewardViolet.copy(alpha = 0.28f), RoundedCornerShape(tokens.radius.card))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -2766,7 +2833,6 @@ private fun PracticeProposalCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(tokens.radius.card))
             .background(tokens.colors.accentSoft)
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(tokens.radius.card))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -2793,7 +2859,7 @@ private fun PracticeProposalCard(
         }
         Text(
             proposal.planTitle + " · " + proposal.subject,
-            style = tokens.type.caption,
+            style = tokens.type.meta,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (decided) {
@@ -3182,14 +3248,13 @@ private fun DayDivider(label: String) {
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        HorizontalDivider(Modifier.weight(1f), color = tokens.colors.rule)
+        // 日期靠「居中一行小字 + 上下留白」表达，不再用两条横线夹住。
         Text(
             label,
             style = tokens.type.meta,
             color = tokens.colors.ink3,
             modifier = Modifier.padding(horizontal = 10.dp),
         )
-        HorizontalDivider(Modifier.weight(1f), color = tokens.colors.rule)
     }
 }
 

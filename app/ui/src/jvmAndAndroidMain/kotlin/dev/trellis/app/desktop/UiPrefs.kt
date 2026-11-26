@@ -68,6 +68,14 @@ data class UiPrefs(
     val theme: String = DEFAULT_THEME,
     /** auto = 跟随系统；light / dark = 明确指定。一整页只认这一个开关。 */
     val appearance: String = "auto",
+    /**
+     * 界面皮肤：`classic`（现状）或 `mist`（雾面玻璃）。
+     *
+     * 皮肤不是主题包：主题包决定**配色**（L2，插件可贡献），皮肤决定**材质与尺度**
+     * （底色怎么渐变、线分几级、圆角阶梯、行高、发丝线宽度）。两者正交，
+     * 所以切皮肤不会丢主题，切主题也不会丢皮肤。
+     */
+    val skin: String = SKIN_CLASSIC,
     /** 笔记自动完成计划节点时要不要弹桌面通知（默认关，设置页可开）。 */
     val notifyAutoCompletion: Boolean = false,
     /**
@@ -92,6 +100,7 @@ data class UiPrefs(
         navTone = navTone.takeIf { it in NAV_TONES } ?: "default",
         theme = theme.ifBlank { DEFAULT_THEME },
         appearance = appearance.takeIf { it in APPEARANCES } ?: "auto",
+        skin = skin.takeIf { it in SKINS } ?: SKIN_CLASSIC,
         editorMode = editorMode.takeIf { it in EDITOR_MODES } ?: MARKDOWN_EDITOR_WEBVIEW,
     )
 
@@ -105,11 +114,20 @@ data class UiPrefs(
         "圆角 " + if (radius < 0) "跟随主题" else (radius.toString() + "dp"),
         "字号 " + (Math.round(fontScale * 100)) + "%",
         "导航 " + navLabel(nav) + "（" + navToneLabel(navTone) + "底）",
+        "皮肤 " + skinLabel(skin),
         "笔记编辑器 " + editorModeLabel(editorMode),
     ).filter { it.isNotBlank() }.joinToString("，")
 }
 
 internal val APPEARANCES = listOf("auto", "light", "dark")
+
+/** 界面皮肤见 [UiPrefs.skin]。 */
+internal const val SKIN_CLASSIC = "classic"
+internal const val SKIN_MIST = "mist"
+internal val SKINS = listOf(SKIN_CLASSIC, SKIN_MIST)
+
+internal fun skinLabel(skin: String): String =
+    if (skin == SKIN_MIST) "雾面玻璃" else "经典"
 
 /** 知识库正文编辑器形态，见 [UiPrefs.editorMode]。 */
 internal val EDITOR_MODES = listOf(MARKDOWN_EDITOR_COMPOSE, MARKDOWN_EDITOR_WEBVIEW)
@@ -199,6 +217,7 @@ internal class UiPrefsStore(home: File) {
             navTone = str("navTone") ?: "default",
             theme = str("theme") ?: DEFAULT_THEME,
             appearance = str("appearance") ?: "auto",
+            skin = str("skin") ?: SKIN_CLASSIC,
             notifyAutoCompletion = obj["notifyAutoCompletion"]?.jsonPrimitive?.booleanOrNull ?: false,
             editorMode = str("editorMode") ?: MARKDOWN_EDITOR_WEBVIEW,
         ).normalized()
@@ -218,6 +237,7 @@ internal class UiPrefsStore(home: File) {
             put("navTone", clean.navTone)
             put("theme", clean.theme)
             put("appearance", clean.appearance)
+            put("skin", clean.skin)
             put("notifyAutoCompletion", clean.notifyAutoCompletion)
             put("editorMode", clean.editorMode)
         }

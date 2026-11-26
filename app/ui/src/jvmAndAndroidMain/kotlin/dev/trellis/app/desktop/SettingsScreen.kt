@@ -11,6 +11,9 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -104,15 +107,59 @@ import kotlinx.coroutines.withContext
  * 文案（F-27）；因此 [SETTINGS_ITEM_ORDER] 里不再有 `editor` 一项。
  */
 @Composable
-fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
+fun SettingsScreen(
+    runtime: AppRuntime,
+    modifier: Modifier = Modifier,
+    // 离屏渲染测试用：直接落在某个二级页，省得为了截图去驱动点击。
+    initialDetail: String? = null,
+) {
     // F-12：页头右上角「插件 / 诊断」两个快捷 chip 要滚到对应区段，
     // 所以列表状态提到这里（LazyColumn 的 state），chip 才拿得到滚动入口。
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val tokens = LocalTrellisTokens.current
 
+    // 二级页：配置组的四行都进这里。标题由页头给，内容复用一级页那几段（showHeader = false）。
+    var detail by remember { mutableStateOf(initialDetail) }
+    val currentDetail = detail
+    if (currentDetail != null) {
+        Box(modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .padding(start = SettingsContentGutterDp.dp)
+                .widthIn(max = SettingsContentMaxWidthDp.dp)
+                .fillMaxWidth(),
+        ) {
+            ChromeSecondaryHeader(
+                title = when (currentDetail) {
+                    "model" -> "模型 API"
+                    "account" -> "账号"
+                    "sync" -> "多端同步"
+                    else -> "配置"
+                },
+                onBack = { detail = null },
+            )
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                when (currentDetail) {
+                    "model" -> ModelSection(runtime, showHeader = false)
+                    "account" -> AccountSection(runtime, showHeader = false, onOpenSync = { detail = "sync" })
+                    "sync" -> SyncSection(runtime, showHeader = false)
+                }
+            }
+        }
+        }
+        return
+    }
+
+    // 表单页不需要 1120 那么宽。**靠左**而不是居中：
+    // 居中时内容被甩到离导航很远的位置，左边空出一大片，读起来像「页面飘在中间」。
+    // 现在左缘固定 32dp 沟（和其他页的版心同一条起跑线），多出来的宽度全留给右侧。
+    Box(modifier.fillMaxSize()) {
     LazyColumn(
-        modifier = modifier,
+        modifier = Modifier
+            .padding(start = SettingsContentGutterDp.dp)
+            .widthIn(max = SettingsContentMaxWidthDp.dp)
+            .fillMaxWidth(),
         state = listState,
         // A-27：页面纵向节奏统一走 TokenSpace（16dp），不再用 20/24 这种散值。
         verticalArrangement = Arrangement.spacedBy(tokens.space.l),
@@ -126,7 +173,8 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         item {
             ChromePageHeader(
                 title = "设置",
-                subtitle = "模型、账号与同步、外观与学习节奏；插件和诊断也能从这里直达。",
+                // C17：页头不再留解释性小字——标题自己就能说明白，说明句只是噪音。
+                subtitle = null,
                 actions = {
                     ChromeChip(
                         label = "插件",
@@ -156,24 +204,9 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
             )
         }
 
-        item { ModelSection(runtime) }
-
-        item {
-            // F-09：账号区只留身份 + 「管理多端同步」链接，点链接滚到下面这一区。
-            AccountSection(
-                runtime,
-                onOpenSync = {
-                    scope.launch { listState.animateScrollToItem(settingsSectionIndex("sync")) }
-                },
-            )
-        }
-
-        // 紧跟账号：登录后这里就是「开启同步 / 立即同步 / 测试连接」，不用再往下翻。
-        item { SyncSection(runtime) }
-
-        // F-12：插件区从页面第 10 项提到第 4 项——装了插件才会有卡片/主题/设置，
-        // 它是「应用长什么样」的上游，排在「外观」之前更符合找东西的顺序。
-        item { PluginsSection(runtime) }
+        // 模型 / 账号 / 同步 / 插件合成一块「配置」卡：一级页只留四行摘要，
+        // 行尾写动作、点行进二级页（真正的按钮留到二级页里）。
+        item { ConfigSection(runtime, onOpen = { detail = it }) }
 
         // 插件设置（slot.settings.section）：没有插件贡献时 SlotArea 自己什么都不画。
         // 紧跟「插件」区，让「装了什么」和「它们能配什么」挨着。
@@ -206,6 +239,77 @@ fun SettingsScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
         item { AdvancedSection(runtime) }
         if (runtime.devModeEnabled) item { DevTimeSection(runtime) }
         if (runtime.devModeEnabled) item { DevDataSection(runtime) }
+    }
+    }
+}
+
+/** 设置页正文列宽：表单页比内容页窄一档，约 40 个汉字一行。 */
+private const val SettingsContentMaxWidthDp = 820
+
+/** 正文列与导航之间的固定沟宽。 */
+private const val SettingsContentGutterDp = 32
+
+/**
+ * 「配置」组：模型 API / 账号 / 多端同步 / 插件合成一块卡。
+ *
+ * 以前这四段各自一块，各有各的大绿按钮（导入 / 登录 / 配置），四个按钮悬在页面右缘、
+ * 和内容隔了 1000dp——用户原话是「删掉雷霆大绿按钮」。现在一级页只留四行摘要，
+ * 行尾写动作、点行进二级页，真正的按钮留到二级页里。
+ */
+@Composable
+private fun ConfigSection(runtime: AppRuntime, onOpen: (String) -> Unit) {
+    val effective = runtime.llmConfig()
+    val account = runtime.account
+    val plugins = runtime.pluginInfos
+    val broken = plugins.count { it.errors.isNotEmpty() }
+    val pluginStatus = when {
+        plugins.isEmpty() -> "还没装插件"
+        broken > 0 -> plugins.size.toString() + " 个 · " + broken + " 个有错误"
+        else -> plugins.size.toString() + " 个 · 都在跑"
+    }
+    val config = runtime.syncConfig
+    val isHttp = config.transport == SyncConfig.TRANSPORT_HTTP
+    val syncNeedsLogin = isHttp && account == null
+    // 行尾只写「配置」：未登录时点进去，二级页里本来就有「登录」按钮，
+    // 一级页两行都写「登录」会分不清哪行是账号、哪行是同步。
+    val syncAction = "配置"
+    SettingsSection(title = "配置") {
+        TrellisCardRow(
+            title = "模型 API",
+            subtitle = if (effective == null) "未配置" else llmConfigSummary(effective),
+            icon = KitIcon.Sparkle,
+            value = "导入",
+            showChevron = true,
+            onClick = { onOpen("model") },
+        )
+        TrellisCardRow(
+            title = "账号",
+            subtitle = account?.let { accountSectionStatus(it.displayName, it.role == UserRole.ADMIN) } ?: "未登录",
+            icon = KitIcon.Person,
+            value = if (account == null) "登录" else "管理",
+            showChevron = true,
+            onClick = { onOpen("account") },
+        )
+        TrellisCardRow(
+            title = "多端同步",
+            subtitle = when {
+                syncNeedsLogin -> "需要先登录"
+                !config.isValid() -> "未开启"
+                else -> "已开启"
+            },
+            icon = KitIcon.Settings,
+            value = syncAction,
+            showChevron = true,
+            onClick = { onOpen("sync") },
+        )
+        TrellisCardRow(
+            title = "插件",
+            subtitle = pluginStatus,
+            icon = KitIcon.Menu,
+            value = "进入",
+            showChevron = true,
+            onClick = { onOpen("plugins") },
+        )
     }
 }
 
@@ -411,7 +515,7 @@ private data class LlmNote(val text: String, val error: Boolean = false)
  * - 状态行只显示 key 尾号（[maskApiKey]）。
  */
 @Composable
-private fun ModelSection(runtime: AppRuntime) {
+private fun ModelSection(runtime: AppRuntime, showHeader: Boolean = true) {
     val effective = runtime.llmConfig()
     val fileConfig = LlmConfigLoader.fromFile(runtime.home)
     val source = runtime.llmSource()
@@ -449,6 +553,7 @@ private fun ModelSection(runtime: AppRuntime) {
 
     SettingsSection(
         title = "模型 API",
+        showHeader = showHeader,
         status = status,
         action = {
             // F-06：主操作是真按钮（有边框/焦点环/悬停态），不是透明文字片。
@@ -458,6 +563,10 @@ private fun ModelSection(runtime: AppRuntime) {
             )
         },
     ) {
+        if (fileConfig == null && effective == null) {
+            // 没配置时以前这一节是空的——卡片化之后就成了一个空盒子，现在给一句下一步。
+            SettingsStatusLine("未配置")
+        }
         if (fileConfig != null) {
             // 文件里的那份和生效的那份可能是两个来源（环境变量优先），分开说清楚。
             SettingsStatusLine(
@@ -739,7 +848,7 @@ private fun LlmConfigDialog(
  * 文件夹模式下两台设备填同一个目录即可。
  */
 @Composable
-private fun SyncSection(runtime: AppRuntime) {
+private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
     val config = runtime.syncConfig
     val report = runtime.syncReport
     val account = runtime.account
@@ -813,6 +922,7 @@ private fun SyncSection(runtime: AppRuntime) {
 
     SettingsSection(
         title = "多端同步",
+        showHeader = showHeader,
         status = status,
         action = {
             // F-06：页级主操作是按钮；开启同步/改配置都从这里进。
@@ -843,24 +953,10 @@ private fun SyncSection(runtime: AppRuntime) {
         SettingsStatusLine(syncPrivacyNote(isHttp, config.baseUrl, config.remotePath))
 
         if (needsLogin) {
-            // 第 1 步：先登录。未登录时不再显示地址/配置，避免「看起来已经能用」。
-            SettingsStatusLine("第 1 步 · 先登录：HTTP 同步要带着账号身份，未登录不会同步。")
-            if (config.isValid()) {
-                SettingsStatusLine("同步配置已经存在；登录同一账号后会自动接上，不用重新配置。")
-            } else {
-                SettingsStatusLine("登录后回到这里，会出现第 2 步「开启同步」。")
-            }
+            // C17：状态由下面的按钮承担，不再写「第一步/第二步」这种解说。
         } else if (!config.isValid()) {
             // 第 2 步：登录后开启同步。
-            if (isHttp) {
-                SettingsStatusLine(
-                    "第 2 步 · 开启同步：账号 " + (account?.displayName ?: "") +
-                        " 已登录，点「开启」就会开始同步。",
-                )
-                SettingsStatusLine("只同步知识库笔记与计划文档；会话、活动、密钥不会上传。")
-            } else {
-                SettingsStatusLine("未开启。开启后，笔记本与计划文档会和另一台设备同步；会话、活动、密钥不会同步。")
-            }
+            if (!isHttp) SettingsStatusLine("未开启")
         } else {
             // 已开启：只说明「同步到哪 / 以谁的身份」，状态本身在标题右侧。
             if (isHttp) {
@@ -1142,7 +1238,7 @@ internal fun accountDialogSucceeded(note: String?): Boolean {
  * 现在这里只留身份 + 一个「管理多端同步」入口；同步状态、错误和冲突都归 SyncSection 一处。
  */
 @Composable
-private fun AccountSection(runtime: AppRuntime, onOpenSync: () -> Unit) {
+private fun AccountSection(runtime: AppRuntime, onOpenSync: () -> Unit, showHeader: Boolean = true) {
     val account = runtime.account
     var open by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -1158,6 +1254,7 @@ private fun AccountSection(runtime: AppRuntime, onOpenSync: () -> Unit) {
 
     SettingsSection(
         title = "账号",
+        showHeader = showHeader,
         status = status,
         action = {
             // F-06：登录/切换账号是这一区的主操作。
@@ -1169,7 +1266,7 @@ private fun AccountSection(runtime: AppRuntime, onOpenSync: () -> Unit) {
     ) {
         if (account == null) {
             // F-09：不再在这里播报同步状态；只说明登录是 HTTP 同步的前置条件。
-            SettingsStatusLine("未登录。HTTP 同步需要先登录；本地笔记/计划仍然先落本机。")
+            SettingsStatusLine("未登录")
         } else {
             // F-09：身份只放用户名/显示名/角色；服务器归属与同步状态统一在「多端同步」区看。
             SettingsStatusLine("用户：" + account.username + "（" + account.userId + "）")
@@ -1394,19 +1491,20 @@ private fun AppearanceSection(runtime: AppRuntime) {
         // 摘要纯属重复。现在只留主题名——那是最能代表「这套壳」的一个词。
         status = themeLabel(prefs.theme),
     ) {
-        SettingsStatusLine("主题换的是整套壳（配色/圆角/字体基因）；深浅色只管明暗；字号与密度各自独立。")
-        AppearanceGroup("主题（换壳）") {
-            for ((key, label) in themes) {
-                AppearanceChoiceRow(label = label, selected = key == currentKey) {
-                    val result = runtime.applyTheme(key)
-                    message = if (result.startsWith("界面偏好已更新")) {
-                        "主题已切到「" + label + "」"
-                    } else {
-                        result
-                    }
+        AppearanceSegmentGroup(
+            label = "主题（换壳）",
+            options = themes.map { it.second },
+            selectedIndex = themes.indexOfFirst { it.first == currentKey },
+            onSelect = { index ->
+                val (key, label) = themes[index]
+                val result = runtime.applyTheme(key)
+                message = if (result.startsWith("界面偏好已更新")) {
+                    "主题已切到「" + label + "」"
+                } else {
+                    result
                 }
-            }
-        }
+            },
+        )
         if (!currentKnown) {
             SettingsStatusLine(
                 "当前存的主题「" + currentKey + "」已经不可用（插件停了或删了），界面回落到内置配色",
@@ -1414,56 +1512,65 @@ private fun AppearanceSection(runtime: AppRuntime) {
             )
         }
 
-        AppearanceGroup("深浅色（明暗）") {
-            for (key in APPEARANCES) {
-                val label = appearanceChoiceLabel(key)
-                AppearanceChoiceRow(label = label, selected = prefs.appearance == key) {
-                    commit(prefs.copy(appearance = key), "深浅色已改成「" + label + "」")
-                }
-            }
+        AppearanceSegmentGroup(
+            label = "深浅色（明暗）",
+            options = APPEARANCES.map { appearanceChoiceLabel(it) },
+            selectedIndex = APPEARANCES.indexOf(prefs.appearance),
+            onSelect = { index ->
+                val key = APPEARANCES[index]
+                commit(prefs.copy(appearance = key), "深浅色已改成「" + appearanceChoiceLabel(key) + "」")
+            },
+        )
+
+        // 皮肤是「材质与尺度」的上游（底色渐变、三级线、圆角阶梯、行高、发丝线），
+        // 和主题包正交：主题管配色，皮肤管画法。P0 阶段先只在调试模式露出，
+        // 等七个屏都迁完再决定要不要给普通用户看见。
+        if (runtime.devModeEnabled) {
+            AppearanceSegmentGroup(
+                label = "皮肤（材质 · 开发者）",
+                options = SKINS.map { skinLabel(it) },
+                selectedIndex = SKINS.indexOf(prefs.skin),
+                onSelect = { index ->
+                    val key = SKINS[index]
+                    commit(prefs.copy(skin = key), "皮肤已切到「" + skinLabel(key) + "」")
+                },
+            )
         }
 
-        AppearanceGroup("字号") {
-            for (scale in FONT_SCALE_CHOICES) {
-                AppearanceChoiceRow(label = fontScaleLabel(scale), selected = prefs.fontScale == scale) {
-                    commit(prefs.copy(fontScale = scale), "字号已改成「" + fontScaleLabel(scale) + "」")
-                }
-            }
-        }
+        AppearanceSegmentGroup(
+            label = "字号",
+            options = FONT_SCALE_CHOICES.map { fontScaleLabel(it) },
+            selectedIndex = FONT_SCALE_CHOICES.indexOf(prefs.fontScale),
+            onSelect = { index ->
+                val scale = FONT_SCALE_CHOICES[index]
+                commit(prefs.copy(fontScale = scale), "字号已改成「" + fontScaleLabel(scale) + "」")
+            },
+        )
 
-        AppearanceGroup("密度") {
-            for (key in DENSITIES) {
-                AppearanceChoiceRow(label = densityLabel(key), selected = prefs.density == key) {
-                    commit(prefs.copy(density = key), "密度已改成「" + densityLabel(key) + "」，行高跟着变")
-                }
-            }
-        }
+        AppearanceSegmentGroup(
+            label = "密度",
+            options = DENSITIES.map { densityLabel(it) },
+            selectedIndex = DENSITIES.indexOf(prefs.density),
+            onSelect = { index ->
+                val key = DENSITIES[index]
+                commit(prefs.copy(density = key), "密度已改成「" + densityLabel(key) + "」，行高跟着变")
+            },
+        )
 
-        AppearanceGroup("卡片") {
-            for (key in CARDS) {
-                AppearanceChoiceRow(label = cardLabel(key), selected = prefs.card == key) {
-                    commit(prefs.copy(card = key), "卡片已改成「" + cardLabel(key) + "」")
-                }
-            }
-        }
+        // 「卡片」与「圆角」两组已删：新皮肤把卡片形态与圆角写死成一套令牌，
+        // 不再作为用户可调项——留着只会让人把已经调好的界面调坏。
 
-        AppearanceGroup("圆角") {
-            for (radius in RADIUS_CHOICES) {
-                // 「跟随主题」要显示主题实际给的 dp，得先读 token；点回调里不能再读，
-                // 所以标签先算好交给行和回调。
-                val label = radiusLabel(radius)
-                AppearanceChoiceRow(label = label, selected = prefs.radius == radius) {
-                    commit(prefs.copy(radius = radius), "圆角已改成「" + label + "」")
-                }
-            }
-        }
-
-        AppearanceGroup("导航") {
-            for ((key, label) in listOf("top" to "顶部标签栏", "left" to "左侧边栏（默认）")) {
-                AppearanceChoiceRow(label = label, selected = prefs.nav == key) {
+        run {
+            val navOptions = listOf("top" to "顶部标签栏", "left" to "左侧边栏（默认）")
+            AppearanceSegmentGroup(
+                label = "导航",
+                options = navOptions.map { it.second },
+                selectedIndex = navOptions.indexOfFirst { it.first == prefs.nav },
+                onSelect = { index ->
+                    val (key, label) = navOptions[index]
                     commit(prefs.copy(nav = key), "导航已改成「" + label + "」")
-                }
-            }
+                },
+            )
         }
 
         if (message.isNotBlank()) {
@@ -1480,6 +1587,38 @@ private fun AppearanceSection(runtime: AppRuntime) {
  * 设置页的扫读单位是「区段」，组卡会让外观区看起来像嵌了七个小页面，滚动时层级反而更乱；
  * 现在组名用和 [SettingsSubLabel] 一致的小标题样式，选项直接横排，全页只有一层容器。
  */
+/**
+ * 外观里的一组「滑动胶囊」。
+ *
+ * 规范 C6：一级页面里能直接选的选项用胶囊、不做二级页。胶囊比横排 chip 更能表达
+ * 「同一组里选一个」，切换时指示板带弹性地滑过去。
+ */
+@Composable
+private fun AppearanceSegmentGroup(
+    label: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            label,
+            style = tokens.type.control.copy(fontWeight = FontWeight.SemiBold),
+            color = tokens.colors.ink2,
+            modifier = Modifier.padding(start = 2.dp, top = tokens.space.s, bottom = tokens.space.xs),
+        )
+        // 不传 fillMaxWidth：胶囊按内容收缩，槽跟着变窄（铺满时像工具栏）。
+        // 再后移 12dp：贴卡片左缘时它比上面的行文字更靠左，视觉上「凸出去」一块。
+        TrellisSegmented(
+            options = options,
+            selectedIndex = if (selectedIndex >= 0) selectedIndex else 0,
+            onSelect = onSelect,
+            modifier = Modifier.padding(start = tokens.space.s),
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppearanceGroup(
@@ -1530,12 +1669,12 @@ private fun AppearanceChoiceRow(
             .background(
                 when {
                     selected -> tokens.colors.accentSoft.copy(alpha = 0.55f)
-                    hovered -> tokens.colors.sunken.copy(alpha = 0.85f)
+                    hovered -> tokens.colors.hoverTint
                     else -> Color.Transparent
                 },
             )
             .border(
-                if (focused) 2.dp else 1.dp,
+                if (focused) 2.dp else tokens.hairline,
                 when {
                     focused || selected -> tokens.colors.accent.copy(alpha = 0.85f)
                     hovered -> tokens.colors.ruleStrong
@@ -1657,10 +1796,6 @@ private fun DailyBudgetSection(runtime: AppRuntime) {
                 },
             )
         }
-        SettingsStatusLine(
-            "可调范围 " + MIN_DAILY_MINUTES + "–" + MAX_DAILY_MINUTES + " 分钟；这个数只影响建学习计划时的每周容量。" +
-                if (prefs.dailyMinutes == DEFAULT_DAILY_MINUTES) "" else "（默认 " + DEFAULT_DAILY_MINUTES + " 分钟）",
-        )
         note?.let { SettingsStatusLine(it, error = true) }
     }
 }
@@ -1716,7 +1851,6 @@ private fun NotificationSection(runtime: AppRuntime) {
         title = "通知",
         status = if (master) "开" else "关",
     ) {
-        SettingsStatusLine("一类是笔记整理后自动完成计划节点；一类是管家早晚问候与自主检查。两者都只在应用不在前台时弹系统通知，前台只留会话未读红点。")
         SettingsSubLabel("总开关")
         SettingsChoiceRow("通知开（两类都开）", selected = bothOn) {
             val (auto, desktop) = notificationAllSwitches(true)
@@ -1731,12 +1865,27 @@ private fun NotificationSection(runtime: AppRuntime) {
 
         Spacer(Modifier.height(6.dp))
         SettingsSubLabel("哪些事要通知")
-        SettingsChoiceRow("笔记自动完成（默认关）", selected = prefs.notifyAutoCompletion) {
-            setAutoCompletion(!prefs.notifyAutoCompletion)
-        }
-        SettingsChoiceRow("管家主动消息（默认开）", selected = steward.notifyDesktop) {
-            setStewardDesktop(!steward.notifyDesktop)
-        }
+        // 即时生效的二元用开关（规范 §3.3），不用「选中行」——选中行表达的是「单选组里的一个」。
+        TrellisRow(
+            title = "笔记自动完成（默认关）",
+            onClick = { setAutoCompletion(!prefs.notifyAutoCompletion) },
+            trailing = {
+                TrellisSwitch(
+                    checked = prefs.notifyAutoCompletion,
+                    onCheckedChange = { setAutoCompletion(it) },
+                )
+            },
+        )
+        TrellisRow(
+            title = "管家主动消息（默认开）",
+            onClick = { setStewardDesktop(!steward.notifyDesktop) },
+            trailing = {
+                TrellisSwitch(
+                    checked = steward.notifyDesktop,
+                    onCheckedChange = { setStewardDesktop(it) },
+                )
+            },
+        )
 
         Spacer(Modifier.height(6.dp))
         Row(
@@ -1797,17 +1946,12 @@ private fun MarkdownShortcutSection(runtime: AppRuntime) {
         },
     ) {
         if (!editable) {
-            SettingsStatusLine(
-                "现在是「" + editorModeLabel(editorMode) + "」：改键只对单文本（Compose）编辑器生效，" +
-                    "WebView 的键位还是内置的，所以这一段先禁用。",
-            )
             ChromeButton(
                 label = "切到单文本后可改",
                 filled = false,
                 onClick = { message = runtime.updateEditorMode(MARKDOWN_EDITOR_COMPOSE) },
             )
         } else {
-            SettingsStatusLine("改键只对 Compose 编辑器生效。")
             for (command in markdownCommands) {
                 ShortcutBindingRow(
                     command = command,
@@ -2005,12 +2149,6 @@ private fun AdvancedSection(runtime: AppRuntime) {
         ) {
             message = runtime.updateEditorMode(MARKDOWN_EDITOR_COMPOSE)
         }
-        SettingsStatusLine(
-            "段落式排版更接近成品（段间距、代码块、表格都按成品显示）；" +
-                "个别机器上出现白屏、工具栏点不动或快捷键失灵时，打开兼容模式用单文本编辑器——" +
-                "它支持自定义快捷键与 Tab 补全。",
-        )
-
         Spacer(Modifier.height(6.dp))
         SettingsSubLabel("调试模式")
         if (forced) {
@@ -2019,7 +2157,6 @@ private fun AdvancedSection(runtime: AppRuntime) {
             SettingsChoiceRow("打开", selected = on) { message = runtime.setDebugMode(true) }
             SettingsChoiceRow("关闭（默认）", selected = !on) { message = runtime.setDebugMode(false) }
         }
-        SettingsStatusLine("只有排查问题时才需要打开。开启后出现「时间调试」和「清除数据」：两者都会改真实数据——时间调试会按模拟日期真的结算/补周（主数据目录也会生效），清除数据前会二次确认。")
         message?.let { SettingsStatusLine(it) }
     }
 }
@@ -2119,7 +2256,6 @@ private fun DevTimeSection(runtime: AppRuntime) {
             ChromeTextLink("触发晨间总结", onClick = { runtime.debugStewardRitual(morning = true) })
             ChromeTextLink("触发晚间总结", onClick = { runtime.debugStewardRitual(morning = false) })
         }
-        SettingsStatusLine("触发后会跳到管家会话；不消耗当天的仪式机会，可以反复点。")
         note?.let { SettingsStatusLine(it, error = true) }
         if (!runtime.devClockAllowed) {
             SettingsStatusLine(
@@ -2134,9 +2270,6 @@ private fun DevTimeSection(runtime: AppRuntime) {
                 error = true,
             )
         }
-        SettingsStatusLine(
-            "提醒：模拟日期下活动页、计时器仍是真实数据；拨动后计划会立刻按新日期结算/补周",
-        )
     }
 
     val action = pending
@@ -2339,20 +2472,6 @@ private fun StewardSection(runtime: AppRuntime) {
                 )
             }
         }
-        SettingsStatusLine(
-            if (!settings.autoAdopt) {
-                "关闭：所有建议都要你点「一键采纳」。"
-            } else {
-                if (settings.autoAdoptDailyLimit <= 0) {
-                    "只在应用不在前台时执行；不限条数，挪动逾期和补排欠账都会自动做。" +
-                        "今天已自动采纳 " + runtime.stewardAutoAdoptedToday + " 条。"
-                } else {
-                    "只在应用不在前台时执行；每天最多 " + settings.autoAdoptDailyLimit +
-                        " 条，今天已自动采纳 " + runtime.stewardAutoAdoptedToday + " 条。"
-                }
-            },
-        )
-
         Spacer(Modifier.height(6.dp))
         SettingsSubLabel("每周自动排周计划")
         Row(
@@ -2371,15 +2490,6 @@ private fun StewardSection(runtime: AppRuntime) {
                 onClick = { runtime.updateStewardSettings(settings.copy(weeklyPlan = false)) },
             )
         }
-        SettingsStatusLine(
-            if (settings.weeklyPlan) {
-                "周日 18:00 后、周一早上，在每条计划自己的会话里跑一次「排本周」；" +
-                    "没有绑定会话（或会话被删了）就由管家代排，结果直接出现在对应会话里。"
-            } else {
-                "关闭：不会自动排周计划；要用时在会话里说「排本周」，或点计划页的每周计划。"
-            },
-        )
-
         Spacer(Modifier.height(6.dp))
         SettingsLinkRow(label = "打开管家会话", status = "每天早晚问候") {
             runtime.ensureStewardSession()
@@ -2391,7 +2501,7 @@ private fun StewardSection(runtime: AppRuntime) {
 
 /** 插件页的入口：装插件、看贡献、授权能力这些事基本交给对话里的 agent。 */
 @Composable
-private fun PluginsSection(runtime: AppRuntime) {
+private fun PluginsSection(runtime: AppRuntime, showHeader: Boolean = true) {
     val plugins = runtime.pluginInfos
     val broken = plugins.count { it.errors.isNotEmpty() }
     val status = when {
@@ -2399,7 +2509,7 @@ private fun PluginsSection(runtime: AppRuntime) {
         broken > 0 -> plugins.size.toString() + " 个 · " + broken + " 个有错误"
         else -> plugins.size.toString() + " 个 · 都在跑"
     }
-    SettingsSection(title = "插件") {
+    SettingsSection(title = "插件", showHeader = showHeader) {
         SettingsLinkRow(label = "打开插件页", status = status) {
             runtime.currentTab = TAB_PLUGINS
         }
@@ -2422,19 +2532,40 @@ private fun DiagnosticsSection(runtime: AppRuntime) {
 // 小部件：区段标题 / 发丝线 / 选项行 / 状态行
 // ---------------------------------------------------------------------------
 
-/** 区段：标题行（右侧可带当前值/动作）＋ 发丝分隔线 ＋ 内容。 */
+/**
+ * 区段 = 组标题（右侧可带当前值/动作）＋ **一整块卡**。
+ *
+ * P1 重做：以前是「标题 + 一条发丝线 + 内容」，整页读起来像一张连续的纸——
+ * 用户原话是「所有文字都放在同一个大背景中，完全没有任何边界」。现在每组一块比页面底更浅的卡，
+ * 组内不画任何线：边界靠明暗差，不靠线。
+ */
 @Composable
 private fun SettingsSection(
     title: String,
     status: String? = null,
     action: (@Composable () -> Unit)? = null,
+    // 二级页把标题放在页头，这里就不再重复一遍。
+    showHeader: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     Column(Modifier.fillMaxWidth()) {
-        // 区段标题走 token 组件（ink3 保证 4.5:1 对比），和计划页/详情页同一套语言。
-        // 以前用图表区的 dataMuted：浅色主题下 12sp 灰字只有 2.99:1，17 段标题几乎看不清（R0 F-01）。
-        ChromeSectionHeader(title) {
+        if (showHeader) Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 4.dp, bottom = tokens.space.s),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = tokens.type.control,
+                color = tokens.colors.ink2,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.weight(1f))
+            run {
+            // 区段标题走 token 组件（ink3 保证 4.5:1 对比），和计划页/详情页同一套语言。
+            // 以前用图表区的 dataMuted：浅色主题下 12sp 灰字只有 2.99:1，17 段标题几乎看不清（R0 F-01）。
             if (status != null) {
                 // F-29：页头状态最多一行、最长 420dp，长账号名/长模型名会被省略号吃掉。
                 // 鼠标悬停时放宽到 3 行把全文露出来（不弹浮层：设置页在全站最外层，
@@ -2461,20 +2592,30 @@ private fun SettingsSection(
                         },
                 )
             }
-            if (action != null) {
-                Spacer(Modifier.width(4.dp))
-                action()
+                if (action != null) {
+                    Spacer(Modifier.width(8.dp))
+                    action()
+                }
             }
         }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                // 区段下的分隔线是装饰发丝线，读 rule；outlineVariant 已经抬成卡片边界了。
-                .background(tokens.colors.rule),
-        )
-        Spacer(Modifier.height(2.dp))
-        content()
+        TrellisCardGroup {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = tokens.space.l, vertical = tokens.space.s),
+                // 行与行之间留一口气：贴太紧时图标圆片和上下行会黏成一列。
+                verticalArrangement = Arrangement.spacedBy(tokens.space.xs),
+            ) {
+                // 标题藏起来了，但区段的主操作不能跟着丢：二级页把按钮放在卡片顶部右侧。
+                if (!showHeader && action != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        action.invoke()
+                    }
+                    Spacer(Modifier.height(tokens.space.xs))
+                }
+                content()
+            }
+        }
     }
 }
 
@@ -2510,14 +2651,29 @@ private fun SettingsLinkRow(label: String, status: String, onClick: () -> Unit) 
     }
 }
 
-/** 行内状态/提示：默认弱墨色，出错时用错误色。 */
+/**
+ * 行内状态/提示：普通行是弱墨色小字；**出错时升成独立警告模块**。
+ *
+ * C7：错误以前只是一行红字，和正文混在一起，扫读时会被跳过。改成 [TrellisNotice] 后
+ * 它有自己的底色和图标，深浅两套也各自成立（暗底上用更低的叠加比例）。
+ */
 @Composable
 private fun SettingsStatusLine(text: String, error: Boolean = false) {
+    if (error) {
+        TrellisNotice(
+            level = TrellisNoticeLevel.Danger,
+            title = "出了问题",
+            modifier = Modifier.padding(vertical = 4.dp),
+        ) {
+            TrellisNoticeText(text)
+        }
+        return
+    }
     Text(
         text,
         style = LocalTrellisTokens.current.type.meta,
         // A-04：说明/状态是 12sp 的小字，必须保证对比度；ink3 是唯一有 4.5:1 兜底的弱墨色。
-        color = if (error) MaterialTheme.colorScheme.error else LocalTrellisTokens.current.colors.ink3,
+        color = LocalTrellisTokens.current.colors.ink3,
         modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
     )
 }
@@ -2564,6 +2720,7 @@ private fun StepChip(glyph: String, onClick: () -> Unit) {
  */
 @Composable
 private fun DevDataSection(runtime: AppRuntime) {
+    val tokens = LocalTrellisTokens.current
     val wipeScope = rememberCoroutineScope()
     var pending by remember { mutableStateOf<WipeScope?>(null) }
     var typed by remember { mutableStateOf("") }
@@ -2597,7 +2754,7 @@ private fun DevDataSection(runtime: AppRuntime) {
                 Modifier
                     .fillMaxWidth()
                     .padding(vertical = 6.dp)
-                    .height(1.dp)
+                    .height(tokens.hairline)
                     .background(MaterialTheme.colorScheme.error.copy(alpha = 0.3f)),
             )
             SettingsSubLabel("全部清空（最不可逆）")

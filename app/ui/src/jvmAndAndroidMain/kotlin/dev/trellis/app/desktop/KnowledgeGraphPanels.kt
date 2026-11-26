@@ -3,9 +3,13 @@ package dev.trellis.app.desktop
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -114,7 +118,8 @@ internal fun KnowledgeGraphLeftPanel(
                         "查看 AI 建议（$suggestionCount 条）",
                         onClick = onOpenSuggestions,
                     )
-                    ChromeButton("一键采纳", onClick = onAdoptAll)
+                    // C8：主按钮不再用实心大色块，和「去设置导入模型」用同一套淡强调底。
+                    ChromeButton("一键采纳", onClick = onAdoptAll, filled = false)
                 }
             }
             if (!aiHint.isNullOrBlank()) {
@@ -166,11 +171,13 @@ private fun LegendRow(solid: Boolean, label: String) {
             modifier = Modifier
                 .size(12.dp)
                 .clip(RoundedCornerShape(3.dp))
-                .background(if (solid) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                .border(
-                    width = 1.dp,
-                    color = if (solid) extra.dataTrack else extra.dataMuted,
-                    shape = RoundedCornerShape(3.dp),
+                // 实心 = 白块；空心 = 半透明白块。都不描边。
+                .background(
+                    if (solid) {
+                        MaterialTheme.colorScheme.surface
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.42f)
+                    },
                 ),
         )
         Text(label, style = tokens.type.caption, color = MaterialTheme.colorScheme.onSurface)
@@ -199,8 +206,7 @@ internal fun KnowledgeGraphLegend(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
-            .border(1.dp, extra.dataTrack.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -279,30 +285,45 @@ internal fun GraphSectionLabel(text: String) {
 internal fun GraphHitRow(node: GraphNode, onClick: () -> Unit) {
     val extra = LocalExtraColors.current
     val tokens = LocalTrellisTokens.current
+    // 和笔记/会话行同一套：46dp 起、圆角走 control、悬停半透明白。
+    // 左侧那个 7dp 小方块是「分类 vs 概念」的记号，保留但改成不着色的圆点——
+    // 它在选中行（纯白底）上也要读得出来，所以用 ink3 的半透明。
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val isCategory = node.kind == GraphNodeKind.CATEGORY
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(5.dp))
+            .hoverable(interaction)
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(RoundedCornerShape(tokens.radius.control))
+            .background(if (hovered) tokens.colors.surface.copy(alpha = 0.45f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             Modifier
-                .size(7.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(if (node.kind == GraphNodeKind.CATEGORY) extra.dataTrack else extra.accentText),
+                .size(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(
+                    if (isCategory) {
+                        tokens.colors.ink3.copy(alpha = 0.45f)
+                    } else {
+                        tokens.colors.accent
+                    },
+                ),
         )
         Text(
             node.name,
-            style = MaterialTheme.typography.labelMedium,
+            style = tokens.type.control,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (node.origin == NodeOrigin.AI && !node.confirmed) {
-            Text("AI", style = tokens.type.caption, color = extra.warning)
+            Text("AI", style = tokens.type.meta, color = extra.warning)
         }
     }
 }
@@ -366,7 +387,6 @@ internal fun KnowledgeGraphSuggestionPanel(
             .then(if (dock) Modifier.width(320.dp) else Modifier.width(392.dp).heightIn(max = 560.dp))
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, extra.dataTrack, shape)
             .padding(12.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),

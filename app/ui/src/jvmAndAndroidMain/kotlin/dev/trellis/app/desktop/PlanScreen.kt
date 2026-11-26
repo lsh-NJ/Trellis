@@ -1425,26 +1425,13 @@ private fun PlanCard(content: @Composable () -> Unit) {
     val style = LocalCardStyle.current
     val shape = RoundedCornerShape(style.radius)
     val container = if (style.filled) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
-    val shadowColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             // 版心宽度由外层 LazyColumn 的 PrimaryPageContentMaxWidthDp 统一限，卡片不再叠加 widthIn（A-08）。
-            // 硬阴影要留出右下角 4dp，否则会画到邻居卡片上。
-            .then(if (style.hardShadow) Modifier.padding(end = 4.dp, bottom = 4.dp) else Modifier),
+            // 不再画贴纸硬阴影：立体感只靠面与底的色阶差（用户定的）。
+            ,
     ) {
-        if (style.hardShadow) {
-            Box(
-                Modifier.matchParentSize().drawBehind {
-                    drawRoundRect(
-                        color = shadowColor,
-                        topLeft = Offset(4.dp.toPx(), 4.dp.toPx()),
-                        size = Size(size.width, size.height),
-                        cornerRadius = CornerRadius(style.radius.toPx()),
-                    )
-                },
-            )
-        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -128,34 +128,19 @@ class LineRoleContractTest {
 
     @Test
     fun appScreenDecorativeLinesReadTheHairlineRole() {
+        // P2 起外壳「拒绝一切线」：导航竖线、任务行分隔、KPI 竖线、卡片描边全删，
+        // 契约反过来守「不许长回来」。
         val src = source("AppScreen.kt")
-        // 左栏导航与内容之间的竖线。
-        assertUses(src, "val divider = LocalTrellisTokens.current.colors.rule", "AppScreen.NavRail 导航竖线")
+        assertDoesNotUse(src, "val divider = LocalTrellisTokens.current.colors.rule", "AppScreen.NavRail 导航竖线（已删）")
+        assertDoesNotUse(src, "HorizontalDivider(thickness = 1.dp", "AppScreen 任务行分隔线（已删）")
+        assertDoesNotUse(src, ".height(42.dp)", "AppScreen KPI 竖分隔（已删）")
         assertDoesNotUse(
-            src,
-            "val divider = MaterialTheme.colorScheme.outlineVariant",
-            "AppScreen.NavRail 导航竖线",
-        )
-        // 任务行的分隔线（未完成分组与已完成分组各一处）。
-        val taskRows = "HorizontalDivider(thickness = 1.dp, color = LocalTrellisTokens.current.colors.rule)"
-        assertTrue(count(src, taskRows) >= 2, "AppScreen 任务行分隔线应有两处读 rule，实际 ${count(src, taskRows)} 处")
-        assertDoesNotUse(
-            src,
-            "HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)",
-            "AppScreen 任务行分隔线",
-        )
-        // KPI 卡里的竖分隔。
-        assertUses(
-            src,
-            ".height(42.dp) .background(LocalTrellisTokens.current.colors.rule)",
-            "AppScreen.QuadDivider KPI 竖分隔",
-        )
-        // host 卡片外壳是唯一允许在本文件读 outlineVariant 的地方（卡片边界）。
-        assertUses(
             src,
             ".border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)",
-            "AppScreen.BentoCard 宿主卡片边界",
+            "AppScreen 卡片描边（已删）",
         )
+        // 也不再有 drawLine 画出来的分隔（唯一允许的线在 Chrome.kt 的焦点环里）。
+        assertDoesNotUse(src, "drawLine(", "AppScreen 里的手绘分隔线")
     }
 
     @Test
@@ -183,18 +168,21 @@ class LineRoleContractTest {
     }
 
     @Test
-    fun settingsSectionHairlineReadsTheHairlineRole() {
-        val src = source("SettingsScreen.kt")
-        assertUses(
-            src,
-            ".height(1.dp) .background(tokens.colors.rule)",
-            "SettingsScreen.SettingsSection 区段发丝线",
-        )
-        assertDoesNotUse(
-            src,
-            "outlineVariant.copy(alpha = 0.55f)",
-            "SettingsScreen 区段发丝线",
-        )
+    fun settingsSectionsAreCardsWithoutHardLines() {
+        // P1 起这条线搬进 TrellisUi.TrellisSection，宽度从写死的 1dp 改成 tokens.hairline：
+        // 2× 屏 0.5dp 正好一个物理像素，1× 屏退回 1dp（Compose 不做像素吸附，见 TrellisTokens.hairline）。
+        // 契约跟着搬，并**加严**——以前只守颜色，现在连「不许再写死 1dp」一起守。
+        val ui = source("TrellisUi.kt")
+        assertUses(ui, ".height(tokens.hairline)", "TrellisSection 发丝线宽度")
+        assertUses(ui, ".background(tokens.colors.rule)", "TrellisSection 发丝线颜色")
+
+        // P1 之后设置页的区段改用「组标题 + 卡片分组」：组内不画任何线，边界靠明暗差。
+        // 契约跟着升级——以前守「分隔线读 rule」，现在守「不许再有硬线，且必须走卡片分组」。
+        val settings = source("SettingsScreen.kt")
+        assertUses(settings, "TrellisCardGroup {", "SettingsScreen 区段")
+        assertDoesNotUse(settings, "TrellisSection(", "SettingsScreen 区段（已不再用带发丝线的旧骨架）")
+        assertDoesNotUse(settings, ".height(1.dp)", "SettingsScreen 里写死的 1dp 分隔线")
+        assertDoesNotUse(settings, "outlineVariant.copy(alpha = 0.55f)", "SettingsScreen 区段发丝线")
     }
 
     /**

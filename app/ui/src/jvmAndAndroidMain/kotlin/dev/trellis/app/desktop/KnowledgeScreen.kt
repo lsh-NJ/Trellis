@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.key.Key
@@ -1334,11 +1335,6 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                         .padding(horizontal = 20.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                            RoundedCornerShape(4.dp),
-                        )
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1390,7 +1386,15 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             )
                         }
                     } else {
+                        // 左栏与正文卡同一套外壳：同样的上下缝、同样的圆角，三栏等高。
                         ListSidebar(
+                            modifier = Modifier
+                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+                                .clip(RoundedCornerShape(tokens.radius.card))
+                                // 背景块：主题底 → 稍亮的淡渐变，把纯白留给功能组件。
+                                .background(
+                                    Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
+                                ),
                             title = "笔记",
                             count = filteredNotes.size,
                             actionLabel = "新建笔记",
@@ -1411,18 +1415,15 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                KnowledgePaneTab(
-                                    label = "笔记",
-                                    selected = true,
-                                    onClick = { switchTab(KnowledgeTab.Notes) },
-                                )
-                                KnowledgePaneTab(
-                                    label = "网络",
-                                    selected = false,
-                                    onClick = { switchTab(KnowledgeTab.Graph) },
-                                )
-                            }
+                            // 两级切换用滑动胶囊（C6：一级页里能直接选的选项都走胶囊）。
+                            TrellisSegmented(
+                                options = listOf("笔记", "网络"),
+                                selectedIndex = 0,
+                                onSelect = { index ->
+                                    switchTab(if (index == 0) KnowledgeTab.Notes else KnowledgeTab.Graph)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                             Spacer(Modifier.height(8.dp))
                             // 「计划文档」分类放「笔记」列表上方：计划与草稿都直接点开，不占笔记的选择/搜索逻辑。
                             PlanDocListSection(
@@ -1472,11 +1473,21 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 .widthIn(max = PrimaryPageContentMaxWidthDp.dp)
                                 .fillMaxWidth()
                                 .fillMaxHeight()
+                                // 编辑面是一块**抬起的卡**：正文不再直接铺在页面底上（C5）。
+                                // 外边距负责和页面底拉开，内边距负责正文与卡边拉开。
                                 .padding(
-                                    start = 18.dp,
-                                    // 右栏可见时正文不需要再留右边距（右栏自己贴到窗口右边界）。
-                                    end = if (showSidebar) 0.dp else 4.dp,
-                                ),
+                                    start = 14.dp,
+                                    top = 12.dp,
+                                    bottom = 12.dp,
+                                    // 卡面与右栏之间也留一道缝：贴着看不见卡的边。
+                                    end = 14.dp,
+                                )
+                                .clip(RoundedCornerShape(tokens.radius.card))
+                                .background(
+                                    Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
+                                )
+                                // 内边距：标题不再贴顶，正文不再贴边（C19）。
+                                .padding(start = 26.dp, end = 26.dp, top = 24.dp, bottom = 14.dp),
                         ) {
                             // 段落式（WebView）自己滚动，所以要「顶天立地」：标题下留一点、底栏上留一点，
                             // 高度吃满剩余空间；Compose 单文本框则跟着整页滚（需求：标题跟着正文走）。
@@ -1507,7 +1518,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                                 revision++
                                             },
                                         )
-                                        Spacer(Modifier.height(6.dp))
+                                        // 标题与正文之间留一口气：卡片里两者挨着会像同一行。
+                                        Spacer(Modifier.height(10.dp))
                                         // 空文档写作提示（评审 D-04）：WebView 下正文是一整块白画布，
                                         // Compose 下也只有一个淡淡的占位句；两种编辑器都在正文上方给这张卡。
                                         // 段落式编辑器是重量级 SwingPanel，Compose 浮层会被它盖住，
@@ -1615,7 +1627,13 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             }
                             Column(
                                 Modifier.width(if (narrowRail) 240.dp else MarkdownSidebarState.width)
-                                    .fillMaxHeight(),
+                                    .fillMaxHeight()
+                                    // 右栏也是抬起的卡：与左栏、正文卡同一套缝与圆角。
+                                    .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)
+                                    .clip(RoundedCornerShape(tokens.radius.card))
+                                    .background(
+                                        Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
+                                    ),
                             ) {
                                 Row(
                                     Modifier.fillMaxWidth().padding(end = 6.dp),
@@ -1643,10 +1661,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                         }
                                     },
                                 )
-                                Spacer(Modifier.height(8.dp))
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                )
+                                Spacer(Modifier.height(12.dp))
                                 MarkdownOutlinePanel(
                                     roots = outlineItems,
                                     collapsed = collapsedOutline,
@@ -1782,8 +1797,7 @@ private fun KnowledgeSaveFailureBar(
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
-            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1840,7 +1854,8 @@ private fun KnowledgeNoSelectionPlaceholder(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
-            ChromeButton(label = "新建笔记", onClick = onCreate, filled = true)
+            // 空态不用实心大绿按钮：淡强调底就够把视线引过来。
+            ChromeButton(label = "新建笔记", onClick = onCreate, filled = false)
         }
     }
 }
@@ -1860,11 +1875,6 @@ private fun KnowledgeWritingHints(webviewActive: Boolean, onInsert: (String) -> 
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-            .border(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
-                RoundedCornerShape(6.dp),
-            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -1911,11 +1921,13 @@ private fun NoteTitleField(
 ) {
     // 评审 D-11：笔记标题与正文 H1 原来同为 24sp（headlineSmall），「页面标题」和「一级标题」
     // 一样大，层级看不出来。这里提到 headlineMedium（28sp），正文 H1 仍是 24sp，两档拉开。
-    val titleStyle = MaterialTheme.typography.headlineMedium
+    // 28sp 的标题压在 15sp 正文上太抢；收到 24sp，和正文一级标题同档、靠字重分层。
+    val titleStyle = MaterialTheme.typography.headlineSmall
     BasicTextField(
         value = title,
         onValueChange = onTitleChange,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        // 与正文左对齐：正文前面有 34dp 的 gutter（¶/H1 标记），标题补同样的缩进。
+        modifier = modifier.fillMaxWidth().padding(start = 34.dp + 2.dp, end = 4.dp),
         enabled = loaded,
         singleLine = true,
         textStyle = titleStyle.merge(
@@ -1956,7 +1968,7 @@ private fun KnowledgeEmptyState(onCreate: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
-            ChromeButton(label = "新建第一篇笔记", onClick = onCreate, filled = true)
+            ChromeButton(label = "新建第一篇笔记", onClick = onCreate, filled = false)
         }
     }
 }

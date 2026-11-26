@@ -5,6 +5,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +48,18 @@ internal data class TrellisTokens(
     val space: TokenSpace,
     val radius: TokenRadius,
     val rows: TokenRows,
+    val elevation: TokenElevation = TokenElevation(),
+    /**
+     * 发丝线宽度。
+     *
+     * 规范要求 0.5px「恒为 1 物理像素」，但那条结论是在**浏览器**里量的：CSS 会把
+     * 0.5px 吸附成整像素。Compose 走 Skia，不做吸附——0.5dp 在 1× 屏上按 50% 覆盖
+     * 抗锯齿，画出来是「半强度的 1px」，比不画还糟。所以按密度给值：
+     * 2× 及以上 0.5dp（正好 1 物理像素），1× 用 1dp。
+     */
+    val hairline: Dp = 1.dp,
+    /** 当前皮肤（classic / mist）。组件需要按皮肤改布局时读它，而不是自己猜。 */
+    val skin: String = SKIN_CLASSIC,
 ) {
     companion object {
         fun of(
@@ -53,17 +67,35 @@ internal data class TrellisTokens(
             chrome: ChromeStyle,
             scheme: ColorScheme,
             extra: ExtraColors,
-        ): TrellisTokens = TrellisTokens(
-            colors = tokenColors(scheme, extra),
-            type = tokenType(chrome),
-            space = TokenSpace(),
-            radius = TokenRadius(
-                control = chrome.controlRadius.dp,
-                // 用户显式改过圆角就用他的；没改过（FOLLOW_THEME_RADIUS）跟主题走。
-                card = if (prefs.radius < 0) chrome.cardRadius.dp else prefs.radius.dp,
-            ),
-            rows = TokenRows.of(prefs.density),
-        )
+            /** 屏幕像素密度；决定发丝线宽度（见 [TrellisTokens.hairline]）。 */
+            density: Float = 1f,
+        ): TrellisTokens {
+            val mist = prefs.skin == SKIN_MIST
+            val dark = scheme.background.luminance() < 0.5f
+            return TrellisTokens(
+                colors = tokenColors(scheme, extra, mist, dark),
+                type = tokenType(chrome, mist),
+                space = TokenSpace(),
+                radius = if (mist) {
+                    TokenRadius(
+                        control = 10.dp,
+                        // 用户显式改过圆角就用他的；没改过（FOLLOW_THEME_RADIUS）跟皮肤走。
+                        card = if (prefs.radius < 0) 14.dp else prefs.radius.dp,
+                        overlay = 16.dp,
+                        micro = 4.dp,
+                        small = 8.dp,
+                    )
+                } else {
+                    TokenRadius(
+                        control = chrome.controlRadius.dp,
+                        card = if (prefs.radius < 0) chrome.cardRadius.dp else prefs.radius.dp,
+                    )
+                },
+                rows = TokenRows.of(prefs.density, mist),
+                hairline = if (density >= 2f) 0.5.dp else 1.dp,
+                skin = if (mist) SKIN_MIST else SKIN_CLASSIC,
+            )
+        }
 
         /** 只给预览/离屏测试用；真实界面一律由 [AppTheme] 注入。 */
         fun fallback(): TrellisTokens = of(UiPrefs(), ChromeStyle(), lightColorScheme(), ExtraColors())
@@ -118,6 +150,35 @@ internal data class TokenColors(
     val ok: Color,
     /** 信息/中性数据，复用 tertiary。 */
     val info: Color,
+    /** 页面底渐变两端（雾面皮肤用；经典皮肤两者都等于 [bg]）。 */
+    val bgTop: Color = bg,
+    val bgBottom: Color = bg,
+    /**
+     * 二级背景：大块容器（侧栏、对话区、编辑卡）的底。
+     *
+     * 它比页面底亮，但**不是纯白**——这样容器内部的重点组件（卡片、气泡、输入条）
+     * 才能用纯白的 [surface] 再往上抬一层。三层：bg < surfaceBase < surface。
+     */
+    val surfaceBase: Color = surface,
+    /** 背景块的渐变两端：顶部更接近主题底，底部更接近白一点点（淡渐变，不是曲面）。 */
+    val panelTop: Color = surfaceBase,
+    val panelBottom: Color = surfaceBase,
+    /** 浮层面：对话框、菜单、提示条。经典皮肤等于 [surface]。 */
+    val surfaceRaised: Color = surface,
+    /** 材质边界：卡面外沿。**只做锐化**，不承担分割（分割用 [rule]）。 */
+    val edge: Color = rule,
+    /** 悬停叠加层（浅 5%／深 6%）。 */
+    val hoverTint: Color = Color.Transparent,
+    /** 按下叠加层（浅 10%／深 12%）。 */
+    val pressTint: Color = Color.Transparent,
+    /** 聚焦环与选中描边（强调色 55%）。 */
+    val accentLine: Color = accent.copy(alpha = 0.55f),
+    /** 凸起块投到背景上的阴影色。 */
+    val shadowAmbient: Color = ink.copy(alpha = 0.10f),
+    /** 凹陷块顶部压暗的内阴影色。 */
+    val shadowInner: Color = ink.copy(alpha = 0.16f),
+    /** 凹陷块底部的微亮（让槽有厚度，而不是一块死色）。 */
+    val shadowHighlight: Color = Color.White.copy(alpha = 0.55f),
 )
 
 /** 字号角色。行高与字号成对出现，避免「11sp 用了 22 行高」这种隐性放大。 */
@@ -143,6 +204,29 @@ internal data class TokenType(
     val code: TextStyle,
 )
 
+/**
+ * 高程：**不用线分割层级**，靠阴影。
+ *
+ * 规则（用户 2026-11-24 定的）：浅色是「凸起」、深色是「凹陷」，要着重表现的那块一定相对更浅。
+ * 所以凸起块往外投阴影，凹陷块往里吃阴影；线的职责到这里就结束了。
+ */
+@Immutable
+internal data class TokenElevation(
+    /**
+     * 卡片/分组块的抬升。
+     *
+     * **0**：对照真实样张（DSH 设置页），内容卡没有任何可见投影——它靠「比页面底更浅」分家。
+     * 投影只留给浮层（对话框/菜单）和凹槽里的胶囊。规范第 75 行本来也是这么写的。
+     */
+    val card: Dp = 0.dp,
+    /** 凹槽里的胶囊：抬升要小，阴影落在槽里而不是飞出槽外。 */
+    val pill: Dp = 2.dp,
+    /** 浮层（对话框、菜单）。 */
+    val overlay: Dp = 20.dp,
+    /** 凹陷块顶部内阴影的扩散高度。 */
+    val sunken: Dp = 3.dp,
+)
+
 /** 间距阶梯：4 的倍数，只有这七档。 */
 @Immutable
 internal data class TokenSpace(
@@ -162,6 +246,10 @@ internal data class TokenRadius(
     val card: Dp,
     val overlay: Dp = 12.dp,
     val pill: Dp = 999.dp,
+    /** 微装饰：色点、进度条端、迷你标签（扫出来 65 处 2–4dp 全靠这一档收口）。 */
+    val micro: Dp = 4.dp,
+    /** 中间档：小标签、缩略图（雾面阶梯 8）。 */
+    val small: Dp = 8.dp,
 )
 
 /**
@@ -180,10 +268,15 @@ internal data class TokenRows(
     val active: Dp,
 ) {
     companion object {
-        fun of(density: String): TokenRows = when (density) {
-            "compact" -> TokenRows(32.dp, 40.dp, 48.dp, 32.dp)
-            "relaxed" -> TokenRows(32.dp, 40.dp, 48.dp, 48.dp)
-            else -> TokenRows(32.dp, 40.dp, 48.dp, 40.dp)
+        fun of(density: String, mist: Boolean = false): TokenRows {
+            // 雾面：舒适档 40→36（规范 §2.6），宽松档 48→44。
+            val standard = if (mist) 36.dp else 40.dp
+            val relaxed = if (mist) 44.dp else 48.dp
+            return when (density) {
+                "compact" -> TokenRows(32.dp, standard, relaxed, 32.dp)
+                "relaxed" -> TokenRows(32.dp, standard, relaxed, relaxed)
+                else -> TokenRows(32.dp, standard, relaxed, standard)
+            }
         }
     }
 }
@@ -194,7 +287,12 @@ internal val LocalTrellisTokens = staticCompositionLocalOf { TrellisTokens.fallb
 // 派生：主题/偏好 → 角色
 // ---------------------------------------------------------------------------
 
-private fun tokenColors(scheme: ColorScheme, extra: ExtraColors): TokenColors {
+private fun tokenColors(
+    scheme: ColorScheme,
+    extra: ExtraColors,
+    mist: Boolean = false,
+    dark: Boolean = false,
+): TokenColors {
     // 强线必须真的看得见：主题给的 outline 不够 3:1 就退到 onSurfaceVariant。
     // 这不是「兜底配色」——目标主题都会自己把 outline 调到 3:1 以上，这里是防
     // 第三方主题包把边界线交成 2:1 的浅灰（评审里 Bento 的卡片线就是这么来的）。
@@ -215,19 +313,93 @@ private fun tokenColors(scheme: ColorScheme, extra: ExtraColors): TokenColors {
     } else {
         scheme.onSurfaceVariant
     }
+    // 雾面皮肤：三级线、状态叠加、渐变底全部从墨色派生，不新增硬编码色值——
+    // 这样主题包（书桌/Bento）换配色时，雾面的层次关系还是对的。
+    val inkBase = scheme.onSurface
+    val mistEdge = inkBase.copy(alpha = if (dark) 0.05f else 0.06f)
+    val mistRule = inkBase.copy(alpha = 0.10f)
+    val mistHover = inkBase.copy(alpha = if (dark) 0.06f else 0.05f)
+    val mistPress = inkBase.copy(alpha = if (dark) 0.12f else 0.10f)
+    // 底渐变两端：上端往卡面提（两个明暗模式卡面都比底亮），下端往黑压。
+    val mistTop = lerp(scheme.background, scheme.surface, 0.30f)
+    val mistBottom = lerp(scheme.background, Color.Black, if (dark) 0.10f else 0.03f)
+    // 雾面皮肤的三级中性色是**固定的**：页面底、背景块、功能组件。
+    // 用户 2026-11-25 定：主题色只改强调色（accent/选中/按钮），这几层灰不随主题漂；
+    // 背景块必须和浅灰底明显分开，否则「大块融进背景」。
+    // 页面底再压一点：好让「淡主题色的背景块」稳稳落在灰底和纯白之间。
+    val gBg = if (dark) Color(0xFF141614) else Color(0xFFE7E7E3)
+    val gBgTop = if (dark) Color(0xFF171A17) else Color(0xFFEAEAE6)
+    val gBgBottom = if (dark) Color(0xFF111311) else Color(0xFFE2E2DE)
+    // 背景块 = **淡主题色**，不是灰：从近白往主题色里掺一点，做竖向渐变。
+    // 这样它既和页面灰底分开，又和纯白的功能组件分开（色相 + 明度两层差）。
+    val tint = if (dark) Color.White else scheme.primary
+    val gPanel = if (dark) {
+        Color(0xFF1E211E)
+    } else {
+        lerp(Color.White, tint, 0.075f)
+    }
+    val gPanelTop = if (dark) {
+        Color(0xFF1C1F1C)
+    } else {
+        // 顶部只掺 4%：几乎白，但带一点主题色的冷。
+        lerp(Color.White, tint, 0.04f)
+    }
+    val gPanelBottom = if (dark) {
+        Color(0xFF232623)
+    } else {
+        // 底部掺 11%：纸面往下沉的那口气。
+        lerp(Color.White, tint, 0.11f)
+    }
+    val gSurface = if (dark) Color(0xFF2A2D2A) else Color.White
+    val gSunken = if (dark) Color(0xFF0E100E) else Color(0xFFE4E4E1)
+
     return TokenColors(
-        bg = scheme.background,
-        surface = scheme.surface,
-        sunken = scheme.surfaceVariant,
+        bg = if (mist) gBg else scheme.background,
+        bgTop = if (mist) gBgTop else scheme.background,
+        bgBottom = if (mist) gBgBottom else scheme.background,
+        surface = if (mist) gSurface else scheme.surface,
+        // 背景层（侧栏、对话区、编辑卡）：主题底往上提 35%——同色系、明显不是纯白。
+        // 整屏只有两种东西：背景（主题色的块）+ 功能组件（纯白/强调色）。
+        // 取 35% 而不是 60%：再亮就成「白色的块」了，功能组件的白也就不突出了。
+        surfaceBase = if (mist) gPanel else scheme.surface,
+        // 背景块内部只做极淡的渐变（固定 246→250），不是曲面高光，只是让「一块面」有点体积。
+        panelTop = if (mist) gPanelTop else scheme.surface,
+        panelBottom = if (mist) gPanelBottom else scheme.surface,
+        surfaceRaised = if (mist) gSurface else scheme.surface,
+        // 凹槽必须和页面底拉开：浅色压暗 6%，深色提亮 6%。直接用 surfaceVariant 会跟着主题漂。
+        sunken = if (mist) gSunken else scheme.surfaceVariant,
         ink = scheme.onSurface,
         ink2 = scheme.onSurfaceVariant,
         ink3 = ink3,
-        rule = rule,
+        // 阴影在深色底上要靠纯黑才切得开，浅色底上用墨色更自然（纯黑会显脏）。
+        // 浅色底的阴影要够浓才「切得开」：0.15 在米白底上几乎看不见（实测只剩贴边的一条灰）。
+        // 规范第 75 行：内容层不用阴影分家。所以这里只留一丝（约 2–4 级明暗），
+        // 分离主要靠色阶（卡面比底亮一档），阴影只是让边缘不发硬。
+        shadowAmbient = if (dark) Color.Black.copy(alpha = 0.45f) else Color(0xFF1E2B36).copy(alpha = 0.07f),
+        // 「克制」：内阴影只要让人看出这是凹槽，不该抢视线。
+        shadowInner = if (dark) Color.Black.copy(alpha = 0.35f) else Color(0xFF1E2B36).copy(alpha = 0.13f),
+        shadowHighlight = if (dark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.55f),
+        rule = if (mist) mistRule else rule,
         ruleStrong = ruleStrong,
-        accent = scheme.primary,
+        edge = if (mist) mistEdge else ruleStrong,
+        hoverTint = if (mist) mistHover else Color.Transparent,
+        pressTint = if (mist) mistPress else Color.Transparent,
+        // 雾面皮肤的强调色再压深一档：主题给的绿偏亮，铺在白卡上「跳」得不够稳。
+        // 浅色下往黑压 22%，深色下保持主题色（暗底上再压会更糊）。
+        accent = if (mist) lerp(scheme.primary, Color.Black, if (dark) 0f else 0.22f) else scheme.primary,
         onAccent = scheme.onPrimary,
-        accentSoft = scheme.primaryContainer,
+        // 浅底（选中行、图标圆片）也跟着沉一档，免得它比强调色本身还亮。
+        accentSoft = if (mist) {
+            lerp(scheme.primaryContainer, scheme.primary, if (dark) 0f else 0.18f)
+        } else {
+            scheme.primaryContainer
+        },
         onAccentSoft = scheme.onPrimaryContainer,
+        accentLine = if (mist) {
+            lerp(scheme.primary, Color.Black, if (dark) 0f else 0.22f).copy(alpha = 0.55f)
+        } else {
+            scheme.primary.copy(alpha = 0.55f)
+        },
         mark = extra.mark,
         onMark = extra.onMark,
         dayDone = extra.dayDone,
@@ -281,7 +453,7 @@ internal fun textFittingMinHeight(style: TextStyle, fontScale: Float, floor: Dp)
  * 正文固定系统字体，[TokenType.code] 固定等宽。中文在 mono / condensed 里没有字形时
  * 按平台回退，只影响数字与拉丁字母的观感，不影响可读性。
  */
-internal fun tokenType(chrome: ChromeStyle): TokenType {
+internal fun tokenType(chrome: ChromeStyle, mist: Boolean = false): TokenType {
     val s = chrome.scale
     val labelFamily = themeFontFamily(chrome.labelFamily)
     val titleFamily = themeFontFamily(chrome.titleFamily)
@@ -310,8 +482,18 @@ internal fun tokenType(chrome: ChromeStyle): TokenType {
         control = role(13, 20, FontWeight.Medium, family = labelFamily, features = "tnum"),
         // 正文固定系统字体：中文长文不跟主题换族（A-29 的取舍，见 themeFontFamily）。
         body = role(14, 22),
-        title = role(16, 24, FontWeight.SemiBold, family = titleFamily),
-        page = role(20, 28, FontWeight.SemiBold, family = titleFamily),
+        // 雾面把卡片标题与页标题各提一档（16→18、20→26）：14 的正文配 20 的页标题
+        // 在桌面视距下层级不够，规范 §2.5 的比值是 1.25× 与 1.86×。
+        title = if (mist) {
+            role(18, 25, FontWeight.SemiBold, family = titleFamily)
+        } else {
+            role(16, 24, FontWeight.SemiBold, family = titleFamily)
+        },
+        page = if (mist) {
+            role(26, 33, FontWeight.SemiBold, family = titleFamily)
+        } else {
+            role(20, 28, FontWeight.SemiBold, family = titleFamily)
+        },
         // 等宽数字：读数变化时字宽不跳（KPI、进度、时长）。
         stat = role(28, 34, FontWeight.SemiBold, family = displayFamily, features = "tnum"),
         read = role(16, 28),

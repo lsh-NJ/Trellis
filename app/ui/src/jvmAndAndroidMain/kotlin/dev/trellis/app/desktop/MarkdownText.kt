@@ -967,6 +967,15 @@ internal fun editorHeadingLineHeightSp(level: Int, baseSizeSp: Float): Float {
     return contentSize * 1.32f + extraTop
 }
 
+/**
+ * 连续空行段里每一行的行高（sp）。
+ *
+ * 连按回车留下的 2–3 个空行，以前按正文 26sp 原样铺开，段落之间像断了一截。
+ * 现在把这些空行的行高压到 9sp：空格再多也只剩一道窄缝，正文的呼吸感不靠空行数量堆。
+ * 只改样式不改文本——文本一改，光标偏移映射就得跟着改，风险大得多。
+ */
+internal const val blankRunLineHeightSp: Float = 9f
+
 /** 标题上方留白：级别越高离上一段越远，读起来才知道「新的一节开始了」。 */
 internal fun headingTopSpacing(level: Int) = when (level) {
     1 -> 14.dp

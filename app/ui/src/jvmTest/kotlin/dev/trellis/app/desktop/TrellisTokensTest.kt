@@ -172,6 +172,37 @@ class TrellisTokensTest {
         }
     }
 
+    // ---- 雾面皮肤（P0）：数值来自 docs/mist-glass-desktop.md 附录 A ----
+
+    @Test
+    fun mistSkinMovesScaleRowsRadiusAndLines() {
+        val prefs = UiPrefs(skin = SKIN_MIST)
+        val t = TrellisTokens.of(prefs, ChromeStyle(), schemeFor(prefs), ExtraColors(), density = 2f)
+        // 字级：卡片标题 16→18、页标题 20→26（规范 §2.5 的 1.29× / 1.86×）
+        assertEquals(18f, t.type.title.fontSize.value, 0.01f)
+        assertEquals(26f, t.type.page.fontSize.value, 0.01f)
+        // 行高：舒适档 40→36（§2.6）
+        assertEquals(36.dp, t.rows.standard)
+        // 圆角阶梯：微装饰 4、控件 10、卡片 14
+        assertEquals(4.dp, t.radius.micro)
+        assertEquals(10.dp, t.radius.control)
+        assertEquals(14.dp, t.radius.card)
+        // 三级线：edge 必须弱于 divider，否则卡片又变回「描边盒子」
+        assertTrue(t.colors.edge.alpha < t.colors.rule.alpha, "edge 不应重于 divider")
+        assertTrue(t.colors.hoverTint.alpha > 0f, "雾面必须有悬停叠加（指针反馈）")
+        assertTrue(t.colors.pressTint.alpha > t.colors.hoverTint.alpha, "按下应比悬停更重")
+    }
+
+    @Test
+    fun hairlineFollowsPixelDensity() {
+        val prefs = UiPrefs(skin = SKIN_MIST)
+        fun at(density: Float) =
+            TrellisTokens.of(prefs, ChromeStyle(), schemeFor(prefs), ExtraColors(), density)
+        // 1× 屏 0.5dp 会被抗锯齿成半强度，所以用 1dp；2× 才是 1 物理像素。
+        assertEquals(1f, at(1f).hairline.value, 0.001f)
+        assertEquals(0.5f, at(2f).hairline.value, 0.001f)
+    }
+
     /** 把一套主题按明暗解析成 token，顺便把主题校验失败的信息带进断言消息。 */
     private fun tokensFor(theme: ThemeContribution, dark: Boolean): TrellisTokens {
         val scheme = themeSchemeOf(theme) ?: error(

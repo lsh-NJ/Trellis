@@ -251,7 +251,7 @@ internal fun MarkdownOutlinePanel(
                 if (anyExpanded) onCollapseAll() else onExpandAll()
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        Spacer(Modifier.height(6.dp))
         if (roots.isEmpty() && title == null) {
             Text(
                 "正文里还没有标题。\n用 # 写一个小标题，这里就会出现目录。",
@@ -397,16 +397,13 @@ internal fun OutlineSplitter(
             },
         contentAlignment = Alignment.Center,
     ) {
+        // 与左栏拖拽条同一条规则：平时不画线，拖拽时才浮出强调条。
         Box(
             Modifier
-                .width(if (active) 2.dp else 1.dp)
+                .width(2.dp)
                 .fillMaxHeight()
                 .background(
-                    if (active) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    },
+                    if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                 ),
         )
     }

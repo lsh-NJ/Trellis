@@ -162,11 +162,6 @@ internal fun KnowledgeSnackbar(
             .background(
                 if (isError) scheme.errorContainer.copy(alpha = 0.92f) else scheme.surface.copy(alpha = 0.97f),
             )
-            .border(
-                1.dp,
-                if (isError) scheme.error.copy(alpha = 0.6f) else scheme.outlineVariant.copy(alpha = 0.8f),
-                RoundedCornerShape(6.dp),
-            )
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -668,7 +663,7 @@ internal fun NoteConceptPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onAiOrganize != null) {
-                    ChromeButton(label = "AI 整理", onClick = onAiOrganize, filled = true)
+                    ChromeButton(label = "AI 整理", onClick = onAiOrganize, filled = false)
                 }
                 ChromeButton(
                     label = "手动添加",
@@ -833,22 +828,23 @@ private fun ConceptChip(
     Row(
         modifier = Modifier
             .clip(ControlShape)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-            .padding(start = 9.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            // 概念 chip 是**功能组件**（可点、可删）：白底，压在淡主题色的背景块上。
+            .background(tokens.colors.surface)
+            .padding(start = 10.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             name,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = tokens.colors.ink,
             modifier = Modifier
                 .clickable(onClick = onOpen)
                 .padding(vertical = 4.dp),
         )
         Text(
             "×",
-            style = tokens.type.caption,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = tokens.type.meta,
+            color = tokens.colors.ink3,
             modifier = Modifier
                 .clip(ControlShape)
                 .clickable(onClick = onRemove)
@@ -1005,7 +1001,8 @@ internal fun ConceptDetailPanel(
             Modifier
                 .fillMaxWidth()
                 .clip(ControlShape)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, ControlShape)
+                // 凹槽填充代替描边。
+                .background(LocalTrellisTokens.current.colors.sunken)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
             BasicTextField(

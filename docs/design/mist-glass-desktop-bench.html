@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head><meta charset="utf-8"><title>雾面玻璃 · 桌面端测量台</title>
+<link rel="stylesheet" href="mist-glass-tokens.css">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--font);background:linear-gradient(180deg,var(--bg-top),var(--bg-bottom)) fixed;
+  color:var(--ink-1);font-size:var(--fs-body);line-height:1.6;padding:32px 40px 64px;width:1440px}
+h1{font-size:var(--fs-display);line-height:1.25;letter-spacing:-.5px;font-weight:700;margin-bottom:4px}
+.meta{font-size:var(--fs-small);color:var(--ink-3);margin-bottom:28px}
+h2{font-size:var(--fs-card);font-weight:600;line-height:1.4;margin:32px 0 12px;letter-spacing:-.1px}
+.note{font-size:var(--fs-small);color:var(--ink-2);margin:-6px 0 12px}
+.card{background:var(--surface);border:var(--hairline) solid var(--edge);border-radius:var(--r-4);padding:var(--sp-4)}
+.grid{display:grid;gap:10px}
+.sw{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:var(--r-2);background:var(--surface);border:var(--hairline) solid var(--edge)}
+.chip{width:20px;height:20px;border-radius:var(--r-pill);border:var(--hairline) solid var(--line-strong);flex:none}
+.sw .nm{flex:1;font-size:12px;color:var(--ink-2)}
+.sw code{font:600 11px/1 "SF Mono",Menlo,monospace;color:var(--ink-2)}
+.ok{color:var(--ok);font-weight:600}.bad{color:var(--danger);font-weight:600}
+.row-demo{display:flex;align-items:center;gap:12px;padding:0 12px;background:var(--surface);
+  border:var(--hairline) solid var(--edge);border-radius:var(--r-3);margin-bottom:8px}
+.row-demo .ic{border-radius:var(--r-2);background:var(--accent-weak);flex:none}
+.row-demo .t{flex:1;font-size:var(--fs-row);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btn{height:32px;padding:0 14px;border-radius:var(--r-2);font:500 13px/1 var(--font);cursor:pointer;
+  border:var(--hairline) solid var(--line-strong);background:var(--surface);color:var(--ink-1)}
+.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.btn.hover{background:var(--surface);border-color:var(--accent-line)}
+.btn.pressed{background:var(--surface);box-shadow:inset 0 0 0 100px var(--press-tint)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.spec{background:var(--surface);border:var(--hairline) solid var(--edge);border-radius:var(--r-4);padding:14px 16px;margin-bottom:8px}
+.spec .t{font-weight:600}.spec .d{color:var(--ink-2);font-size:var(--fs-small);margin-top:2px}
+.inp{height:32px;width:260px;border-radius:var(--r-2);border:var(--hairline) solid var(--line-strong);
+  background:var(--surface-sunken);padding:0 10px;font-size:13px;color:var(--ink-1)}
+.inp.focus{border:1.5px solid var(--accent)}
+.inp.err{border:1.5px solid var(--danger)}
+#probe-hairline{width:220px;height:64px;background:var(--surface);border:var(--hairline) solid var(--line-strong);border-radius:var(--r-3)}
+#probe-focus{width:120px;height:32px;border-radius:var(--r-2);border:var(--hairline) solid var(--line-strong);background:var(--surface);outline:2px solid var(--accent);outline-offset:2px}
+.radii{display:flex;gap:10px;align-items:flex-end}
+.radii div{background:var(--surface);border:var(--hairline) solid var(--edge);display:grid;place-items:center;
+  font-size:11px;color:var(--ink-3);width:88px;height:56px}
+#mg-report{display:none}
+</style></head>
+<body>
+<h1>雾面玻璃 · 桌面端测量台</h1>
+<div class="meta" id="meta">测量中…</div>
+
+<h2>1 色板与对比度</h2>
+<div class="note">阈值：正文 7:1 / 次级 4.5:1 / 弱文字与非文本 3:1。数值由本页按实际渲染的颜色现算。</div>
+<div class="grid" style="grid-template-columns:repeat(3,1fr)" id="swatches"></div>
+
+<h2>2 字级阶梯</h2>
+<div class="note">行盒与字宽为浏览器实测值；中文单字宽 ≈ 字号（1em），所以「每行字数」可以直接由列宽除以字号得到。</div>
+<div id="types"></div>
+
+<h2>3 行高与命中区</h2>
+<div class="note">行高就是可点区高度（整行可点）；桌面命中下限 28px。</div>
+<div id="rows"></div>
+
+<h2>4 描边与圆角</h2>
+<div class="note">0.5px 发丝线在 2× 屏上正好落在 1 个物理像素；下面这块用于截图像素取样。</div>
+<div style="display:flex;gap:16px;align-items:center;margin-bottom:14px">
+  <div id="probe-hairline"></div>
+  <div id="probe-focus"></div>
+</div>
+<div class="radii" id="radii"></div>
+
+<h2>5 状态矩阵</h2>
+<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <button class="btn">默认</button>
+  <button class="btn hover">悬停</button>
+  <button class="btn pressed">按下</button>
+  <button class="btn" style="outline:2px solid var(--accent);outline-offset:2px">聚焦</button>
+  <button class="btn" disabled>禁用</button>
+  <button class="btn primary">主按钮</button>
+  <input class="inp" value="默认输入">
+  <input class="inp focus" value="聚焦输入">
+  <input class="inp err" value="错误输入">
+</div>
+
+<h2>6 版式宽度与每行字数</h2>
+<div class="note">正文舒适区 30–45 个汉字/行；超过就是「阅读时找不到下一行行首」。</div>
+<div id="columns"></div>
+
+<pre id="mg-report"></pre>
+
+<script>
+(function(){
+  try{
+    const q = new URLSearchParams(location.search);
+    if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme');
+
+    const root = document.documentElement;
+    const cs = getComputedStyle(root);
+    const tok = n => cs.getPropertyValue(n).trim();
+
+    const parse = s => {
+      s = s.trim();
+      let m = s.match(/^#([0-9a-f]{3,8})$/i);
+      if (m){ let h=m[1]; if(h.length===3) h=h.split('').map(c=>c+c).join('');
+        return {r:parseInt(h.slice(0,2),16),g:parseInt(h.slice(2,4),16),b:parseInt(h.slice(4,6),16),a:1}; }
+      m = s.match(/rgba?\(([^)]+)\)/);
+      if (m){ const p=m[1].split(',').map(v=>parseFloat(v));
+        return {r:p[0],g:p[1],b:p[2],a:p.length>3?p[3]:1}; }
+      return null;
+    };
+    const rgb = c => 'rgb('+Math.round(c.r)+','+Math.round(c.g)+','+Math.round(c.b)+')';
+    const over = (fg,bg) => ({r:fg.r*fg.a+bg.r*(1-fg.a), g:fg.g*fg.a+bg.g*(1-fg.a), b:fg.b*fg.a+bg.b*(1-fg.a), a:1});
+    const lin = v => { v/=255; return v<=0.04045? v/12.92 : Math.pow((v+0.055)/1.055,2.4); };
+    const lum = c => 0.2126*lin(c.r)+0.7152*lin(c.g)+0.0722*lin(c.b);
+    const ratio = (fgS,bgS) => {
+      const bg = parse(bgS); let fg = parse(fgS);
+      if (fg.a < 1) fg = over(fg,bg);
+      const a=lum(fg), b=lum(bg); const hi=Math.max(a,b), lo=Math.min(a,b);
+      return (hi+0.05)/(lo+0.05);
+    };
+    const lab = c => {
+      const X = lin(c.r)*0.4124564+lin(c.g)*0.3575761+lin(c.b)*0.1804375;
+      const Y = lin(c.r)*0.2126729+lin(c.g)*0.7151522+lin(c.b)*0.0721750;
+      const Z = lin(c.r)*0.0193339+lin(c.g)*0.1191920+lin(c.b)*0.9503041;
+      const f = t => t>0.008856? Math.cbrt(t) : (7.787*t+16/116);
+      const fx=f(X/0.95047), fy=f(Y), fz=f(Z/1.08883);
+      return [116*fy-16, 500*(fx-fy), 200*(fy-fz)];
+    };
+    const dE = (a,b) => { const A=lab(parse(a)), B=lab(parse(b)); return Math.sqrt(A.reduce((s,v,i)=>s+(v-B[i])**2,0)); };
+
+    const bgTop=tok('--bg-top'), surface=tok('--surface'), surface2=tok('--surface-2');
+    const ink1=tok('--ink-1'), ink2=tok('--ink-2'), ink3=tok('--ink-3');
+    const accent=tok('--accent'), onAccent=tok('--on-accent');
+    const okT=tok('--ok'), warnT=tok('--warn'), dangerT=tok('--danger');
+    const selBg = rgb(over(parse(tok('--accent-weak')), parse(surface)));
+    const hoverBg = rgb(over(parse(tok('--hover-tint')), parse(surface)));
+    const pressBg = rgb(over(parse(tok('--press-tint')), parse(surface)));
+
+    const pairs = [
+      ['正文 ink-1 / surface', ink1, surface, 7],
+      ['次级 ink-2 / surface', ink2, surface, 4.5],
+      ['弱文字 ink-3 / surface', ink3, surface, 3],
+      ['弱文字 ink-3 / 底', ink3, bgTop, 3],
+      ['强调 accent / surface', accent, surface, 4.5],
+      ['on-accent / accent', onAccent, accent, 4.5],
+      ['次级 ink-2 / 底', ink2, bgTop, 4.5],
+      ['危险 danger / surface', dangerT, surface, 4.5],
+      ['成功 ok / surface', okT, surface, 4.5],
+      ['警告 warn / surface', warnT, surface, 4.5],
+      ['强调文字 / 选中底', accent, selBg, 4.5],
+      ['聚焦环 accent / 底', accent, bgTop, 3]
+    ];
+    const rowsC = pairs.map(([name,fg,bg,need])=>{ const r=ratio(fg,bg);
+      return {name, fg, bg, need, ratio:+r.toFixed(2), pass:r>=need}; });
+
+    const sw = document.getElementById('swatches');
+    rowsC.forEach(p=>{
+      const d=document.createElement('div'); d.className='sw';
+      d.innerHTML='<span class="chip" style="background:'+p.fg+'"></span><span class="nm">'+p.name+
+        '</span><code>'+p.ratio.toFixed(2)+':1</code><span class="'+(p.pass?'ok':'bad')+'">'+(p.pass?'✓':'✗')+'</span>';
+      sw.appendChild(d);
+    });
+
+    // 字级
+    const cvs=document.createElement('canvas'), ctx=cvs.getContext('2d');
+    const sizes=[11,12,13,14,15,16,18,20,22,24,26,28];
+    const types=sizes.map(px=>{
+      const el=document.createElement('div');
+      el.style.cssText='font-size:'+px+'px;line-height:1.6;position:absolute;left:-9999px';
+      el.textContent='雾面玻璃 Mist Glass 0123';
+      document.body.appendChild(el);
+      const h=el.getBoundingClientRect().height; el.remove();
+      ctx.font=px+'px -apple-system,"PingFang SC"';
+      const cw=ctx.measureText('雾面玻璃设计规范示意文字十二').width/14;
+      return {px, lineBox:+h.toFixed(2), cjkChar:+cw.toFixed(2), charsIn760:Math.floor(760/cw)};
+    });
+    const tt=document.getElementById('types');
+    types.forEach(t=>{
+      const d=document.createElement('div'); d.className='spec';
+      d.innerHTML='<div class="t" style="font-size:'+t.px+'px;line-height:1.6">雾面玻璃设计规范 · '+t.px+'px 样张</div>'+
+        '<div class="d">行盒 '+t.lineBox+'px · 单字 '+t.cjkChar+'px · 760px 列内 '+t.charsIn760+' 字</div>';
+      tt.appendChild(d);
+    });
+
+    // 行高
+    const host=document.getElementById('rows');
+    const heights=[28,30,32,34,36,40,44];
+    const rowEls=heights.map(h=>{
+      const d=document.createElement('div'); d.className='row-demo'; d.style.height=h+'px';
+      const ic=Math.max(20,h-12);
+      d.innerHTML='<span class="ic" style="width:'+ic+'px;height:'+ic+'px"></span>'+
+        '<span class="t">行高 '+h+' 的样张行 · 标题超出就省略号，不换行</span>'+
+        '<span style="font-size:12px;color:var(--ink-3)">'+h+'</span>';
+      host.appendChild(d);
+      const b=d.getBoundingClientRect();
+      return {declared:h, measured:+b.height.toFixed(2), icon:ic};
+    });
+
+    // 圆角
+    const radiiHost=document.getElementById('radii');
+    const radii=[8,10,12,14,16,999];
+    const radiiEls=radii.map(r=>{
+      const d=document.createElement('div');
+      d.style.borderRadius=r+'px';
+      d.textContent = r===999? 'pill' : r;
+      radiiHost.appendChild(d);
+      const b=d.getBoundingClientRect();
+      return {declared:r, measured:+b.height.toFixed(2), applied:getComputedStyle(d).borderRadius};
+    });
+
+    // 列宽
+    const columns=[480,560,640,720,760,820,880].map(w=>({
+      width:w, charsPerLine: Math.floor(w/14)
+    }));
+
+    // 探针坐标（供截图像素取样）
+    const rect = id => { const r=document.getElementById(id).getBoundingClientRect();
+      return {x:+r.x.toFixed(1), y:+r.y.toFixed(1), w:+r.width.toFixed(1), h:+r.height.toFixed(1)}; };
+
+    const report={
+      theme: root.dataset.theme,
+      viewport:{w:innerWidth,h:innerHeight,dpr:devicePixelRatio},
+      font:cs.fontFamily,
+      contrast:rowsC, contrastFailed:rowsC.filter(r=>!r.pass).length,
+      tokens:{bgTop,surface,surface2,ink1,ink2,ink3,accent,onAccent,hairline:tok('--hairline'),
+              fsBody:tok('--fs-body'), fsDisplay:tok('--fs-display'), fsTitle:tok('--fs-title')},
+      type:types, rows:rowEls, radii:radiiEls, columns,
+      tints:{hoverBg, pressBg, selBg,
+             hoverDE:+dE(hoverBg,surface).toFixed(2), pressDE:+dE(pressBg,surface).toFixed(2),
+             selDE:+dE(selBg,surface).toFixed(2),
+             hoverHex:tintHex(tok('--hover-tint'), surface)},
+      probes:{hairline:rect('probe-hairline'), focus:rect('probe-focus')}
+    };
+    function tintHex(tint, base){
+      const c=over(parse(tint),parse(base));
+      return '#'+[c.r,c.g,c.b].map(v=>Math.round(v).toString(16).padStart(2,'0')).join('').toUpperCase();
+    }
+    document.getElementById('mg-report').textContent = JSON.stringify(report);
+    document.getElementById('meta').textContent = '视口 '+innerWidth+'×'+innerHeight+' · DPR '+devicePixelRatio+
+      ' · 主题 '+root.dataset.theme+' · 对比度不达标 '+report.contrastFailed+'/'+rowsC.length;
+    window.__MG_REPORT__ = report;
+  }catch(e){
+    document.getElementById('mg-report').textContent = JSON.stringify({error:String(e), stack:e.stack});
+    document.getElementById('meta').textContent = 'FAILED: '+e;
+  }
+})();
+</script>
+<script>addEventListener('load',()=>{document.title='H:'+document.documentElement.scrollHeight});</script>
+</body></html>

@@ -46,6 +46,9 @@
 | [user-system.md](user-system.md) | **用户系统**：用户/会话数据模型、PBKDF2 密码哈希、本地账号缓存与服务端用户库、`/v1/auth/*` 接口、两种 token（网关 X-Token / 用户 X-Trellis-Auth）、按账号隔离同步数据、安全清单与试用运营 | 实现记录（v1，2026-11-19） | 改账号/登录/会话/多用户隔离 / 部署用户系统前 |
 | [multi-device-sync.md](multi-device-sync.md) | **多端数据互通方案**：数据分域与同步口径（哪些同步/不同步）、HLC + 每设备命名空间 + 内容寻址 blob 的同步协议、笔记/日志/JSON 记录/plan.db 各自的合并与冲突策略、单写租约、WebDAV/文件夹传输、分阶段落地与测试矩阵 | 方案（Draft v0.1，2026-11-19） | 讨论「多端同步 / 换机搬家 / 数据放哪」前 |
 | [cloud-roadmap.md](cloud-roadmap.md) | **云端与服务器路线**：官网（静态托管）、多端同步（WebDAV vs 自建服务）、Agent 云数据源（公共内容/搜索代理 vs 用户数据上云）三件事拆解；「什么时候才需要服务器」的判定标准、薄 API 设计、技术选型与成本、S0–S3 路线 | 方案（Draft v0.1，2026-11-19） | 讨论「要不要买服务器 / 做官网 / Agent 云端数据」前 |
+| [design/refactor/components.md](design/refactor/components.md) | **组件模板 · 两条轴（UI 开发唯一入口）**：只有两种填充（立体/非立体）× 三种形状（单行半圆/多行卡片/微型）；判定表、代码入口（`TrellisSurface` / `trellisRadius` / `ChromeActionChip`）、禁止清单（不许画线、不许投影、不许 Transparent 载体）、契约测试 `SurfaceContractTest`、可视样张 `component-gallery.png` | **规范（要遵守）**（2026-11-26） | **动手写任何 UI 前先读这份**；新组件、评审、迁移页面 |
+| [mist-glass-desktop.md](mist-glass-desktop.md) | **雾面玻璃 · 桌面端设计规范**（v1.0，其中「描边 / 阴影」已被 v3 模板取代，见文首警告）：把移动端 v2.0 的材质/层级/状态关系迁到桌面——令牌（冷暖两套 + 实测对比度）、字级与列宽（14 基准、30–45 字/行）、描边分三级（--edge / --divider / --line-strong，0.5px 在 1×/2×/3× 上的像素实测）、八态矩阵与桌面专属项（hover / focus-visible / 右键菜单 / 可拖拽分栏 / 快捷键 / 标题栏）、页面模式与验收清单；样张与测量台在 [docs/design/](design/) | **规范（要遵守）**（2026-11-24） | 做桌面界面、视觉评审、配色/主题、迁移设计语言前 |
+| [ui-refactor-mist-glass.md](ui-refactor-mist-glass.md) | **桌面 UI 重构方案**：直写 Compose 的界面怎么迁到雾面玻璃规范——现状盘点（令牌 1043 处在用、设置页约 7 成已走令牌、插件侧靠 MaterialTheme 投影自动跟随）、三招（补角色 / 换填 / 上浮组件）、P0–P4 分批（设置页样板先行）、每批验收与防回归（测试即规范 + 静态禁令 + skin 开关 + 截图基线）、允许不套规范的例外清单 | 方案（2026-11-24） | 动手改界面样式前；评估重构工作量时 |
 
 ## 阅读路径
 

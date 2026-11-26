@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head><meta charset="utf-8"><title>雾面玻璃 · 桌面端状态板</title>
+<script>document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') || 'light';</script>
+<link rel="stylesheet" href="mist-glass-tokens.css">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;font-family:var(--font);font-size:var(--fs-body);line-height:1.6;color:var(--ink-1);
+  background:linear-gradient(180deg,var(--bg-top),var(--bg-bottom)) fixed;padding:28px 32px 40px}
+h1{font-size:var(--fs-title);font-weight:700;letter-spacing:-.4px;line-height:1.25}
+.lede{font-size:var(--fs-small);color:var(--ink-2);margin:4px 0 22px}
+h2{font-size:var(--fs-card);font-weight:600;margin:0 0 4px;letter-spacing:-.1px}
+.hint{font-size:var(--fs-micro);color:var(--ink-3);margin-bottom:12px}
+.panel{background:var(--surface);border:var(--hairline) solid var(--edge);border-radius:var(--r-4);padding:16px;margin-bottom:20px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.demos{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+.demo{display:grid;justify-items:center;gap:6px}
+.demo small{font-size:var(--fs-micro);color:var(--ink-3)}
+
+/* 按钮 */
+.btn{height:32px;padding:0 14px;border-radius:var(--r-2);border:var(--hairline) solid var(--line-strong);
+  background:var(--surface);color:var(--ink-1);font:500 13px/1 var(--font);cursor:pointer;white-space:nowrap}
+.btn.h{box-shadow:inset 0 0 0 100px var(--hover-tint)}
+.btn.p{box-shadow:inset 0 0 0 100px var(--press-tint)}
+.btn.f{outline:2px solid var(--accent);outline-offset:2px}
+.btn.d{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+.btn.danger{background:var(--danger);color:#fff;border-color:transparent}
+
+/* 行 */
+.rows{display:grid;gap:4px;max-width:520px}
+.row{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:var(--r-2);font-size:13px}
+.row .ic{width:24px;height:24px;border-radius:var(--r-2);background:var(--accent-weak);flex:none}
+.row .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .v{font-size:var(--fs-small);color:var(--ink-3)}
+.row.h{box-shadow:inset 0 0 0 100px var(--hover-tint)}
+.row.s{background:var(--accent-weak);color:var(--accent);font-weight:500}
+.row.s .v{color:var(--accent)}
+.row.x{opacity:.45}
+
+/* 输入 / 选择 */
+.inp{height:32px;width:220px;border-radius:var(--r-2);border:var(--hairline) solid var(--line-strong);
+  background:var(--surface-sunken);padding:0 10px;font-size:13px;color:var(--ink-1)}
+.inp.f{border:1.5px solid var(--accent)}
+.inp.e{border:1.5px solid var(--danger)}
+.err-msg{font-size:var(--fs-micro);color:var(--danger);margin-top:5px}
+.sw{width:40px;height:24px;border-radius:var(--r-pill);background:var(--accent);position:relative;flex:none}
+.sw i{position:absolute;top:2px;right:2px;width:20px;height:20px;border-radius:var(--r-pill);background:#fff;display:block}
+.sw.off{background:var(--line-strong)}
+.sw.off i{right:auto;left:2px}
+.seg{display:inline-flex;background:var(--surface-sunken);border-radius:var(--r-2);padding:2px;gap:2px}
+.seg b{height:26px;padding:0 12px;border-radius:var(--r-1);font:500 12px/26px var(--font);color:var(--ink-2);cursor:pointer}
+.seg b.on{background:var(--surface);color:var(--ink-1);box-shadow:0 1px 2px rgba(22,38,52,.10)}
+.chip{display:inline-flex;align-items:center;height:26px;padding:0 11px;border-radius:var(--r-pill);
+  font-size:var(--fs-small);border:var(--hairline) solid var(--line-strong);color:var(--ink-2)}
+.chip.on{background:var(--accent-weak);border-color:var(--accent-line);color:var(--accent);font-weight:600}
+
+/* 浮层 */
+.menu{width:196px;background:var(--surface-2);border:var(--hairline) solid var(--divider);border-radius:var(--r-3);
+  padding:5px;box-shadow:var(--shadow-overlay)}
+.menu b{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 8px;
+  border-radius:var(--r-1);font:400 13px/28px var(--font);color:var(--ink-1)}
+.menu b.hot{box-shadow:inset 0 0 0 100px var(--hover-tint)}
+.menu b em{font-style:normal;font-size:var(--fs-micro);color:var(--ink-3);font-family:"SF Mono",Menlo,monospace}
+.menu hr{border:0;border-top:var(--hairline) solid var(--divider);margin:5px 4px}
+.menu b.dg{color:var(--danger)}
+
+.dialog{width:380px;background:var(--surface-2);border:var(--hairline) solid var(--divider);border-radius:var(--r-5);
+  padding:20px;box-shadow:var(--shadow-overlay)}
+.dialog h3{font-size:var(--fs-card);font-weight:600;line-height:1.4}
+.dialog p{font-size:13px;color:var(--ink-2);margin-top:6px}
+.dialog .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+
+.toast{display:inline-flex;align-items:center;gap:10px;height:40px;padding:0 16px;border-radius:var(--r-pill);
+  background:var(--surface-2);border:var(--hairline) solid var(--divider);box-shadow:var(--shadow-overlay);font-size:13px}
+.toast i{width:7px;height:7px;border-radius:var(--r-pill);background:var(--ok);display:block}
+.toast.action b{color:var(--accent);font-weight:600;margin-left:6px}
+
+/* 正文宽度 */
+.prose{font-size:var(--fs-body);line-height:1.65;color:var(--ink-1)}
+.prose .cap{max-width:620px}
+.prose p+p{margin-top:10px}
+.measure{display:flex;gap:6px;align-items:center;margin-top:8px;font-size:var(--fs-micro);color:var(--ink-3);font-family:"SF Mono",Menlo,monospace}
+.measure b{display:inline-block;height:1px;background:var(--accent-line);width:620px}
+
+/* 骨架 / 空状态 */
+.sk{display:grid;gap:8px}
+.sk i{display:block;height:12px;border-radius:var(--r-1);background:var(--hover-tint)}
+.sk i:nth-child(1){width:52%}
+.sk i:nth-child(2){width:86%}
+.sk i:nth-child(3){width:72%}
+.empty{padding:26px 16px;text-align:center;border:var(--hairline) dashed var(--line-strong);border-radius:var(--r-4)}
+.empty h4{font-size:var(--fs-card);font-weight:600}
+.empty p{font-size:var(--fs-small);color:var(--ink-2);margin:6px 0 14px}
+.empty .starts{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+
+/* 密集表 */
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:0 12px;height:32px;border-bottom:var(--hairline) solid var(--divider)}
+th{font-size:var(--fs-micro);font-weight:600;color:var(--ink-3);letter-spacing:.3px}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr:hover td{box-shadow:inset 0 0 0 100px var(--hover-tint)}
+</style></head>
+<body>
+<h1>桌面端状态板</h1>
+<div class="lede">同一套令牌，八种状态 × 六类控件。每个状态都要有可见证据：颜色、位移或文字，至少一样。</div>
+
+<div class="panel">
+  <h2>按钮</h2>
+  <div class="hint">桌面高 32（紧凑 28、舒展 36）；一屏只允许一个主按钮；按下 ≤120ms 内出现，且不改尺寸。</div>
+  <div class="demos">
+    <div class="demo"><button class="btn">默认</button><small>默认</small></div>
+    <div class="demo"><button class="btn h">悬停</button><small>悬停 +5%</small></div>
+    <div class="demo"><button class="btn p">按下</button><small>按下 +10%</small></div>
+    <div class="demo"><button class="btn f">聚焦</button><small>聚焦环 2px</small></div>
+    <div class="demo"><button class="btn d">禁用</button><small>禁用 45%</small></div>
+    <div class="demo"><button class="btn primary">主按钮</button><small>强调色</small></div>
+    <div class="demo"><button class="btn danger">删除</button><small>危险</small></div>
+    <div class="demo"><button class="btn" style="height:28px">紧凑</button><small>紧凑 28</small></div>
+    <div class="demo"><button class="btn" style="height:36px">舒展</button><small>舒展 36</small></div>
+  </div>
+</div>
+
+<div class="grid2">
+  <div class="panel">
+    <h2>列表行</h2>
+    <div class="hint">行高 36 / 紧凑 32；整行可点，行内不再放并列按钮。</div>
+    <div class="rows">
+      <div class="row"><span class="ic"></span><span class="t">默认行</span><span class="v">3 项</span></div>
+      <div class="row h"><span class="ic"></span><span class="t">悬停行</span><span class="v">3 项</span></div>
+      <div class="row s"><span class="ic"></span><span class="t">选中行（底色 + 强调文字）</span><span class="v">3 项</span></div>
+      <div class="row x"><span class="ic"></span><span class="t">禁用行</span><span class="v">—</span></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>输入与选择</h2>
+    <div class="hint">开关 = 即时生效；分段 ≤4 项；胶囊只做筛选，不承担提交。</div>
+    <div class="demos" style="gap:14px">
+      <div class="demo"><input class="inp" value="默认输入"><small>默认</small></div>
+      <div class="demo"><input class="inp f" value="聚焦输入"><small>聚焦 1.5px 强调</small></div>
+      <div class="demo"><input class="inp e" value="错误输入"><small>错误 + 说明</small></div>
+    </div>
+    <div class="err-msg" style="margin-left:2px">日期格式应为 2026-11-24</div>
+    <div class="demos" style="margin-top:14px;gap:16px">
+      <div class="demo"><span class="sw"><i></i></span><small>开</small></div>
+      <div class="demo"><span class="sw off"><i></i></span><small>关</small></div>
+      <div class="demo"><span class="seg"><b>日</b><b class="on">周</b><b>月</b></span><small>分段</small></div>
+      <div class="demo"><span class="chip on">进行中 8</span><small>选中</small></div>
+      <div class="demo"><span class="chip">已归档</span><small>未选</small></div>
+    </div>
+  </div>
+</div>
+
+<div class="grid2">
+  <div class="panel">
+    <h2>浮层</h2>
+    <div class="hint">只有浮层用阴影：模糊 ≤24、透明度 ≤25%；点外部或 Esc 关闭。</div>
+    <div class="demos" style="align-items:flex-start;gap:14px">
+      <div class="menu">
+        <b class="hot">打开 <em>↵</em></b>
+        <b>在右侧打开 <em>⌘↵</em></b>
+        <b>重命名 <em>F2</em></b>
+        <hr>
+        <b class="dg">删除 <em>⌫</em></b>
+      </div>
+      <div class="dialog">
+        <h3>删除这个项目？</h3>
+        <p>项目下的 12 条记录会一起移入回收站，30 天内可以恢复。</p>
+        <div class="acts"><button class="btn">取消</button><button class="btn danger">删除</button></div>
+      </div>
+    </div>
+    <div style="margin-top:16px">
+      <div class="toast action"><i></i>已保存<span style="color:var(--ink-3)">·</span><b>撤销</b></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>正文宽度</h2>
+    <div class="hint">汉字舒适区 30–45 字/行。超过之后，视线回扫会丢行。</div>
+    <div class="prose">
+      <div class="cap">
+        <p>雾面玻璃的层级不靠阴影，靠描边与色阶。内容层的每一张卡面都与页面底保持可辨的材质差：亮度差、透明度差、描边，三者至少取两样。</p>
+        <p>桌面端把这条关系换算成更密的尺度：行高降到 32–36，描边收到 0.5px，正文 14px、行高 1.65，列宽按 44 字反推，而不是把手机的 56 行高直接搬过来。</p>
+      </div>
+    </div>
+    <div class="measure"><b></b>620px ≈ 44 字</div>
+  </div>
+</div>
+
+<div class="grid2">
+  <div class="panel">
+    <h2>加载</h2>
+    <div class="hint">骨架占位，不许跳动布局；超过 10 秒必须说明在等什么。</div>
+    <div class="sk"><i></i><i></i><i></i></div>
+    <div style="margin-top:14px;display:flex;gap:10px;align-items:center">
+      <div style="height:6px;flex:1;border-radius:var(--r-pill);background:var(--hover-tint);overflow:hidden">
+        <div style="width:42%;height:6px;background:var(--accent);border-radius:var(--r-pill)"></div>
+      </div>
+      <span style="font-size:var(--fs-micro);color:var(--ink-3)">42%</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>空状态</h2>
+    <div class="hint">一句提问 + 2–4 个起点 + 一条提示；不写「暂无数据」。</div>
+    <div class="empty">
+      <h4>还没有项目</h4>
+      <p>从一个可测的小目标开始，比先搭框架快</p>
+      <div class="starts">
+        <button class="btn primary">新建项目</button>
+        <button class="btn">导入已有</button>
+        <button class="btn">看示例</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>数据密集（有意偏离卡片语言）</h2>
+  <div class="hint">表格、日志、时间轴这类内容去掉卡片外壳，用发丝线分隔、密度优先。</div>
+  <table>
+    <thead><tr><th>令牌</th><th>值</th><th class="num">对比度</th><th>用法</th></tr></thead>
+    <tbody>
+      <tr><td>ink-1</td><td>#1E2B36</td><td class="num">13.96:1</td><td>正文、标题</td></tr>
+      <tr><td>ink-2</td><td>#5E6E7B</td><td class="num">5.08:1</td><td>说明、副信息</td></tr>
+      <tr><td>ink-3</td><td>#7E8E9B</td><td class="num">3.26:1</td><td>元信息、占位</td></tr>
+      <tr><td>accent</td><td>#256185</td><td class="num">6.49:1</td><td>选中、链接、进度</td></tr>
+    </tbody>
+  </table>
+</div>
+<script>addEventListener('load',()=>{document.title='H:'+document.documentElement.scrollHeight});</script>
+</body></html>

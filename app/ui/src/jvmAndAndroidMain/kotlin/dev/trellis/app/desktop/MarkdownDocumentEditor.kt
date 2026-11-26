@@ -132,7 +132,10 @@ internal fun MarkdownDocumentEditor(
      */
     bindings: List<MarkdownBinding> = defaultMarkdownBindings,
 ) {
-    val paragraphStyle = MaterialTheme.typography.bodyLarge
+    // 正文行高按字号的 1.62 倍算（不写死 sp）：比默认 1.5 松一档，中文长段落不糊成一块。
+    // 不取 1.7+：单字段编辑器里空行也按这个行高排，行高再大段间距会翻倍。
+    val bodyLarge = MaterialTheme.typography.bodyLarge
+    val paragraphStyle = bodyLarge.copy(lineHeight = bodyLarge.fontSize * 1.62f)
     val scheme = MaterialTheme.colorScheme
     val conceptGreen = LocalExtraColors.current.accentText
     val focus = remember { FocusRequester() }
@@ -1021,6 +1024,50 @@ private fun buildDocumentEditText(
             range.last + 1,
         )
     }
+    // 连续空行压成一道窄缝：连打两个回车留下的空洞，以前会原样铺成 2–3 行高度，
+    // 段落之间像断了一截。这里**不改文本**（改了会动到光标映射），只把这些空行段的
+    // 行高压到 [blankRunLineHeightSp]——空格数量再多也只剩一条缝。
+    run {
+        val text = projection.text
+        var lineStart = 0
+        var runStart = -1
+        var runLength = 0
+        fun flushRun() {
+            if (runLength >= 2) {
+                // 段内每个空行都压身高；只压「连续 ≥2」的段，单个空行保持正常呼吸。
+                var offset = runStart
+                repeat(runLength) {
+                    addStyle(
+                        ParagraphStyle(
+                            lineHeight = blankRunLineHeightSp.sp,
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Center,
+                                trim = LineHeightStyle.Trim.None,
+                            ),
+                        ),
+                        offset,
+                        offset + 1,
+                    )
+                    offset += 1
+                }
+            }
+            runStart = -1
+            runLength = 0
+        }
+        while (lineStart <= text.length) {
+            val lineEnd = text.indexOf('\n', lineStart).let { if (it < 0) text.length else it }
+            val blank = lineEnd == lineStart
+            if (blank && lineEnd < text.length) {
+                if (runStart < 0) runStart = lineStart
+                runLength += 1
+            } else {
+                flushRun()
+            }
+            if (lineEnd >= text.length) break
+            lineStart = lineEnd + 1
+        }
+        flushRun()
+    }
     for (range in projection.quotes) {
         // 引用块用「灰字 + 左侧 gutter 的 ▍ 标记」表达层次；中文斜体是伪斜体，反而更糊。
         add(range, SpanStyle(color = scheme.onSurfaceVariant))
@@ -1130,7 +1177,7 @@ private fun AiFillSuggestionPopup(
     Row(
         modifier = modifier
             .width(width)
-            .shadow(elevation = 10.dp, shape = shape)
+            // 不投影：浮层靠「比底亮 + 圆角」和下面的内容分开。
             .clip(shape)
             .background(
                 if (hovered && !busy) {
