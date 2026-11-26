@@ -1,0 +1,136 @@
+# 计划模块重构：主题 + 行动
+
+> 状态：**Step 0 · 决策与依赖盘点**（2026-11-26）
+> 目标：把现有「学习计划（阶段 / 周 / occurrence / 复盘）」替换为「计划 → 主题 → 行动」模块。
+> 产品参考：`docs/design/plan-module-mvp.html`（只看信息架构；视觉走现行 UI 规范）。
+
+## 1. 已确认决策
+
+- **替换**：新模块替换现有计划页，不长期并存。
+- **旧计划数据直接丢弃**：不做迁移；旧 `plans/plan.db` 不再作为新计划的数据源，切换后可删除/由数据清除处理。
+- **笔记自动完成先留下缺口**：本轮不实现「笔记 ←→ 行动」自动勾选；以后做笔记系统时再贯通。旧自动完成代码在新模块下停用，不阻塞本重构。
+- **旧 UI 预演**：已移到独立分支 `wip/plan-mist-preview`，不属于本次重构。
+- 现有其他页面、插件、手机壳的视觉规范不回退。
+
+## 2. 目标模型
+
+~~~
+计划
+├─ 主题（文件夹，可嵌套，不设完成状态）
+│  ├─ 主题…
+│  └─ 行动（叶子，可勾完成；完成不影响计划/主题）
+├─ 里程碑（勾选标记，代替阶段）
+├─ 工作记录（只记录时间投入）
+└─ 计划文档（Agent 创建行动的固定依据）
+
+计划：id, title, goal(可选), created_at, archived_at
+不设：完成状态、目标时间、阶段、周、occurrence、复盘
+~~~
+
+规则：
+
+- 新建计划只要求名称；目标可空。
+- 行动是待办，可完成；计划永不出现「完成」，只能归档。
+- 里程碑不设日期、不绑定计划完成；全部完成也不改变计划状态。
+- 父级选择用文件树（面包屑 + 进入子文件夹），不是扁平下拉。
+- 工作记录按 总 / 本周 / 今天 汇总；计时只记录，不自动勾行动。
+- 计划文档可空；Agent 建议必须能指回「依据计划文档」。
+
+## 3. 技术基线（暂定，Step 1 再定稿）
+
+- 契约：`sdk-domain` 新增 `plan/tree/`（暂名 `PlanTreeService`），不复用 `LearningPlanService` 的周/occurrence 类型。
+- 实现：新 feature 模块（暂名 `features:plan-tree`），SQLite；新库 `plans/plan-tree.db`，与旧 `plans/plan.db` 隔离。
+- 表：
+  - `plan(id, title, goal, created_at, archived_at)`
+  - `plan_theme(id, plan_id, parent_id, title, sort_order)`
+  - `plan_action(id, plan_id, theme_id, title, done, created_at, done_at, sort_order)`
+  - `plan_milestone(id, plan_id, node_id, title, done, created_at, done_at, sort_order)`
+  - `plan_work_log(id, plan_id, node_id, minutes, logged_at, source, note)`
+- 计划文档：复用文件式 `knowledge/plan-docs/<planId>/…` 的 home，但由新模块自己的 store 读写。
+- UI：新 `PlanTreeScreen`，沿用当前 flush 页壳、`ListSidebar`、`TrellisKit` 组件和页面版心；旧 `PlanScreen` / `PlanPageParts` / `PlanRearrange` / `PlanWeeklyPixel` 在新模块验收后移除。
+- 开关：开发期用 `TRELLIS_PLAN_TREE=1`（或等价 dev flag）让新页面可见；默认仍旧页，切换后默认新页。
+
+## 4. 旧模块依赖盘点
+
+| 依赖 | 现状 | 新模块处理 | 风险 |
+|---|---|---|---|
+| 计划页 / 周刻度 / 日折叠 / 阶段栏 | `PlanScreen`、`PlanPageParts`、`PlanRearrange`、`PlanWeeklyPixel` | 新页面替换；旧文件验收后删除 | 大文件、交互多，需要分步 |
+| 学习计划后端 | `features:learning-process`、`plans/plan.db` | 不再读写；切换后视为废弃 | 旧工具/活动/目标仍在引用 |
+| 计时器 | `FocusTimer`，按 occurrence 记入 | 改为按 action/主题/计划根记 work log；先记录不自动完成 | 需要新的 target 类型 |
+| 活动归因 | `ActivityAttribution` 按 occurrence / 计划节点 | 新 action 类型重接（Step 7）；未接完前先隐藏入口，但目标是保留，不作为永久缺口 | 活动页/运行时方法需要换 target 类型 |
+| 笔记自动完成 | `PlanLink` / `AutoCompletionStore` | **明确不做**，新模块下停用 | 旧代码保留但不可达 |
+| 目标 / 里程碑 | `GoalScreen` 通过 goal 关联 learning plan | 目标页保留，但不再关联旧计划；新计划目标为纯文本 | 需要去掉「目标 · N」和挂计划入口 |
+| Agent 工具 | `PlanTools` / `PlanAdminTools` / `PlanEditTools` / `PlanWeekTools` / `ResearchTools` / `PlanDocTools` / `Steward` | 旧周排/阶段/复盘工具停用；新模块先提供 读树、读/写计划文档、建主题/行动/里程碑（确认后） | 提示词与工具白名单需同步 |
+| 手机端 | `app/mobile/PlanPage.kt` 直接使用 `planAll` / `planFocusId` / occurrence | 桌面切换后手机 Plan 页需换成新树页（可先只读+勾行动），否则先隐藏入口 | 必须保证编译与不崩 |
+| 数据清除 / 设置页 | 仍把 `plans/plan.db` 当学习计划库 | 换成 `plans/plan-tree.db` 标签；旧库单独作为遗留数据 | 用户可见文案 |
+| 自动化 / 管家 | 周排、复盘、早间重排、自主检查都基于旧模型 | 新模块第一版全部关闭旧计划流程 | 需要防后台任务写旧库 |
+
+## 5. 分步实施
+
+### Step 0 · 决策与依赖盘点（本文档）
+- 冻结「替换 / 丢弃旧数据 / 自动完成不做」。
+- 盘点依赖，确定开关与模块边界。
+- 产出：本文档；不改业务代码。
+
+### Step 1 · 新模块契约与存储
+- 新增 `PlanTreeService`、视图、命令/查询、SQLite schema、迁移/建库、测试。
+- CRUD：计划、主题树、行动、里程碑、工作记录、归档、只读态。
+- 覆盖：嵌套主题、循环防护、行动完成不改变主题/计划、归档只读、时间汇总。
+- 不接 UI。
+
+### Step 2 · AppRuntime 接入
+- 新 service 注入 runtime；计划列表、当前计划、创建/归档/恢复、刷新。
+- 计时器接新 work log（只记录，不自动勾选）。
+- 加新页面开关；旧页保持默认可用。
+- 产出：runtime 测试 + 编译。
+
+### Step 3 · 新计划页骨架
+- 新 `PlanTreeScreen`：计划列表、页头（名称/目标/归档）、新建、空态、计划文档入口。
+- 先只做「选计划 + 空态 + 新建」，不接树。
+- 截图：默认、空态、窄窗。
+
+### Step 4 · 主题 / 行动树
+- 计划根 → 主题（可嵌套）→ 行动（叶子）。
+- 文件树式新建父级选择；展开/收起、选中、悬停、只读。
+- 行动勾选/取消；主题 `done/total`；时长。
+- 截图：多层主题 + 行动、选中态、归档只读。
+
+### Step 5 · 里程碑 / 文档 / 工作记录
+- 里程碑卡 + 新增/勾选；不改变计划状态。
+- 计划文档卡/浮层 + 固定 home；Agent 依据文案。
+- 计时/补记/汇总；今日/本周。
+- 截图：三张状态图。
+
+### Step 6 · Agent 与新模块
+- 新工具：读计划树、读/写计划文档、创建主题/行动/里程碑（写操作要确认）。
+- 停用旧周排/阶段/复盘工具；更新 Manager/Steward 提示词。
+- 测试：建计划 → 写文档 → 依据文档建主题/行动。
+
+### Step 7 · 切换与缺口处理
+- 开关默认切到新页；旧页保留只读回退一个版本。
+- 活动归因按新 `action` 目标重接（活动页「归到计划节点」入口换 target）；接完前先隐藏入口。
+- 笔记自动完成保持关闭；旧计划流程停用。
+- 手机 Plan 页先切到新树页的只读/勾选版本，或临时隐藏入口（Step 0 决定）。
+- 旧 `plan.db` 按用户决定丢弃；保留备份文件策略只用于开发回滚。
+
+### Step 8 · 清理
+- 删除旧 PlanScreen / PlanPageParts / PlanRearrange / PlanWeeklyPixel、旧周排工具/提示词/测试。
+- 数据清除/设置标签、文档、截图更新。
+- 全量测试：`:app:ui:jvmTest`、`:ui-kernel:jvmTest`、`:features:plan-tree:jvmTest`。
+
+## 6. 明确缺口（不阻塞本轮核心）
+
+1. 笔记自动完成（用户明确留到笔记系统推进时）。
+2. 旧计划数据（直接丢弃，不迁移）。
+3. 目标 ↔ 计划关联（新计划目标先按文本处理；目标页不挂旧计划，后续如需要再接）。
+4. 手机端完整新计划体验（先保证编译及只读/勾选，可后续补）。
+
+> 活动归因不列为永久缺口：Step 7 要把目标类型从 occurrence 换成 action；在接完之前隐藏活动页的「归到计划节点」入口，避免写旧 ID。
+
+## 7. 验收基线
+
+- 每一步都要求：单独编译、相关测试、2× 截图、可回退。
+- 新模块不与旧 `LearningPlanService` 类型混用。
+- 新页面在开关打开时完整可用；关闭时旧页面行为不变。
+- 默认切换后，旧计划流程不能后台写数据。
+- 最终 `:app:ui:jvmTest` 全绿，计划页截图进入 `docs/design/refactor/`。
