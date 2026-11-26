@@ -14,6 +14,8 @@
 
 判别只有一句话：**它比身后的背景亮吗？** 亮就是 Raised，不亮就是 Flat。
 
+> v3.1（2026-11-27）：块的边界仍旧只靠色阶，**不加环境影**；但可点的小控件要挂一层「接触影」——见 §6。
+
 ## 2. 只有三种形状
 
 | 形状 | 判据 | 圆角 | 例 |
@@ -60,12 +62,30 @@ TrellisSegmented(options, selectedIndex, onSelect)  // 凹槽 Flat 半圆 + 胶�
 | --- | --- | --- |
 | 手写 `RoundedCornerShape(percent = 50)` / `14.dp` | 每个页面各写一套，早晚不一致 | `trellisRadius(...)` |
 | 任何 `border(...)`（键盘焦点环除外） | 曲线/细线在屏幕上会像素化 | 用色差；凹槽用 `sunken` |
-| 任何投影 / `shadow(...)` | 本体系没有阴影 | 亮 = 凸起，暗 = 凹陷 |
+| 给内容块加投影 / 环境影 | 卡片靠色阶分家；环境影会让整屏发灰、卡片互相压住 | 只有控件挂接触影、浮层挂浮层影（§6） |
+| 用库里的 `Modifier.shadow(...)` | Compose 的阴影只按 elevation 算，颜色 alpha 会被吃掉 | `trellisContact` / `trellisOverlay` |
 | 功能控件用 `Color.Transparent` 当底 | 会和说明文字长得一样 | Flat 用 `sunken`，Raised 用 `surface` |
 | 大块纯白铺满 | 白块会融进浅色页面 | 大块用淡主题色（`panelTop`→`panelBottom` 渐变） |
 | 内容贴到容器边 | 文字压圆角 | 容器内边距 ≥ 20dp，列表 `contentPadding` 左右 24dp |
 
-## 6. 谁在守着这些规则
+## 6. 影只有两档（v3.1 · 2026-11-27）
+
+用户拍板：「B 就行，克制的立体感不错了」。内容块不加环境影；影只做两件事——把可点控件压在纸上、把浮层从纸上抬起来。
+
+| 档位 | 名字 | 参数（浅色） | 用在哪 | 不许用在哪 |
+| --- | --- | --- | --- | --- |
+| **contact** | 接触影 | `0 1.5px 2.5px` · 墨 6% ＋ 顶部 2dp 白 48% 软高光 | 按钮、动作片、chip、计时钮、复选框载体 | 卡片、面板、侧栏、右栏 |
+| **overlay** | 浮层影 | `0 12px 32px` 16% ＋ `0 2px 6px` 8% | 对话框、菜单、Toast、计时小窗 | 任何内容块 |
+
+深色主题单独给值：接触影纯黑 35%、顶部高光只留 6%；浮层影纯黑 55% ＋ 30%。**不许把浅色 alpha 直接搬过去**。
+
+为什么用自绘环而不是 `Modifier.shadow`：Compose 只按 elevation 算强度，颜色 alpha 被忽略（实测 0.18→0.30 像素剖面不变），模糊半径也只有一条窄带。`TrellisKit.trellisShadow` 用 12 个不重叠的环叠出高斯衰减，alpha 可控；`trellisContact` / `trellisOverlay` 是唯一入口。
+
+判定：控件离开卡片边缘 2dp 外就应该读不到影；如果整块卡都发灰，说明用错了档。
+
+决策证据（B 档，2026-11-27）：[shadow-bench-prototype.png](shadow-bench-prototype.png)（A 现状 / B 接触影 / C 环境影 / D 浮层影 并排）；C 档已被否，内容块不加环境影。
+
+## 7. 谁在守着这些规则
 
 `SurfaceContractTest`（`app/ui/src/jvmTest/.../SurfaceContractTest.kt`）：
 
@@ -75,11 +95,14 @@ TrellisSegmented(options, selectedIndex, onSelect)  // 凹槽 Flat 半圆 + 胶�
 
 改配色或圆角数值时，这三条会先失败——这是故意的。
 
-## 7. 新增一个组件时的检查表
+`ShadowContractTest` 守着 §6：接触影/浮层影的参数区间、内容块抬升为 0、Chrome 控件必须挂接触影、深色影必须是纯黑。
+
+## 8. 新增一个组件时的检查表
 
 - [ ] 它是 Raised 还是 Flat？（比背景亮吗）
 - [ ] 它是一行、多行，还是容器？
 - [ ] 有没有用 `trellisRadius` / `trellisFill`，而不是手写数值？
-- [ ] 有没有画出任何线（除焦点环）？有没有投影？
+- [ ] 有没有画出任何线（除焦点环）？
+- [ ] 影是不是只用了 `trellisContact`（控件）或 `trellisOverlay`（浮层）？内容块有没有偷偷加环境影？
 - [ ] 内边距够不够（文字离边界 ≥ 16dp）？
 - [ ] 加进 `ComponentGalleryRenderTest` 的样张了吗？

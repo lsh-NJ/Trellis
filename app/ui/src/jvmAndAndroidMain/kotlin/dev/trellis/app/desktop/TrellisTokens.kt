@@ -49,6 +49,8 @@ internal data class TrellisTokens(
     val radius: TokenRadius,
     val rows: TokenRows,
     val elevation: TokenElevation = TokenElevation(),
+    /** 阴影档位（v3.1）：只给控件和浮层，内容块没有环境影。 */
+    val shadow: TokenShadow = TokenShadow(),
     /**
      * 发丝线宽度。
      *
@@ -173,12 +175,25 @@ internal data class TokenColors(
     val pressTint: Color = Color.Transparent,
     /** 聚焦环与选中描边（强调色 55%）。 */
     val accentLine: Color = accent.copy(alpha = 0.55f),
-    /** 凸起块投到背景上的阴影色。 */
+    /** 凸起块投到背景上的阴影色（内容块**不用**，保留给历史调用点）。 */
     val shadowAmbient: Color = ink.copy(alpha = 0.10f),
     /** 凹陷块顶部压暗的内阴影色。 */
     val shadowInner: Color = ink.copy(alpha = 0.16f),
     /** 凹陷块底部的微亮（让槽有厚度，而不是一块死色）。 */
     val shadowHighlight: Color = Color.White.copy(alpha = 0.55f),
+    /**
+     * 接触影：可点控件贴地的那一层（v3.1）。
+     *
+     * 只给按钮、动作片、chip、计时钮、复选框载体；**内容块不许用**。浅色用墨绿、
+     * 深色用纯黑——深色底上墨绿会发灰。
+     */
+    val shadowContact: Color = ink.copy(alpha = 0.06f),
+    /** 接触影顶部 2dp 的软高光，替代一条硬内描边。 */
+    val shadowContactRim: Color = Color.White.copy(alpha = 0.48f),
+    /** 浮层影：对话框、菜单、Toast。 */
+    val shadowOverlay: Color = ink.copy(alpha = 0.16f),
+    /** 浮层影的近端第二层，让浮层和底之间有一道更实的接触。 */
+    val shadowOverlayNear: Color = ink.copy(alpha = 0.08f),
 )
 
 /** 字号角色。行高与字号成对出现，避免「11sp 用了 22 行高」这种隐性放大。 */
@@ -225,6 +240,35 @@ internal data class TokenElevation(
     val overlay: Dp = 20.dp,
     /** 凹陷块顶部内阴影的扩散高度。 */
     val sunken: Dp = 3.dp,
+)
+
+/**
+ * 阴影的一档：模糊半径、纵向偏移、叠几层环。
+ *
+ * 颜色不进这里——同一档在浅色/深色下要用不同的颜色（浅色墨绿、深色纯黑），
+ * 由 [TokenColors.shadowContact] 等角色提供。
+ */
+@Immutable
+internal data class ShadowSpec(
+    val blur: Dp,
+    val offsetY: Dp,
+    val layers: Int,
+)
+
+/**
+ * 影的档位（v3.1 · 2026-11-27 用户拍板「B 就行」）。
+ *
+ * - [contact]：只给可点控件。0 1px 2px，肉眼只在控件近旁一带，离开卡片就散掉；
+ * - [overlay] / [overlayNear]：只给浮层（对话框、菜单、Toast），双层叠出大气层。
+ *
+ * **内容块没有环境影**：卡片、面板、右栏仍旧靠色阶分家（比背景亮=凸起），
+ * 这条是 v3 的底线。谁想给卡片加投影，先看一眼 ShadowContractTest。
+ */
+@Immutable
+internal data class TokenShadow(
+    val contact: ShadowSpec = ShadowSpec(blur = 2.dp, offsetY = 1.dp, layers = 6),
+    val overlay: ShadowSpec = ShadowSpec(blur = 32.dp, offsetY = 12.dp, layers = 18),
+    val overlayNear: ShadowSpec = ShadowSpec(blur = 6.dp, offsetY = 2.dp, layers = 6),
 )
 
 /** 间距阶梯：4 的倍数，只有这七档。 */
@@ -379,6 +423,12 @@ private fun tokenColors(
         // 「克制」：内阴影只要让人看出这是凹槽，不该抢视线。
         shadowInner = if (dark) Color.Black.copy(alpha = 0.35f) else Color(0xFF1E2B36).copy(alpha = 0.13f),
         shadowHighlight = if (dark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.55f),
+        // v3.1：接触影比环境影重一点，因为它的作用范围只有控件近旁 2dp。
+        shadowContact = if (dark) Color.Black.copy(alpha = 0.35f) else Color(0xFF1E2B36).copy(alpha = 0.06f),
+        // 深色底上不能用白高光当描边（会发灰光），只留一丝。
+        shadowContactRim = if (dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.48f),
+        shadowOverlay = if (dark) Color.Black.copy(alpha = 0.55f) else Color(0xFF1E2B36).copy(alpha = 0.16f),
+        shadowOverlayNear = if (dark) Color.Black.copy(alpha = 0.30f) else Color(0xFF1E2B36).copy(alpha = 0.08f),
         rule = if (mist) mistRule else rule,
         ruleStrong = ruleStrong,
         edge = if (mist) mistEdge else ruleStrong,

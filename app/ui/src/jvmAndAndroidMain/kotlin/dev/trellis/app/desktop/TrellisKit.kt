@@ -223,6 +223,72 @@ internal fun Modifier.trellisShadow(
 }
 
 /**
+ * 接触影（v3.1）：可点控件贴地的那一层。
+ *
+ * 只允许挂在按钮、动作片、chip、计时钮、复选框载体这类「能点的小东西」上。
+ * 内容块（卡片、面板、右栏）**不许用**——块的边界仍旧靠色阶，这是 v3 的底线；
+ * ShadowContractTest 会拦住误用。
+ */
+@Composable
+internal fun Modifier.trellisContact(shape: Shape): Modifier {
+    val t = LocalTrellisTokens.current
+    return this
+        .trellisShadow(
+            color = t.colors.shadowContact,
+            blur = t.shadow.contact.blur,
+            offsetY = t.shadow.contact.offsetY,
+            shape = shape,
+            layers = t.shadow.contact.layers,
+        )
+        .trellisTopRim(shape, t.colors.shadowContactRim)
+}
+
+/**
+ * 浮层影（v3.1）：对话框、菜单、Toast 专用。
+ *
+ * 双层：一层 32dp 的大气层 + 一层 6dp 的贴地影。内容块不许用。
+ */
+@Composable
+internal fun Modifier.trellisOverlay(shape: Shape): Modifier {
+    val t = LocalTrellisTokens.current
+    return this
+        .trellisShadow(
+            color = t.colors.shadowOverlay,
+            blur = t.shadow.overlay.blur,
+            offsetY = t.shadow.overlay.offsetY,
+            shape = shape,
+            layers = t.shadow.overlay.layers,
+        )
+        .trellisShadow(
+            color = t.colors.shadowOverlayNear,
+            blur = t.shadow.overlayNear.blur,
+            offsetY = t.shadow.overlayNear.offsetY,
+            shape = shape,
+            layers = t.shadow.overlayNear.layers,
+        )
+}
+
+/** 顶部 2dp 软高光：替代硬内描边，让控件顶面有一点点「被光扫到」。 */
+private fun Modifier.trellisTopRim(shape: Shape, color: Color): Modifier = drawWithContent {
+    drawContent()
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val path = Path().apply {
+        when (outline) {
+            is Outline.Rectangle -> addRect(outline.rect)
+            is Outline.Rounded -> addRoundRect(outline.roundRect)
+            is Outline.Generic -> addPath(outline.path)
+        }
+    }
+    clipPath(path) {
+        drawRect(
+            brush = Brush.verticalGradient(listOf(color, Color.Transparent), 0f, 2.dp.toPx()),
+            topLeft = Offset.Zero,
+            size = Size(size.width, 2.dp.toPx()),
+        )
+    }
+}
+
+/**
  * 凹陷：顶部压暗 + 底部微亮的「槽感」，不画线。
  *
  * Compose 没有现成的 inset shadow，这里按形状裁出路径，在顶部画一层竖向渐变（深→透明），

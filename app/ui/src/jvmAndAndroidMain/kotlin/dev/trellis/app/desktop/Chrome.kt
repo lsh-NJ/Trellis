@@ -246,6 +246,7 @@ internal fun ChromeButton(
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = ControlHeight)
+            .trellisContact(shape)
             .clip(shape)
             .background(paint.background)
             .chromeFocusRing(focused)
@@ -581,6 +582,7 @@ internal fun ChromeActionChip(
         Box(
             modifier = Modifier
                 .defaultMinSize(minHeight = 26.dp)
+                .trellisContact(shape)
                 .clip(shape)
                 .background(
                     when {
@@ -656,6 +658,7 @@ internal fun ChromeChip(
             .chromeFocusRing(focused, tokens.radius.pill)
             .padding(vertical = pad)
             .defaultMinSize(minHeight = 28.dp)
+            .trellisContact(shape)
             .clip(shape)
             .background(background)
             // 不再画 1dp 边：选中态本身就是浅强调底，边界靠底色差表达（拒绝一切线）。
