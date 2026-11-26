@@ -1,6 +1,8 @@
 package dev.trellis.app.desktop
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -30,11 +33,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.trellis.domain.plan.tree.TreeAction
 import dev.trellis.domain.plan.tree.TreePlanId
 import dev.trellis.domain.plan.tree.TreePlanSnapshot
 import dev.trellis.domain.plan.tree.TreePlanSummary
+import dev.trellis.domain.plan.tree.TreeTheme
+import dev.trellis.domain.plan.tree.TreeThemeId
 import kotlinx.coroutines.launch
 
 /**
@@ -47,6 +54,7 @@ import kotlinx.coroutines.launch
 internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     var showCreate by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
+    var addKind by remember { mutableStateOf<TreePlanAddKind?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { runtime.refreshTreePlans() }
 
@@ -64,6 +72,8 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                 runtime = runtime,
                 onCreate = { showCreate = true },
                 onArchive = { id, archived -> scope.launch { runtime.setTreePlanArchived(id, archived) } },
+                onAddTheme = { addKind = TreePlanAddKind.Theme },
+                onAddAction = { addKind = TreePlanAddKind.Action },
             )
         }
     }
@@ -74,7 +84,19 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
             onDismiss = { showCreate = false },
         )
     }
+    val dialogSnapshot = runtime.treePlanSnapshot
+    val dialogKind = addKind
+    if (dialogKind != null && dialogSnapshot != null) {
+        TreePlanNodeDialog(
+            runtime = runtime,
+            snapshot = dialogSnapshot,
+            kind = dialogKind,
+            onDismiss = { addKind = null },
+        )
+    }
 }
+
+private enum class TreePlanAddKind { Theme, Action }
 
 @Composable
 private fun TreePlanSidebar(
@@ -231,10 +253,14 @@ private fun TreePlanMain(
     runtime: AppRuntime,
     onCreate: () -> Unit,
     onArchive: (TreePlanId, Boolean) -> Unit,
+    onAddTheme: () -> Unit,
+    onAddAction: () -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
+    val scope = rememberCoroutineScope()
     val snapshot = runtime.treePlanSnapshot
     val plan = snapshot?.plan
+    var collapsed by remember(plan?.id) { mutableStateOf<Set<String>>(emptySet()) }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -295,8 +321,40 @@ private fun TreePlanMain(
                         }
                     }
                 }
-                item { ChromeSectionHeader("主题与行动") }
-                item { TreePlanTreePlaceholder(snapshot) }
+                item {
+                    ChromeSectionHeader("主题与行动") {
+                        TrellisButton(
+                            label = "＋ 主题",
+                            onClick = onAddTheme,
+                            kind = TrellisButtonKind.Tonal,
+                            enabled = !plan.isArchived,
+                            height = 30.dp,
+                        )
+                        Spacer(Modifier.width(tokens.space.s))
+                        TrellisButton(
+                            label = "＋ 行动",
+                            onClick = onAddAction,
+                            kind = TrellisButtonKind.Solid,
+                            enabled = !plan.isArchived,
+                            height = 30.dp,
+                        )
+                    }
+                }
+                item {
+                    TreePlanTree(
+                        snapshot = snapshot,
+                        archived = plan.isArchived,
+                        collapsed = collapsed,
+                        onToggleTheme = { themeId ->
+                            collapsed = if (themeId in collapsed) collapsed - themeId else collapsed + themeId
+                        },
+                        onToggleAction = { action ->
+                            if (!plan.isArchived) {
+                                scope.launch { runtime.setTreeActionDone(action.id, !action.done) }
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -393,34 +451,346 @@ private fun TreePlanStat(label: String, value: String, modifier: Modifier = Modi
 }
 
 @Composable
-private fun TreePlanTreePlaceholder(snapshot: TreePlanSnapshot) {
+private fun TreePlanTree(
+    snapshot: TreePlanSnapshot,
+    archived: Boolean,
+    collapsed: Set<String>,
+    onToggleTheme: (String) -> Unit,
+    onToggleAction: (TreeAction) -> Unit,
+) {
     val tokens = LocalTrellisTokens.current
+    val themesByParent = snapshot.themes.groupBy { it.parentId }
+    val actionsByParent = snapshot.actions.groupBy { it.themeId }
     TrellisCardGroup {
         Column(
-            modifier = Modifier.padding(horizontal = tokens.space.xl, vertical = tokens.space.xl),
-            verticalArrangement = Arrangement.spacedBy(tokens.space.s),
+            modifier = Modifier.padding(horizontal = tokens.space.s, vertical = tokens.space.s),
         ) {
             if (snapshot.themes.isEmpty() && snapshot.actions.isEmpty()) {
-                Text("还没有主题", style = tokens.type.control, color = tokens.colors.ink)
-                Text(
-                    "先建一个主题，把行动放进去；行动是可以勾选的待办，主题本身没有完成状态。",
-                    style = tokens.type.meta,
-                    color = tokens.colors.ink3,
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = tokens.space.l, vertical = tokens.space.l),
+                    verticalArrangement = Arrangement.spacedBy(tokens.space.s),
+                ) {
+                    Text("还没有主题", style = tokens.type.control, color = tokens.colors.ink)
+                    Text(
+                        "先建一个主题，把行动放进去；行动是可以勾选的待办，主题本身没有完成状态。",
+                        style = tokens.type.meta,
+                        color = tokens.colors.ink3,
+                    )
+                }
             } else {
-                Text(
-                    "已有 " + snapshot.summary.themeCount + " 个主题、" + snapshot.summary.actionCount + " 个行动",
-                    style = tokens.type.control,
-                    color = tokens.colors.ink,
-                )
-                Text(
-                    "主题像文件夹，可以继续嵌套；行动放进主题里，勾选只影响行动自己。",
-                    style = tokens.type.meta,
-                    color = tokens.colors.ink3,
-                )
+                themesByParent[null].orEmpty().forEach { theme ->
+                    TreePlanThemeBranch(
+                        theme = theme,
+                        depth = 0,
+                        themesByParent = themesByParent,
+                        actionsByParent = actionsByParent,
+                        archived = archived,
+                        collapsed = collapsed,
+                        onToggleTheme = onToggleTheme,
+                        onToggleAction = onToggleAction,
+                    )
+                }
+                actionsByParent[null].orEmpty().forEach { action ->
+                    TreePlanActionRow(
+                        action = action,
+                        depth = 0,
+                        archived = archived,
+                        onToggle = { onToggleAction(action) },
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun TreePlanThemeBranch(
+    theme: TreeTheme,
+    depth: Int,
+    themesByParent: Map<TreeThemeId?, List<TreeTheme>>,
+    actionsByParent: Map<TreeThemeId?, List<TreeAction>>,
+    archived: Boolean,
+    collapsed: Set<String>,
+    onToggleTheme: (String) -> Unit,
+    onToggleAction: (TreeAction) -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    val expanded = theme.id.value !in collapsed
+    val (done, total) = treeThemeStats(theme.id, themesByParent, actionsByParent)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggleTheme(theme.id.value) }
+            .padding(
+                start = (depth * 18).dp + tokens.space.s,
+                end = tokens.space.s,
+                top = tokens.space.s,
+                bottom = tokens.space.xs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (expanded) "−" else "+",
+            style = tokens.type.control,
+            color = tokens.colors.ink3,
+            modifier = Modifier.width(16.dp),
+        )
+        Text(
+            theme.title,
+            style = tokens.type.control,
+            color = tokens.colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            done.toString() + "/" + total + " 行动",
+            style = tokens.type.meta,
+            color = tokens.colors.ink3,
+        )
+    }
+    if (expanded) {
+        themesByParent[theme.id].orEmpty().forEach { child ->
+            TreePlanThemeBranch(
+                theme = child,
+                depth = depth + 1,
+                themesByParent = themesByParent,
+                actionsByParent = actionsByParent,
+                archived = archived,
+                collapsed = collapsed,
+                onToggleTheme = onToggleTheme,
+                onToggleAction = onToggleAction,
+            )
+        }
+        actionsByParent[theme.id].orEmpty().forEach { action ->
+            TreePlanActionRow(
+                action = action,
+                depth = depth + 1,
+                archived = archived,
+                onToggle = { onToggleAction(action) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TreePlanActionRow(
+    action: TreeAction,
+    depth: Int,
+    archived: Boolean,
+    onToggle: () -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = (depth * 18).dp + tokens.space.s + 16.dp,
+                end = tokens.space.s,
+                top = tokens.space.xs,
+                bottom = tokens.space.xs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChromeCheckbox(
+            checked = action.done,
+            onCheckedChange = onToggle,
+            enabled = !archived,
+        )
+        Spacer(Modifier.width(tokens.space.s))
+        Text(
+            action.title,
+            style = tokens.type.control,
+            color = if (action.done) tokens.colors.ink3 else tokens.colors.ink,
+            textDecoration = if (action.done) TextDecoration.LineThrough else null,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (action.done) {
+            Spacer(Modifier.width(tokens.space.s))
+            Text("完成", style = tokens.type.meta, color = tokens.colors.ink3)
+        }
+    }
+}
+
+private fun treeThemeStats(
+    themeId: TreeThemeId,
+    themesByParent: Map<TreeThemeId?, List<TreeTheme>>,
+    actionsByParent: Map<TreeThemeId?, List<TreeAction>>,
+): Pair<Int, Int> {
+    var done = actionsByParent[themeId].orEmpty().count { it.done }
+    var total = actionsByParent[themeId].orEmpty().size
+    themesByParent[themeId].orEmpty().forEach { child ->
+        val (childDone, childTotal) = treeThemeStats(child.id, themesByParent, actionsByParent)
+        done += childDone
+        total += childTotal
+    }
+    return done to total
+}
+
+@Composable
+private fun TreePlanNodeDialog(
+    runtime: AppRuntime,
+    snapshot: TreePlanSnapshot,
+    kind: TreePlanAddKind,
+    onDismiss: () -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    var title by remember { mutableStateOf("") }
+    var currentThemeId by remember { mutableStateOf<TreeThemeId?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val themesByParent = snapshot.themes.groupBy { it.parentId }
+    val children = themesByParent[currentThemeId].orEmpty()
+    val path = treeThemePath(currentThemeId, snapshot.themes)
+    val location = if (path.isEmpty()) {
+        "计划根"
+    } else {
+        "计划根 / " + path.joinToString(" / ") { it.title }
+    }
+    val noun = if (kind == TreePlanAddKind.Theme) "主题" else "行动"
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        containerColor = tokens.colors.surfaceRaised,
+        shape = RoundedCornerShape(tokens.radius.overlay),
+        title = {
+            Text("新建" + noun, style = tokens.type.title, color = tokens.colors.ink)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
+                Text(
+                    if (kind == TreePlanAddKind.Theme) {
+                        "主题像文件夹，可以继续嵌套，也可以放行动。"
+                    } else {
+                        "行动是叶子，可勾完成；完成不会改变主题或计划的状态。"
+                    },
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink3,
+                )
+                ChromeTextField(
+                    value = title,
+                    onValueChange = { title = it; error = null },
+                    placeholder = noun + "名称",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "位置：" + location,
+                    style = tokens.type.meta,
+                    color = tokens.colors.ink2,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
+                ) {
+                    Text(
+                        "计划根",
+                        style = tokens.type.meta,
+                        color = tokens.colors.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(tokens.radius.pill))
+                            .clickable { currentThemeId = null }
+                            .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
+                    )
+                    if (currentThemeId != null) {
+                        Text(
+                            "返回上一级",
+                            style = tokens.type.meta,
+                            color = tokens.colors.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(tokens.radius.pill))
+                                .clickable { currentThemeId = path.dropLast(1).lastOrNull()?.id }
+                                .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 160.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(tokens.space.xs),
+                ) {
+                    if (children.isEmpty()) {
+                        Text(
+                            "当前层级没有子主题；可以直接建在这里。",
+                            style = tokens.type.meta,
+                            color = tokens.colors.ink3,
+                            modifier = Modifier.padding(horizontal = tokens.space.s),
+                        )
+                    } else {
+                        children.forEach { child ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(tokens.radius.control))
+                                    .clickable { currentThemeId = child.id }
+                                    .padding(horizontal = tokens.space.s, vertical = tokens.space.s),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(child.title, style = tokens.type.control, color = tokens.colors.ink, modifier = Modifier.weight(1f))
+                                Text("进入 ›", style = tokens.type.meta, color = tokens.colors.ink3)
+                            }
+                        }
+                    }
+                }
+                error?.let {
+                    Text(it, style = tokens.type.meta, color = tokens.colors.danger)
+                }
+            }
+        },
+        confirmButton = {
+            TrellisButton(
+                label = if (saving) "创建中…" else "创建",
+                onClick = {
+                    if (saving) return@TrellisButton
+                    saving = true
+                    scope.launch {
+                        val id = when (kind) {
+                            TreePlanAddKind.Theme -> runtime.createTreeTheme(
+                                planId = snapshot.plan.id,
+                                parentThemeId = currentThemeId,
+                                title = title,
+                            )
+                            TreePlanAddKind.Action -> runtime.createTreeAction(
+                                planId = snapshot.plan.id,
+                                themeId = currentThemeId,
+                                title = title,
+                            )
+                        }
+                        saving = false
+                        if (id != null) onDismiss() else error = runtime.treePlanMessage ?: ("新建" + noun + "失败")
+                    }
+                },
+                kind = TrellisButtonKind.Primary,
+                enabled = title.trim().isNotEmpty() && !saving,
+                height = 32.dp,
+            )
+        },
+        dismissButton = {
+            TrellisButton(
+                label = "取消",
+                onClick = { if (!saving) onDismiss() },
+                kind = TrellisButtonKind.Ghost,
+                enabled = !saving,
+                height = 32.dp,
+            )
+        },
+    )
+}
+
+private fun treeThemePath(themeId: TreeThemeId?, themes: List<TreeTheme>): List<TreeTheme> {
+    val result = mutableListOf<TreeTheme>()
+    var cursor = themeId
+    val guard = mutableSetOf<String>()
+    while (cursor != null && guard.add(cursor.value)) {
+        val theme = themes.firstOrNull { it.id == cursor } ?: break
+        result.add(0, theme)
+        cursor = theme.parentId
+    }
+    return result
 }
 
 @Composable

@@ -77,6 +77,27 @@ class TreePlanRuntimeTest {
         }
     }
 
+
+    @Test
+    fun createsNestedThemeAndActionAndTogglesAction() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = assertNotNull(runtime.createTreePlan("树"))
+            val themeId = assertNotNull(runtime.createTreeTheme(planId, null, "内核"))
+            val childId = assertNotNull(runtime.createTreeTheme(planId, themeId, "调度"))
+            val actionId = assertNotNull(runtime.createTreeAction(planId, childId, "读调度器"))
+            assertNotNull(runtime.treePlanSnapshot?.themes?.firstOrNull { it.id == childId })
+            assertNotNull(runtime.treePlanSnapshot?.actions?.firstOrNull { it.id == actionId })
+
+            assertTrue(runtime.setTreeActionDone(actionId, true))
+            assertTrue(runtime.treePlanSnapshot?.summary?.doneActionCount == 1)
+            assertTrue(runtime.setTreeActionDone(actionId, false))
+            assertTrue(runtime.treePlanSnapshot?.summary?.doneActionCount == 0)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
     @Test
     fun flagOffKeepsOldPlanPathAndDoesNotOpenTreeDb() = runTest {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = false)

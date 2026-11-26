@@ -1,6 +1,6 @@
 # 计划模块重构：主题 + 行动
 
-> 状态：**Step 3 · 新计划页骨架已完成**（2026-11-26）
+> 状态：**Step 4 · 主题/行动树已完成**（2026-11-26）
 > 目标：把现有「学习计划（阶段 / 周 / occurrence / 复盘）」替换为「计划 → 主题 → 行动」模块。
 > 产品参考：`docs/design/plan-module-mvp.html`（只看信息架构；视觉走现行 UI 规范）。
 
@@ -83,7 +83,7 @@
 - 新 service 注入 runtime；计划列表、当前计划、创建/归档/恢复/删除/刷新。
 - 加 `TRELLIS_PLAN_TREE=1` / `create(planTreeEnabled=…)` 开关；旧页保持默认可用。
 - 手动补记 work log 已接；FocusTimer 的目标类型迁移放到节点行做出来之后（Step 4/5），避免没有节点 UI 时先写死一套临时 target。
-- 产出：`TreePlanRuntimeTest`（3 组）+ 编译。
+- 产出：`TreePlanRuntimeTest`（4 组，Step 4 增加节点 CRUD/勾选）+ 编译。
 
 ### Step 3 · 新计划页骨架（已完成）
 - 新 `TreePlanScreen`：计划列表、页头（名称/目标/归档/恢复）、新建计划、空态、概览和空主题卡。
@@ -91,11 +91,12 @@
 - 计划文档入口因文档存储尚未接，放到 Step 5 和文档一起做。
 - 截图：[plan-tree-skeleton.png](design/refactor/plan-tree-skeleton.png)、[plan-tree-empty.png](design/refactor/plan-tree-empty.png)。
 
-### Step 4 · 主题 / 行动树
-- 计划根 → 主题（可嵌套）→ 行动（叶子）。
-- 文件树式新建父级选择；展开/收起、选中、悬停、只读。
-- 行动勾选/取消；主题 `done/total`；时长。
-- 截图：多层主题 + 行动、选中态、归档只读。
+### Step 4 · 主题 / 行动树（已完成）
+- 计划根 → 主题（可嵌套）→ 行动（叶子）；主题可展开/收起，行动可勾选/取消。
+- 主题行显示 `done/total` 行动数；行动完成不改计划/主题状态。
+- 新建主题/行动：文件树式父级选择（计划根 / 面包屑 / 进入子主题 / 返回上一级）。
+- 运行时新增 `createTreeTheme` / `createTreeAction` / `setTreeActionDone`。
+- 截图：[plan-tree-nodes.png](design/refactor/plan-tree-nodes.png)。
 
 ### Step 5 · 里程碑 / 文档 / 工作记录
 - 里程碑卡 + 新增/勾选；不改变计划状态。

@@ -50,15 +50,19 @@ class TreePlanRenderTest {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
         try {
             val planId = requireNotNull(runtime.createTreePlan("操作系统", "把进程、内存和调度吃透"))
-            runtime.treePlanService.createTheme(planId, null, "进程与调度")
-            runtime.treePlanService.createAction(planId, null, "读进程状态与上下文切换")
+            val theme = runtime.treePlanService.createTheme(planId, null, "进程与调度")
+            val child = runtime.treePlanService.createTheme(planId, theme.id, "调度策略")
+            runtime.treePlanService.createAction(planId, child.id, "读 CFS 调度器")
+            runtime.treePlanService.createAction(planId, theme.id, "整理进程状态笔记")
+            val done = runtime.treePlanService.createAction(planId, null, "画一张进程状态图")
+            runtime.treePlanService.setActionDone(done.id, true)
             val archivedId = requireNotNull(runtime.createTreePlan("已归档的旧计划"))
             runtime.setTreePlanArchived(archivedId, true)
             runtime.selectTreePlan(planId)
             runtime.currentTab = TAB_PLAN
 
             render(runtime, "build/ui-shot-plan-tree-skeleton.png")
-            assertTrue(runtime.treePlanSnapshot?.summary?.themeCount == 1, "测试数据没进快照")
+            assertTrue(runtime.treePlanSnapshot?.summary?.themeCount == 2, "测试数据没进快照")
             assertTrue(runtime.treePlanAll.size == 2, "应有一个进行中 + 一个归档计划")
         } finally {
             runtime.shutdown()

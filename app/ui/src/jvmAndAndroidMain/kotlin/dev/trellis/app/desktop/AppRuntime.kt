@@ -57,7 +57,9 @@ import dev.trellis.domain.plan.UnitDraft
 import dev.trellis.domain.plan.UnitProgress
 import dev.trellis.domain.plan.WeekDay
 import dev.trellis.domain.plan.tree.PlanNodeRef
+import dev.trellis.domain.plan.tree.TreeActionId
 import dev.trellis.domain.plan.tree.TreePlanId
+import dev.trellis.domain.plan.tree.TreeThemeId
 import dev.trellis.domain.plan.tree.TreePlanService
 import dev.trellis.domain.plan.tree.TreePlanSnapshot
 import dev.trellis.domain.plan.tree.TreePlanSummary
@@ -6295,6 +6297,52 @@ class AppRuntime private constructor() {
             treePlanSnapshot = current?.let { service.snapshot(it) }
         }.onFailure {
             treePlanMessage = "计划库打不开：" + (it.message ?: "未知错误")
+        }
+    }
+
+    suspend fun createTreeTheme(
+        planId: TreePlanId,
+        parentThemeId: TreeThemeId?,
+        title: String,
+    ): TreeThemeId? {
+        val service = treePlanServiceOrNull() ?: return null
+        return try {
+            val theme = service.createTheme(planId, parentThemeId, title)
+            treePlanMessage = "已新建主题「" + theme.title + "」"
+            refreshTreePlans(planId)
+            theme.id
+        } catch (e: Exception) {
+            treePlanMessage = "新建主题失败：" + (e.message ?: "未知错误")
+            null
+        }
+    }
+
+    suspend fun createTreeAction(
+        planId: TreePlanId,
+        themeId: TreeThemeId?,
+        title: String,
+    ): TreeActionId? {
+        val service = treePlanServiceOrNull() ?: return null
+        return try {
+            val action = service.createAction(planId, themeId, title)
+            treePlanMessage = "已新建行动「" + action.title + "」"
+            refreshTreePlans(planId)
+            action.id
+        } catch (e: Exception) {
+            treePlanMessage = "新建行动失败：" + (e.message ?: "未知错误")
+            null
+        }
+    }
+
+    suspend fun setTreeActionDone(actionId: TreeActionId, done: Boolean): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            service.setActionDone(actionId, done)
+            refreshTreePlans(treePlanFocusId)
+            true
+        } catch (e: Exception) {
+            treePlanMessage = "更新行动失败：" + (e.message ?: "未知错误")
+            false
         }
     }
 
