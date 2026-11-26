@@ -1,6 +1,6 @@
 # 计划模块重构：主题 + 行动
 
-> 状态：**Step 6 · Agent 工具已完成**（2026-11-26）
+> 状态：**Step 7 · 桌面切换已完成（移动端/活动归因待后续）**（2026-11-26）
 > 目标：把现有「学习计划（阶段 / 周 / occurrence / 复盘）」替换为「计划 → 主题 → 行动」模块。
 > 产品参考：`docs/design/plan-module-mvp.html`（只看信息架构；视觉走现行 UI 规范）。
 
@@ -111,12 +111,12 @@
 - `planTreeEnabled` 时：旧 `planEditTools` / `planWorkflow` / `goalTools` 不再注册，旧计划流程分段门禁直接绕过；关闭时旧工具表原样保留。
 - 直接工具测试：读空计划 → 写文档确认闸门 → 建主题/行动/里程碑 → 读回验证。
 
-### Step 7 · 切换与缺口处理
-- 开关默认切到新页；旧页保留只读回退一个版本。
-- 活动归因按新 `action` 目标重接（活动页「归到计划节点」入口换 target）；接完前先隐藏入口。
-- 笔记自动完成保持关闭；旧计划流程停用。
-- 手机 Plan 页先切到新树页的只读/勾选版本，或临时隐藏入口（Step 0 决定）。
-- 旧 `plan.db` 按用户决定丢弃；保留备份文件策略只用于开发回滚。
+### Step 7 · 切换与缺口处理（桌面已完成；移动端/活动归因待后续）
+- `Main.kt` 默认 `planTreeEnabled=true`；`TRELLIS_PLAN_TREE=0` 可临时回退旧页（旧页只作开发回退）。
+- 新模块启动不再刷新旧计划，也不再跑旧节奏/自动完成；`maybeRunWeeklyPlanWeek`、`maybeRunMorningRearrange`、`time auto-complete`、旧计划文档孤儿清理都做了 `planTreeEnabled` 守卫。
+- 活动页在树模式下隐藏旧「任务时间」视图和「归到任务」入口；活动 → 新 action 的归因链路仍待接。
+- 手机端 Plan 页暂未切换，仍走旧页；这是已知缺口，桌面切换不受影响。
+- 旧 `plans/plan.db` 不迁移、不主动删除；新模块只读/写 `plans/plan-tree.db`。
 
 ### Step 8 · 清理
 - 删除旧 PlanScreen / PlanPageParts / PlanRearrange / PlanWeeklyPixel、旧周排工具/提示词/测试。
@@ -130,7 +130,8 @@
 3. 目标 ↔ 计划关联（新计划目标先按文本处理；目标页不挂旧计划，后续如需要再接）。
 4. 手机端完整新计划体验（先保证编译及只读/勾选，可后续补）。
 
-> 活动归因不列为永久缺口：Step 7 要把目标类型从 occurrence 换成 action；在接完之前隐藏活动页的「归到计划节点」入口，避免写旧 ID。
+> 活动归因不列为永久缺口：Step 7 先隐藏旧入口，避免写旧 occurrence；后续按新 action 目标重接。
+> 手机端 Plan 页仍是旧页，需后续单独切换。
 
 ## 7. 验收基线
 

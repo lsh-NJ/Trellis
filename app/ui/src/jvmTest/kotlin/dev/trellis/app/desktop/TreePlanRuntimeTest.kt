@@ -29,6 +29,7 @@ class TreePlanRuntimeTest {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
         try {
             assertTrue(runtime.planTreeEnabled)
+            assertTrue(runtime.planAll.isEmpty(), "新模块启动时不应再刷新旧计划")
             assertTrue(runtime.treePlanAll.isEmpty())
             assertNull(runtime.treePlanFocusId)
             assertNull(runtime.treePlanSnapshot)

@@ -315,9 +315,18 @@ private fun ActivityHeader(
         Spacer(Modifier.height(12.dp))
 
         // 四个视图是同一件事的四种看法：分段控件（单选），不是四个并列按钮。
-        val modes = listOf(ActivityMode.Day, ActivityMode.Range, ActivityMode.Rules, ActivityMode.Task)
+        // 新计划模块暂时没有 activity → action 的归因链路，先不展示旧 occurrence 任务时间视图。
+        val modes = if (runtime.planTreeEnabled) {
+            listOf(ActivityMode.Day, ActivityMode.Range, ActivityMode.Rules)
+        } else {
+            listOf(ActivityMode.Day, ActivityMode.Range, ActivityMode.Rules, ActivityMode.Task)
+        }
         ChromeSegmented(
-            segments = listOf("日视图", "范围总览", "分类规则", "任务时间"),
+            segments = if (runtime.planTreeEnabled) {
+                listOf("日视图", "范围总览", "分类规则")
+            } else {
+                listOf("日视图", "范围总览", "分类规则", "任务时间")
+            },
             selectedIndex = modes.indexOf(mode).coerceAtLeast(0),
             onSelect = { onMode(modes[it]) },
         )
@@ -1342,7 +1351,7 @@ private fun SegmentDetailDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChromeTextLink("归到任务…", onClick = onAssignTask)
+                if (!runtime.planTreeEnabled) ChromeTextLink("归到任务…", onClick = onAssignTask)
                 ChromeTextLink("归到分类…", onClick = onClassify)
                 ChromeTextLink("关闭", onClick = onDismiss)
             }

@@ -1020,6 +1020,7 @@ class AppRuntime private constructor() {
     }
 
     internal suspend fun reconcileTimeAutoCompletions(day: LocalDate = clock.today()) {
+        if (planTreeEnabled) return
         timeFactLock.withLock {
             timeReconciling = true
             try {
@@ -2543,6 +2544,7 @@ class AppRuntime private constructor() {
      * 每条计划优先进它自己的会话；没绑定/会话没了就由管家代跑并注明「代排」。
      */
     internal suspend fun maybeRunWeeklyPlanWeek() {
+        if (planTreeEnabled) return
         if (!::planSessionStore.isInitialized || !::stewardStore.isInitialized || !::clock.isInitialized) return
         if (chatBusy) return
         val settings = stewardSettings
@@ -3606,6 +3608,7 @@ class AppRuntime private constructor() {
      * 认领的草稿（流程取消后留的「总计划（草稿）」）。只动文档文件，不碰计划库。
      */
     private fun pruneOrphanPlanDocs() {
+        if (planTreeEnabled) return
         if (!::planDocStore.isInitialized || !::planWorkflowStore.isInitialized) return
         val service = runCatching { learningPlan() }.getOrNull() ?: return
         val known = runCatching { service.plans().map { it.id }.toSet() }.getOrNull() ?: return
@@ -4799,6 +4802,7 @@ class AppRuntime private constructor() {
      * 只做「提建议」：真正的重排要用户点选项后的普通轮才写。同一天只跑一次。
      */
     private suspend fun maybeRunMorningRearrange() {
+        if (planTreeEnabled) return
         if (!::stewardStore.isInitialized || !::clock.isInitialized) return
         if (chatBusy) return
         val service = learningPlan() ?: return
@@ -6140,6 +6144,8 @@ class AppRuntime private constructor() {
      *   不传就沿用当前聚焦的计划 —— 用户手动切计划时走 [selectPlan]。
      */
     fun refreshPlan(focus: String? = null) {
+        // 新计划模块下旧计划页/旧计划库不再刷新，避免后台节奏写旧数据。
+        if (planTreeEnabled) return
         val service = learningPlan() ?: return
         if (focus != null) planFocusId = focus
         refreshGoals()
@@ -8531,7 +8537,7 @@ class AppRuntime private constructor() {
             if (!runtime.planTreeEnabled && plan.plans().isEmpty()) plan.createPlan("我的第一个计划")
             runtime.refresh()
             // 待办板上的计划节点是启动时就要有的：不点计划页也得看得见。
-            runtime.refreshPlan()
+            if (!runtime.planTreeEnabled) runtime.refreshPlan()
             if (runtime.planTreeEnabled) runtime.refreshTreePlans()
             // 账号：本地缓存先读出来（离线也能显示），后台用 token 校验一次。
             runtime.accountStore = AccountStore(home)
