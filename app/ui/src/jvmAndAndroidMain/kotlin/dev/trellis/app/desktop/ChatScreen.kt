@@ -218,7 +218,7 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 
     val narrowChat = containerWidthDp < 1024f
     val planPanelWidth = if (narrowChat) 220.dp else 296.dp
-    val conversationPadding = if (compactLayout) 10.dp else 24.dp
+    val conversationPadding = 12.dp
 
     // 右栏是否占位决定对话区要不要留右边距（不留时正文直接贴到窗口右边界）。
     val planSidebarVisible = planOpen && planLine != null && planLine.plan.isNotEmpty()

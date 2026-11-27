@@ -1478,11 +1478,11 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 // 编辑面是一块**抬起的卡**：正文不再直接铺在页面底上（C5）。
                                 // 外边距负责和页面底拉开，内边距负责正文与卡边拉开。
                                 .padding(
-                                    start = 14.dp,
+                                    start = 12.dp,
                                     top = 12.dp,
                                     bottom = 12.dp,
                                     // 卡面与右栏之间也留一道缝：贴着看不见卡的边。
-                                    end = 14.dp,
+                                    end = 12.dp,
                                 )
                                 .clip(RoundedCornerShape(tokens.radius.card))
                                 .background(

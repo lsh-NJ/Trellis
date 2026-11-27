@@ -531,7 +531,7 @@ internal fun KnowledgeGraphView(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 12.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
             ) {
                 // 画布是「背景块」：淡主题色渐变，节点用白色浮在上面；不描边。
                 val canvasTokens = LocalTrellisTokens.current
