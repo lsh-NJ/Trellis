@@ -998,6 +998,8 @@ private fun ChatConversation(
                 onHistoryUp = { browseHistory(up = true) },
                 onHistoryDown = { browseHistory(up = false) },
             )
+            // 输入条不贴卡片下边界：和上方内容留同一档呼吸。
+            Spacer(Modifier.height(16.dp))
             }
         }
     }
