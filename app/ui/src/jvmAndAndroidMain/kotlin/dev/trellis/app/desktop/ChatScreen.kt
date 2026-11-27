@@ -217,8 +217,8 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     }
 
     val narrowChat = containerWidthDp < 1024f
-    val planPanelWidth = if (narrowChat) 220.dp else 296.dp
-    val conversationPadding = 28.dp
+    var planPanelWidth by remember { mutableStateOf(if (narrowChat) 220.dp else 296.dp) }
+    // 对话区不再单留左右缝：与左栏、右栏同属一条工作台，只由分割线分界。
 
     // 右栏是否占位决定对话区要不要留右边距（不留时正文直接贴到窗口右边界）。
     val planSidebarVisible = planOpen && planLine != null && planLine.plan.isNotEmpty()
@@ -259,7 +259,7 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
                 customTitles = customTitles,
                 onCollapse = if (compactLayout) ({ sidebarOpen = false }) else null,
             )
-            ListSidebarSplitter()
+            PaneDivider(onDrag = { delta -> ListSidebarState.resize(delta) })
         } else {
             // 收起来不等于没有：留一根细条，点一下就把列表带回来。
             ChatSidebarRail(
@@ -281,8 +281,7 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(horizontal = conversationPadding, vertical = 12.dp)
-                .clip(RoundedCornerShape(LocalTrellisTokens.current.radius.card))
+                .padding(start = 0.dp, end = if (planSidebarVisible) 0.dp else 28.dp, top = 12.dp, bottom = 12.dp)
                 .background(
                     Brush.verticalGradient(
                         listOf(
@@ -293,6 +292,12 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
                 ),
         )
         if (planSidebarVisible) {
+            PaneDivider(
+                onDrag = { delta ->
+                    // 拖拽条在右栏左侧：往左拖（delta < 0）才是加宽右栏。
+                    planPanelWidth = (planPanelWidth - delta).coerceIn(220.dp, 420.dp)
+                },
+            )
             PlanSidebar(
                 line = planLine,
                 running = runtime.chatBusy,
@@ -306,7 +311,7 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
                 },
                 onDiff = { diffOpen = true },
                 onStop = { runtime.stopChat() },
-                modifier = Modifier.padding(start = if (narrowChat) 8.dp else 14.dp, end = 4.dp),
+                modifier = Modifier.padding(end = 28.dp),
                 width = planPanelWidth,
             )
         }
@@ -368,7 +373,14 @@ private fun ChatSessionList(
         // 与知识库同一套外壳：12dp 外缝 + 同圆角，左栏是一块抬起的卡。
         modifier = Modifier
             .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
-            .clip(RoundedCornerShape(tokens.radius.card))
+            .clip(
+                RoundedCornerShape(
+                    topStart = tokens.radius.card,
+                    topEnd = 0.dp,
+                    bottomEnd = 0.dp,
+                    bottomStart = tokens.radius.card,
+                ),
+            )
             .background(Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom))),
         kicker = "CHATS",
         title = "会话",

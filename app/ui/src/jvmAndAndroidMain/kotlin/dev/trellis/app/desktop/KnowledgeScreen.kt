@@ -1391,7 +1391,14 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                         ListSidebar(
                             modifier = Modifier
                                 .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
-                                .clip(RoundedCornerShape(tokens.radius.card))
+                                .clip(
+                                    RoundedCornerShape(
+                                        topStart = tokens.radius.card,
+                                        topEnd = 0.dp,
+                                        bottomEnd = 0.dp,
+                                        bottomStart = tokens.radius.card,
+                                    ),
+                                )
                                 // 背景块：主题底 → 稍亮的淡渐变，把纯白留给功能组件。
                                 .background(
                                     Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
@@ -1463,31 +1470,27 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                             }
                         }
                     }
-                    ListSidebarSplitter()
+                    PaneDivider(onDrag = { delta -> ListSidebarState.resize(delta) })
                     // 主区：「标题 + 正文」一整块可滚动内容（v1.3 起概念详情改从网络浮窗看）。
                     run {
                         // 评审 D-30：正文列自己限宽 1120dp（与计划页同一档）居中。本页是 flush 页，
                         // 外壳不套居中列——只给正文列设上限，左栏仍贴导航栏，窄窗下正文照旧吃满。
-                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .padding(top = 12.dp, bottom = 12.dp)
+                                // 三栏同属一块工作台：中栏背景铺满自己的整列，不再只包住 1120 的正文列。
+                                .background(
+                                    Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
+                                ),
+                        ) {
                         Column(
                             Modifier
                                 .align(Alignment.TopCenter)
                                 .widthIn(max = PrimaryPageContentMaxWidthDp.dp)
                                 .fillMaxWidth()
                                 .fillMaxHeight()
-                                // 编辑面是一块**抬起的卡**：正文不再直接铺在页面底上（C5）。
-                                // 外边距负责和页面底拉开，内边距负责正文与卡边拉开。
-                                .padding(
-                                    start = 28.dp,
-                                    top = 12.dp,
-                                    bottom = 12.dp,
-                                    // 卡面与右栏之间也留一道缝：贴着看不见卡的边。
-                                    end = 28.dp,
-                                )
-                                .clip(RoundedCornerShape(tokens.radius.card))
-                                .background(
-                                    Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
-                                )
                                 // 内边距：标题不再贴顶，正文不再贴边（C19）。
                                 .padding(start = 26.dp, end = 26.dp, top = 24.dp, bottom = 14.dp),
                         ) {
@@ -1653,20 +1656,23 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                         // 评审 D-27：收起入口统一为页头「目录」chip 和这一栏顶部的箭头（面板里的 × 已删）；
                         // 收起后留一条窄边（和左栏一致），点箭头再展开。
                         if (showSidebar) {
-                            if (narrowRail) {
-                                Spacer(Modifier.width(12.dp))
-                            } else {
-                                OutlineSplitter(
-                                    // 右栏在右侧：往左拖（drag.x < 0）才是加宽，所以取负。
-                                    onDrag = { delta -> MarkdownSidebarState.resize(-delta) },
-                                )
-                            }
+                            PaneDivider(
+                                // 右栏在右侧：往左拖（drag.x < 0）才是加宽，所以取负。
+                                onDrag = { delta -> MarkdownSidebarState.resize(-delta) },
+                            )
                             Column(
                                 Modifier.width(if (narrowRail) 240.dp else MarkdownSidebarState.width)
                                     .fillMaxHeight()
                                     // 右栏也是抬起的卡：与左栏、正文卡同一套缝与圆角。
                                     .padding(top = 12.dp, bottom = 12.dp, end = 28.dp)
-                                    .clip(RoundedCornerShape(tokens.radius.card))
+                                    .clip(
+                                        RoundedCornerShape(
+                                            topStart = 0.dp,
+                                            topEnd = tokens.radius.card,
+                                            bottomEnd = tokens.radius.card,
+                                            bottomStart = 0.dp,
+                                        ),
+                                    )
                                     .background(
                                         Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
                                     ),

@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -189,6 +190,45 @@ internal fun ListSidebarSplitter(modifier: Modifier = Modifier) {
                 .background(
                     if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                 ),
+        )
+    }
+}
+
+/**
+ * 通栏工作台用的可拖拽分割线：9dp 拖拽带铺同色渐变，中间只画一条发丝线。
+ *
+ * 卡与卡之间不再留缝，分割线自己承担「看得见的分界 + 可拖拽热区」两件事；
+ * 宽度限制由调用页的 [ListSidebarState]/`MarkdownSidebarState` 负责。
+ */
+@Composable
+internal fun PaneDivider(onDrag: (Dp) -> Unit, modifier: Modifier = Modifier) {
+    val tokens = LocalTrellisTokens.current
+    val density = LocalDensity.current
+    var active by remember { mutableStateOf(false) }
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(vertical = 12.dp)
+            .width(9.dp)
+            .background(Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)))
+            .pointerHoverIcon(HostPlatform.resizePointerIcon())
+            .pointerInput(density) {
+                detectDragGestures(
+                    onDragStart = { active = true },
+                    onDragEnd = { active = false },
+                    onDragCancel = { active = false },
+                ) { change, drag ->
+                    change.consume()
+                    onDrag(with(density) { drag.x.toDp() })
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .width(tokens.hairline)
+                .background(if (active) MaterialTheme.colorScheme.primary else tokens.colors.rule),
         )
     }
 }

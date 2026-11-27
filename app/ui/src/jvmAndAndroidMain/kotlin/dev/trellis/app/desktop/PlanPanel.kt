@@ -104,8 +104,15 @@ fun PlanSidebar(
         modifier
             .width(width)
             .fillMaxHeight()
-            .padding(top = 8.dp, bottom = 12.dp)
-            .clip(RoundedCornerShape(tokens.radius.card))
+            .padding(top = 12.dp, bottom = 12.dp)
+            .clip(
+                RoundedCornerShape(
+                    topStart = 0.dp,
+                    topEnd = tokens.radius.card,
+                    bottomEnd = tokens.radius.card,
+                    bottomStart = 0.dp,
+                ),
+            )
             // 执行清单是**背景块**：淡主题色渐变，和左栏/对话区同一套；不描边。
             .background(
                 androidx.compose.ui.graphics.Brush.verticalGradient(
