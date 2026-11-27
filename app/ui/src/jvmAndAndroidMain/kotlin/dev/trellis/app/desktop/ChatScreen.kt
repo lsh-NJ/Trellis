@@ -66,6 +66,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -74,8 +75,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -422,7 +427,7 @@ private fun ChatSessionList(
             }
         }
         // E-30：会话列表是用户会滚的地方，挂一条 hover 才出现的桌面滚动条。
-        ScrollArea(Modifier.fillMaxSize(), listState = listState) {
+        ScrollArea(Modifier.fillMaxSize().chatEdgeFade(), listState = listState) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -803,11 +808,6 @@ private fun ChatConversation(
             // 过程区滑动窗口的高度上限：长过程只在自己的块里滚，不把整页顶穿。
             val processPanelMax = processPanelMaxHeight(maxHeight)
             Column(Modifier.fillMaxSize()) {
-            // E-21：对话列顶部页头 —— 「对话」+ 当前会话名（可点重命名）。
-            ConversationHeader(
-                name = currentSession?.let { chatDisplayTitle(it, customTitles[it.id]) } ?: "新对话",
-                onRename = currentSession?.let { session -> { renameTarget = session } },
-            )
             if (runtime.chat.isEmpty()) {
                 // E-33：示例句也写进当前会话的草稿槽（切走再回来还在）。
                 EmptyConversation(onPick = { example -> updateInput(example) }, modifier = Modifier.weight(1f))
@@ -1260,24 +1260,27 @@ private fun EmptyConversation(onPick: (String) -> Unit, modifier: Modifier) {
 @Composable
 private fun UserBubble(line: ChatLine, maxWidth: Dp = 560.dp) {
     val tokens = LocalTrellisTokens.current
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = maxWidth)
-                // 对话区是二级背景，用户气泡是**纯白**的重点组件——层级靠明暗，不靠描边。
-                // 圆角也统一成卡片那一档（原来 10/10/3/10 四个角各写各的）。
-                .clip(RoundedCornerShape(tokens.radius.card))
-                .background(tokens.colors.surface)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        ) {
-            Text(
-                "你 · " + clockLabel(line.atMs),
-                style = tokens.type.meta,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-            )
-            Text(line.text, style = MaterialTheme.typography.bodyLarge)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = maxWidth)
+                    // 对话区是二级背景，用户气泡是**纯白**的重点组件——层级靠明暗，不靠描边。
+                    // 圆角也统一成卡片那一档（原来 10/10/3/10 四个角各写各的）。
+                    .clip(RoundedCornerShape(tokens.radius.card))
+                    .background(tokens.colors.surface)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    "你 · " + clockLabel(line.atMs),
+                    style = tokens.type.meta,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                )
+                Text(line.text, style = MaterialTheme.typography.bodyLarge)
+            }
         }
+        MessageCopyButton(line.text, alignEnd = true)
     }
 }
 
@@ -1594,6 +1597,10 @@ private fun RoundView(
                 modifier = Modifier.fillMaxWidth(),
                 bodyStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp, lineHeight = 27.6.sp),
             )
+        }
+
+        if (shownConclusion.isNotBlank()) {
+            MessageCopyButton(shownConclusion)
         }
 
         // 计划文档链接：计划工作流每段结束都会带回一个文档 id，点一下直接跳知识库对应文件。
@@ -2459,13 +2466,6 @@ private fun InputBar(
                 onClick = onSend,
             )
         }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "Enter 发送 · Shift+Enter 换行 · ↑/↓ 召回历史 · Esc " + ChatCopy.stop,
-            style = tokens.type.meta,
-            // 用 ink3 角色而不是压 alpha：压暗会把对比度掉到 3:1 以下。
-            color = tokens.colors.ink3,
-        )
     }
 }
 
@@ -3345,3 +3345,80 @@ internal fun planPanelCaption(
  * （旧会话里可能还留着模型吐的协议壳）。这里收成一个函数，两处一起用。
  */
 internal fun copyTextOf(text: String): String = DeepSeekMarkup.strip(text).trim()
+
+
+/** 对话滚动的上下边缘渐隐：不硬裁切，内容到卡片边界自然消失。 */
+private fun Modifier.chatEdgeFade(fade: Dp = 28.dp): Modifier =
+    this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val f = fade.toPx()
+            if (size.height <= f * 2f) return@drawWithContent
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Black,
+                        (f / size.height) to Color.Transparent,
+                        (1f - f / size.height) to Color.Transparent,
+                        1f to Color.Black,
+                    ),
+                ),
+                blendMode = BlendMode.DstOut,
+            )
+        }
+
+/** 每条消息下方的复制按钮：自绘「两张纸」图标，不引第三方图标。 */
+@Composable
+private fun MessageCopyButton(text: String, alignEnd: Boolean = false) {
+    val tokens = LocalTrellisTokens.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_200)
+            copied = false
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(tokens.radius.pill))
+                .clickable {
+                    clipboard.setText(AnnotatedString(text))
+                    copied = true
+                }
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.size(12.dp)) {
+                val w = size.width
+                val h = size.height
+                val stroke = 1.15.dp.toPx()
+                val corner = CornerRadius(2.dp.toPx())
+                val tint = tokens.colors.ink3
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.06f, h * 0.22f),
+                    size = Size(w * 0.64f, h * 0.64f),
+                    cornerRadius = corner,
+                    style = Stroke(stroke),
+                )
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.3f, h * 0.06f),
+                    size = Size(w * 0.64f, h * 0.64f),
+                    cornerRadius = corner,
+                    style = Stroke(stroke),
+                )
+            }
+            if (copied) {
+                Spacer(Modifier.width(4.dp))
+                Text("已复制", style = tokens.type.caption, color = tokens.colors.accent)
+            }
+        }
+    }
+}

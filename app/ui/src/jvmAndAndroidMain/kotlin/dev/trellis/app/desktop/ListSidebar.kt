@@ -79,12 +79,13 @@ internal fun ListSidebar(
         modifier = modifier
             .width(ListSidebarState.width)
             .fillMaxHeight()
-            .padding(start = tokens.space.m, end = tokens.space.s),
+            // 卡片内边距：上下左右都至少 16/12dp，标题和搜索框不再贴圆角。
+            .padding(start = tokens.space.l, end = tokens.space.m, top = tokens.space.l, bottom = tokens.space.m),
     ) {
         // 表头与计划页同一套：kicker + 大标题 + 计数，动作收成右上角一个方形小按钮。
         // 不再有第二条「新建笔记」动作行——它会把搜索框往下顶 20dp，三页切起来高度不齐。
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {

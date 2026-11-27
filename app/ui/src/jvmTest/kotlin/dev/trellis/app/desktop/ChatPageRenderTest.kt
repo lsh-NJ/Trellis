@@ -18,6 +18,66 @@ class ChatPageRenderTest {
 
     @OptIn(ExperimentalComposeUiApi::class)
     @Test
+    fun rendersLongChatForEdgeFade() {
+        runBlocking {
+            val home = Files.createTempDirectory("trellis-chatlong").toFile().apply { deleteOnExit() }
+            val now = System.currentTimeMillis()
+            val lines = mutableListOf<ChatLine>()
+            var id = 1L
+            repeat(10) { round ->
+                lines += ChatLine(
+                    id = id++,
+                    role = ChatRole.User,
+                    text = "第 " + (round + 1) + " 个问题：帮我把这一段计划重新排一下，别把周末占满。",
+                    atMs = now - (600 - round * 10) * 1000L,
+                )
+                lines += ChatLine(
+                    id = id++,
+                    role = ChatRole.Assistant,
+                    text = "第 " + (round + 1) + " 个回答：已经按周三、周四排好，周末留空。",
+                    atMs = now - (590 - round * 10) * 1000L,
+                )
+            }
+            val session = ChatSession(
+                id = "c-long",
+                title = "长对话",
+                createdAt = now - 900_000,
+                updatedAt = now,
+                lines = lines,
+            )
+            ChatStore(home).save(session)
+            val runtime = AppRuntime.create(home)
+            try {
+                runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))
+                runtime.currentTab = TAB_CHAT
+                val scene = ImageComposeScene(width = 2880, height = 1800, density = Density(2f)) {
+                    AppTheme(
+                        prefs = runtime.uiPrefs,
+                        themeScheme = runtime.themeScheme(false),
+                        dark = false,
+                        chrome = runtime.chromeStyle(),
+                        extra = runtime.extraColors(false),
+                    ) {
+                        AppScreen(runtime)
+                    }
+                }
+                val bytes = try {
+                    scene.render().encodeToData()?.bytes
+                } finally {
+                    scene.close()
+                }
+                assertTrue(bytes != null && bytes.size > 5_000)
+                val out = File("build/ui-shot-chat-long.png")
+                out.writeBytes(bytes!!)
+                println("  截图: " + out.absolutePath)
+            } finally {
+                runtime.shutdown()
+            }
+        }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
     fun rendersChatWithMessages() {
         runBlocking {
             val home = Files.createTempDirectory("trellis-chatpage").toFile().apply { deleteOnExit() }
