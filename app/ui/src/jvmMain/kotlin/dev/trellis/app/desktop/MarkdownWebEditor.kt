@@ -114,9 +114,11 @@ internal fun MarkdownWebEditor(
     }
     val scheme = MaterialTheme.colorScheme
     val conceptGreen = LocalExtraColors.current.accentText
-    val theme = remember(scheme.background, scheme.onBackground, scheme.onSurfaceVariant, conceptGreen) {
+    // WebView 是嵌在笔记卡里的一块面：底色取卡片渐变中值，不用页面底，避免深色下像卡里挖了个洞。
+    val surface = LocalTrellisTokens.current.colors.surfaceBase
+    val theme = remember(surface, scheme.onBackground, scheme.onSurfaceVariant, conceptGreen) {
         WebTheme(
-            background = scheme.background.toCss(),
+            background = surface.toCss(),
             onBackground = scheme.onBackground.toCss(),
             onSurfaceVariant = scheme.onSurfaceVariant.toCss(),
             accent = conceptGreen.toCss(),
@@ -178,8 +180,14 @@ internal fun MarkdownWebEditor(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
             )
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            SwingPanel(factory = { host.panel }, modifier = Modifier.fillMaxSize())
+        // 互操作洞的过渡底色：SwingPanel 是 heavyweight 洞，Compose 不再重绘。
+        Box(Modifier.weight(1f).fillMaxWidth().background(surface)) {
+            // background 必须显式给：SwingPanel 默认把自己的组件刷成白色。
+            SwingPanel(
+                background = surface,
+                factory = { host.panel },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }
