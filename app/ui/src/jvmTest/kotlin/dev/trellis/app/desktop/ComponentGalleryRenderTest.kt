@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.Text
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
@@ -95,6 +97,22 @@ class ComponentGalleryRenderTest {
                                     onSelect = {},
                                     modifier = Modifier.width(240.dp),
                                 )
+                            }
+                            Text("发丝线（v3.2）", style = tokens.type.meta, color = tokens.colors.ink3)
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TrellisCardGroup(modifier = Modifier.weight(1f), outlined = true) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    ) {
+                                        Text("outlined 卡片", style = tokens.type.control, color = tokens.colors.ink)
+                                        TrellisVerticalDivider(Modifier.height(28.dp))
+                                        Text("0.5dp edge", style = tokens.type.meta, color = tokens.colors.ink3)
+                                        TrellisVerticalDivider(Modifier.height(28.dp))
+                                        Text("rule 分隔", style = tokens.type.meta, color = tokens.colors.ink3)
+                                    }
+                                }
                             }
                             TrellisNotice(level = TrellisNoticeLevel.Warn, title = "警告块") {
                                 TrellisNoticeText("非立体、扁平、多行 → 卡片圆角")

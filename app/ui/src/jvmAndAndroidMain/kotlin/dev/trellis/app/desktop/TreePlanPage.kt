@@ -361,6 +361,7 @@ private fun TreePlanSidebar(
                 }
             }
         }
+        TrellisDivider(Modifier.padding(top = t.space.s))
         Text(
             "共 " + runtime.treePlanAll.size + " 份计划 · 计划不设完成状态",
             style = t.type.caption,
@@ -676,19 +677,22 @@ private fun TreeNoteField(value: String, onValueChange: (String) -> Unit, placeh
 @Composable
 private fun TreeMetrics(stats: TreePlanStats, summary: TreePlanSummary) {
     val t = LocalTrellisTokens.current
-    TrellisCardGroup {
+    TrellisCardGroup(outlined = true) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = t.space.l, vertical = t.space.m),
             horizontalArrangement = Arrangement.spacedBy(t.space.l),
         ) {
             TreeMetricCell("TOTAL INVESTED", treeTodayMinutes(stats.totalMinutes), "只记录投入，不设目标", Modifier.weight(1f))
+            TrellisVerticalDivider(Modifier.height(42.dp))
             TreeMetricCell("THIS WEEK", treeTodayMinutes(stats.weekMinutes), "自周一 · " + stats.weekStartLabel, Modifier.weight(1f))
+            TrellisVerticalDivider(Modifier.height(42.dp))
             TreeMetricCell(
                 "TODAY",
                 treeTodayMinutes(stats.todayMinutes),
                 stats.todayLabel + if (stats.todayMinutes > 0) " · 已记录" else " · 还没有记录",
                 Modifier.weight(1f),
             )
+            TrellisVerticalDivider(Modifier.height(42.dp))
             TreeMetricCell(
                 "ACTIONS",
                 if (summary.actionCount > 0) summary.doneActionCount.toString() + " / " + summary.actionCount else "未设",
@@ -726,7 +730,7 @@ private fun TreeTopicsCard(
     val t = LocalTrellisTokens.current
     val plan = snapshot.plan
     val scope = rememberCoroutineScope()
-    TrellisCardGroup {
+    TrellisCardGroup(outlined = true) {
         Column(Modifier.fillMaxWidth().padding(start = t.space.l, end = t.space.l, top = t.space.l, bottom = t.space.s)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
@@ -1089,7 +1093,7 @@ private fun TreeTimerCard(
     val clock = if (attached) treeClockLabel(runtime.timerElapsedSeconds) else "00:00"
     var note by remember(plan.id) { mutableStateOf("") }
 
-    TrellisCardGroup {
+    TrellisCardGroup(outlined = true) {
         Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("FOCUS TIMER", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -1203,7 +1207,7 @@ private fun TreeMilestoneCard(
     val scope = rememberCoroutineScope()
     val sorted = milestones.sortedWith(compareBy<TreeMilestone> { it.done }.thenBy { it.sortOrder })
     val done = milestones.count { it.done }
-    TrellisCardGroup {
+    TrellisCardGroup(outlined = true) {
         Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
@@ -1290,7 +1294,7 @@ private fun TreeDocCard(doc: String?, archived: Boolean, onEditDoc: () -> Unit) 
         .filter { it.isNotBlank() && !it.startsWith("#") }
         .take(3)
         .joinToString(" ")
-    TrellisCardGroup {
+    TrellisCardGroup(outlined = true) {
         Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
@@ -1391,7 +1395,7 @@ private fun TreeRecentCard(
     onSelect: (PlanNodeRef) -> Unit,
 ) {
     val t = LocalTrellisTokens.current
-    TrellisCardGroup {
+    TrellisCardGroup(outlined = true) {
         Column(Modifier.fillMaxWidth().padding(start = t.space.l, end = t.space.l, top = t.space.l, bottom = t.space.s)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {

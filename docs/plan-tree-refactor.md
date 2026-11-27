@@ -204,3 +204,10 @@
 - 深色渲染通过：右栏卡、树行、计时卡、标签在深色底上都能读（plan-tree-dark.png）。
 - 窄窗 1100dp 渲染通过（plan-tree-narrow.png）。
 - 回归：全量 :app:ui:jvmTest 绿；TreePlanRuntimeTest / TreePlanStatsTest / TreePlanRenderTest 覆盖计时、统计、三种视口。
+
+### 8.8 v3.2 · 发丝线（2026-11-27，用户拍板「分割线也加一下」）
+
+- 规范：components.md §7；mist-glass-desktop.md v3.2 补丁；契约 HairlineContractTest。
+- 入口：TrellisCardGroup(outlined = true)（外沿 colors.edge）、TrellisDivider / TrellisVerticalDivider（分隔 colors.rule），宽度只取 tokens.hairline。
+- 计划页：所有内容卡开启 outlined；指标条 4 格之间加纵向分隔；左栏底栏加横向分隔。
+- 样张：component-gallery.png 增补「发丝线（v3.2）」段；plan-tree-*.png 已重渲染。

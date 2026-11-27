@@ -3,6 +3,7 @@ package dev.trellis.app.desktop
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -334,17 +335,53 @@ internal fun Modifier.trellisSunken(inner: Color, blur: Dp, shape: Shape): Modif
 @Composable
 internal fun TrellisCardGroup(
     modifier: Modifier = Modifier,
+    /**
+     * v3.2：卡片外沿是否画 0.5dp 发丝线（`colors.edge`）。
+     *
+     * 默认关闭，按页面分批启用；计划页作为样片级样板先开。
+     * 线只负责「把卡面从底上切出来」，不承担层级——层级仍旧靠色阶，控件才用接触影。
+     */
+    outlined: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val t = LocalTrellisTokens.current
     val shape = RoundedCornerShape(t.radius.overlay + 2.dp)
+    val base = modifier
+        .fillMaxWidth()
+        .trellisRaised(t.elevation.card, shape)
+        .clip(shape)
+        .background(t.colors.surface)
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .trellisRaised(t.elevation.card, shape)
-            .clip(shape)
-            .background(t.colors.surface),
+        modifier = if (outlined) base.border(t.hairline, t.colors.edge, shape) else base,
         content = content,
+    )
+}
+
+/**
+ * 横向分割线（v3.2）：同层数据块 / 侧栏底栏之间，0.5dp。
+ *
+ * 不是卡片外框，也不是每一行都画；只在「一眼需要分组」的地方用。
+ */
+@Composable
+internal fun TrellisDivider(modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+    val t = LocalTrellisTokens.current
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(t.hairline)
+            .background(if (color == Color.Unspecified) t.colors.rule else color),
+    )
+}
+
+/** 纵向分割线：指标条这类并排数据格之间，0.5dp。 */
+@Composable
+internal fun TrellisVerticalDivider(modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+    val t = LocalTrellisTokens.current
+    Box(
+        modifier
+            .fillMaxHeight()
+            .width(t.hairline)
+            .background(if (color == Color.Unspecified) t.colors.rule else color),
     )
 }
 

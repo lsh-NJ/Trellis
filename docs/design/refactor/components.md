@@ -15,6 +15,8 @@
 判别只有一句话：**它比身后的背景亮吗？** 亮就是 Raised，不亮就是 Flat。
 
 > v3.1（2026-11-27）：块的边界仍旧只靠色阶，**不加环境影**；但可点的小控件要挂一层「接触影」——见 §6。
+>
+> v3.2（2026-11-27）：恢复**发丝线**——卡片外沿 0.5dp `edge`、同层数据格之间 0.5dp `rule`；线是「切出来」不是「画出来」，不用来做层级，也不叠在每一行上——见 §7。
 
 ## 2. 只有三种形状
 
@@ -61,7 +63,7 @@ TrellisSegmented(options, selectedIndex, onSelect)  // 凹槽 Flat 半圆 + 胶�
 | 禁止 | 原因 | 替代 |
 | --- | --- | --- |
 | 手写 `RoundedCornerShape(percent = 50)` / `14.dp` | 每个页面各写一套，早晚不一致 | `trellisRadius(...)` |
-| 任何 `border(...)`（键盘焦点环除外） | 曲线/细线在屏幕上会像素化 | 用色差；凹槽用 `sunken` |
+| 手写 `border(0.5.dp/1.dp, …)` 或自己画分割线 | 每个页面各写一套，宽度/颜色早晚不一致 | 卡片用 `TrellisCardGroup(outlined = true)`；分隔用 `TrellisDivider` / `TrellisVerticalDivider`（§7） |
 | 给内容块加投影 / 环境影 | 卡片靠色阶分家；环境影会让整屏发灰、卡片互相压住 | 只有控件挂接触影、浮层挂浮层影（§6） |
 | 用库里的 `Modifier.shadow(...)` | Compose 的阴影只按 elevation 算，颜色 alpha 会被吃掉 | `trellisContact` / `trellisOverlay` |
 | 功能控件用 `Color.Transparent` 当底 | 会和说明文字长得一样 | Flat 用 `sunken`，Raised 用 `surface` |
@@ -85,7 +87,20 @@ TrellisSegmented(options, selectedIndex, onSelect)  // 凹槽 Flat 半圆 + 胶�
 
 决策证据（B 档，2026-11-27）：[shadow-bench-prototype.png](shadow-bench-prototype.png)（A 现状 / B 接触影 / C 环境影 / D 浮层影 并排）；C 档已被否，内容块不加环境影。
 
-## 7. 谁在守着这些规则
+## 7. 发丝线（v3.2 · 2026-11-27）
+
+用户拍板：把样片的「分割线」加回来，并写进规范。线只做两件事——**把卡面从底上切出来**、**把并排的数据格分开**。
+
+| 用途 | 唯一入口 | 宽度 | 颜色 | 用在哪 | 不许用在哪 |
+| --- | --- | --- | --- | --- | --- |
+| 卡片外沿 | `TrellisCardGroup(outlined = true)` | `tokens.hairline` | `colors.edge` | 内容卡（计划页作为样板先开） | 控件、按钮、chip、浮层 |
+| 横向分隔 | `TrellisDivider()` | `tokens.hairline` | `colors.rule` | 侧栏底栏、同层数据块的上下分界 | 列表每一行之间、卡片头与正文之间（样片没有） |
+| 纵向分隔 | `TrellisVerticalDivider()` | `tokens.hairline` | `colors.rule` | 指标条并排单元格 | 普通列表行、树行 |
+
+宽度只有 `tokens.hairline`：2× 屏正好 1 物理像素（0.5dp），1× 屏回退 1dp——**不要自己写 0.5.dp**。
+线不参与层级：卡片仍然靠「比底亮」分家，控件才用接触影；线色永远是 `edge` / `rule`，不要用 `ink` 或主题强调色画装饰线。
+
+## 8. 谁在守着这些规则
 
 `SurfaceContractTest`（`app/ui/src/jvmTest/.../SurfaceContractTest.kt`）：
 
@@ -95,14 +110,16 @@ TrellisSegmented(options, selectedIndex, onSelect)  // 凹槽 Flat 半圆 + 胶�
 
 改配色或圆角数值时，这三条会先失败——这是故意的。
 
+`HairlineContractTest` 守着 §7：宽度只能来自 `tokens.hairline`，计划页必须用 `outlined` 卡片，页面里不许手写 0.5dp 分割线。
+
 `ShadowContractTest` 守着 §6：接触影/浮层影的参数区间、内容块抬升为 0、Chrome 控件必须挂接触影、深色影必须是纯黑。
 
-## 8. 新增一个组件时的检查表
+## 9. 新增一个组件时的检查表
 
 - [ ] 它是 Raised 还是 Flat？（比背景亮吗）
 - [ ] 它是一行、多行，还是容器？
 - [ ] 有没有用 `trellisRadius` / `trellisFill`，而不是手写数值？
-- [ ] 有没有画出任何线（除焦点环）？
+- [ ] 线是不是只用了 `TrellisCardGroup(outlined)` / `TrellisDivider`？有没有手写 0.5dp 或每行都画线？
 - [ ] 影是不是只用了 `trellisContact`（控件）或 `trellisOverlay`（浮层）？内容块有没有偷偷加环境影？
 - [ ] 内边距够不够（文字离边界 ≥ 16dp）？
 - [ ] 加进 `ComponentGalleryRenderTest` 的样张了吗？
