@@ -46,6 +46,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +70,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -338,14 +340,19 @@ private fun NavBusyDot(active: Boolean = true, modifier: Modifier = Modifier) {
     )
 }
 
-/** 导航图标：同上，两种形态共用。 */
-private fun navIcon(tab: Int): ChromeIcon = when (tab) {
-    TAB_TASKS -> ChromeIcon.Tasks
-    TAB_PLAN -> ChromeIcon.Plan
-    TAB_KNOWLEDGE -> ChromeIcon.Knowledge
-    TAB_CHAT -> ChromeIcon.Chat
-    TAB_ACTIVITY -> ChromeIcon.Activity
-    else -> ChromeIcon.Settings
+/**
+ * 导航图标：线性图标（和设置页同一套语言）。
+ *
+ * 像素方块（[ChromeIcon]）留给品牌块和内容区的「编辑感」；导航是全局骨架，
+ * 用统一粗细的线性图标才不会在选中色块里变成一坨噪点。
+ */
+private fun navIconVector(tab: Int): ImageVector = when (tab) {
+    TAB_TASKS -> NavTasksIcon
+    TAB_PLAN -> NavPlanIcon
+    TAB_KNOWLEDGE -> NavKnowledgeIcon
+    TAB_CHAT -> NavChatIcon
+    TAB_ACTIVITY -> NavActivityIcon
+    else -> KitIcon.Settings.vector()
 }
 
 /** 未读会话数：顶栏与左栏的徽标都读这一个口径。 */
@@ -554,46 +561,36 @@ private fun NavRailItem(runtime: AppRuntime, nav: NavColors, tab: Int) {
     val dark = tokens.colors.bg.luminance() < 0.5f
     // 插件页、诊断页不在导航里：停在那里时点亮「设置」，因为用户是从设置进来的。
     val selected = navIndexOf(runtime.currentTab) == navIndexOf(tab)
-    // A-15：选中态也不写死 —— accent 底上再刷 accent 会看不见，所以「选中底/字」
-    // 由 NavColors 一并给出（accent 形态是 primary/onPrimary，其余是 primaryContainer）。
-    val container = if (selected) nav.selectedContainer else Color.Transparent
-    val content = if (selected) nav.selectedContent else nav.content
+    // 选中态改走「通用组件模板」：accent-weak 底 + 强调色文字/图标，
+    // 不再用实心 accent 底 + 自绘上下高光（那套是 v1 的立体块，v3 已全站去掉）。
+    // 底色的透明度按设计规范：浅色 13%、深色 16%（再低就看不见选中行）。
+    val accent = tokens.colors.accent
+    // navTone 允许导航自身是深底（inverseSurface）：那种底上直接用 accent 字会糊，
+    // 按底色明度把它提亮一档；其余情况就是规范里的 accent 本身。
+    val selectedInk = if (nav.container.luminance() < 0.5f) lerp(accent, Color.White, 0.35f) else accent
+    val container = if (selected) selectedInk.copy(alpha = if (dark) 0.16f else 0.13f) else Color.Transparent
+    val content = if (selected) selectedInk else nav.content
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = tokens.space.m)
-            // A-19：导航项圆角走 token（原来写死 4dp）。
-            .then(
-                if (selected) {
-                    Modifier.trellisRaised(tokens.elevation.pill, RoundedCornerShape(tokens.radius.control))
-                } else {
-                    Modifier
-                },
-            )
-            .clip(RoundedCornerShape(tokens.radius.control))
+            // 形状按组件模板的内容轴：图标 + 标签是两块内容，走 Block（卡片圆角），
+            // 不再写死 control 档。
+            .clip(RoundedCornerShape(trellisRadius(ContentShape.Block, tokens.radius)))
             .background(container)
-            // 选中块同样「主体平面 + 边缘切面」：只在上下各 1.5dp 做出亮/暗边，
-            // 中间一点渐变都不做——整面渐变会把它变成一块曲面。
-            .drawBehind {
-                if (!selected) return@drawBehind
-                val edge = 1.5.dp.toPx()
-                drawRect(
-                    brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.6f), Color.Transparent)),
-                    size = Size(size.width, edge),
-                )
-                drawRect(
-                    brush = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.05f))),
-                    topLeft = Offset(0f, size.height - edge),
-                    size = Size(size.width, edge),
-                )
-            }
             .clickable { runtime.currentTab = tab }
             .padding(vertical = tokens.space.s),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box {
-            ChromeIconGlyph(navIcon(tab), content, Modifier.size(16.dp))
+            // 线性图标（通用模板），不再用像素方块。
+            Icon(
+                imageVector = navIconVector(tab),
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.size(18.dp),
+            )
             // 只有「对话」有未读徽标：管家的晨/夜仪式把话留在了那段会话里（A-14 统一组件）。
             if (tab == TAB_CHAT) {
                 UnreadBadge(

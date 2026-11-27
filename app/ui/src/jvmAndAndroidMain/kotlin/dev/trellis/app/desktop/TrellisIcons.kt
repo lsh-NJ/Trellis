@@ -172,3 +172,86 @@ internal fun KitIcon.vector(): ImageVector = when (this) {
     KitIcon.Done -> Icons.Outlined.Done
     KitIcon.Menu -> Icons.Outlined.Menu
 }
+
+/**
+ * 左栏导航的图标：和组件库（[KitIcon]）同一套**线性**语言，24×24、1.8 描边、圆头圆角。
+ *
+ * 为什么另起一组而不是直接用 KitIcon：material-icons-core 里没有日历/书/气泡这类语义，
+ * 用「房子」代表计划、「信息」代表知识库只会让人猜。像素方块（[ChromeIcon]）留给品牌块和
+ * 内容区的编辑感，导航栏改用线性图标，和设置页的行图标是同一套视觉。
+ */
+internal val NavTasksIcon: ImageVector by lazy {
+    lineIcon("NavTasks") {
+        // 三条「勾 + 横线」：待办清单。
+        moveTo(4.5f, 7f); lineTo(6.6f, 9.1f); lineTo(10f, 5.2f)
+        moveTo(13f, 7.2f); lineTo(19.5f, 7.2f)
+        moveTo(4.5f, 12f); lineTo(6.6f, 14.1f); lineTo(10f, 10.2f)
+        moveTo(13f, 12.2f); lineTo(19.5f, 12.2f)
+        moveTo(4.5f, 17f); lineTo(6.6f, 19.1f); lineTo(10f, 15.2f)
+        moveTo(13f, 17.2f); lineTo(19.5f, 17.2f)
+    }
+}
+
+internal val NavPlanIcon: ImageVector by lazy {
+    lineIcon("NavPlan") {
+        // 日历：外框 + 顶栏 + 两个挂环 + 一个日期点。
+        moveTo(4.5f, 6.5f); lineTo(19.5f, 6.5f); lineTo(19.5f, 19.5f); lineTo(4.5f, 19.5f); close()
+        moveTo(4.5f, 10.5f); lineTo(19.5f, 10.5f)
+        moveTo(8.5f, 4f); lineTo(8.5f, 7.6f)
+        moveTo(15.5f, 4f); lineTo(15.5f, 7.6f)
+        moveTo(8.5f, 14f); lineTo(10.6f, 14f)
+    }
+}
+
+internal val NavKnowledgeIcon: ImageVector by lazy {
+    lineIcon("NavKnowledge") {
+        // 摊开的书：左右两页 + 中缝。
+        moveTo(12f, 7f)
+        curveTo(10f, 5.4f, 7f, 4.8f, 4.5f, 5.2f)
+        lineTo(4.5f, 18.4f)
+        curveTo(7f, 18f, 10f, 18.6f, 12f, 20.2f)
+        curveTo(14f, 18.6f, 17f, 18f, 19.5f, 18.4f)
+        lineTo(19.5f, 5.2f)
+        curveTo(17f, 4.8f, 14f, 5.4f, 12f, 7f)
+        close()
+        moveTo(12f, 7f); lineTo(12f, 20.2f)
+    }
+}
+
+internal val NavChatIcon: ImageVector by lazy {
+    lineIcon("NavChat") {
+        // 对话气泡（左下角小尾巴），不是圆气泡：和全站的方角一致。
+        moveTo(4.5f, 6f); lineTo(19.5f, 6f); lineTo(19.5f, 15.5f); lineTo(10.5f, 15.5f)
+        lineTo(6.5f, 19.5f); lineTo(6.5f, 15.5f); lineTo(4.5f, 15.5f); close()
+    }
+}
+
+internal val NavActivityIcon: ImageVector by lazy {
+    lineIcon("NavActivity") {
+        // 柱状图：一根基线 + 三根高低不同的柱子。
+        moveTo(4.5f, 20f); lineTo(19.5f, 20f)
+        moveTo(7f, 20f); lineTo(7f, 13f)
+        moveTo(12f, 20f); lineTo(12f, 8f)
+        moveTo(17f, 20f); lineTo(17f, 15f)
+    }
+}
+
+/** 线性图标的统一构造：24×24、1.8 描边、圆头圆角、不填充。 */
+private fun lineIcon(name: String, block: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit): ImageVector =
+    ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(
+            fill = null,
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
+            pathBuilder = block,
+        )
+    }.build()
+
