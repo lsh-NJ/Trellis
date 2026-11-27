@@ -120,12 +120,12 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
             )
             ListSidebarSplitter()
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                if (plan == null || snapshot == null || stats == null) {
+                if (snapshot == null || stats == null) {
                     TreePlanEmpty(onCreate = { showCreate = true })
                 } else {
                     val startTimer: (PlanNodeRef, String) -> Unit = { ref, title ->
-                        if (!plan.isArchived) {
-                            if (runtime.openTreeActionTimer(plan.id, ref, title)) {
+                        if (!snapshot.plan.isArchived) {
+                            if (runtime.openTreeActionTimer(snapshot.plan.id, ref, title)) {
                                 // 计划页的计时只走右栏内联卡，不再弹独立计时窗。
                                 runtime.hideTimerWindow()
                                 runtime.startTimer()
@@ -145,7 +145,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                 onSelect = { selected = it },
                                 onStartTimer = startTimer,
                                 onArchive = { archived ->
-                                    scope.launch { runtime.setTreePlanArchived(plan.id, archived) }
+                                    scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
                                 },
                                 onAddTheme = { addKind = TreePlanAddKind.Theme },
                                 onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
@@ -170,7 +170,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                 onQuickLog = { minutes, note ->
                                     scope.launch {
                                         runtime.addTreePlanWorkLog(
-                                            planId = plan.id,
+                                            planId = snapshot.plan.id,
                                             node = effectiveSelected,
                                             minutes = minutes,
                                             source = TreeWorkSource.MANUAL,
@@ -191,7 +191,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                             onSelect = { selected = it },
                             onStartTimer = startTimer,
                             onArchive = { archived ->
-                                scope.launch { runtime.setTreePlanArchived(plan.id, archived) }
+                                scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
                             },
                             onAddTheme = { addKind = TreePlanAddKind.Theme },
                             onAddAction = { addKind = TreePlanAddKind.Action },
@@ -203,7 +203,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                             onQuickLog = { minutes, note ->
                                 scope.launch {
                                     runtime.addTreePlanWorkLog(
-                                        planId = plan.id,
+                                        planId = snapshot.plan.id,
                                         node = effectiveSelected,
                                         minutes = minutes,
                                         source = TreeWorkSource.MANUAL,
@@ -1087,7 +1087,7 @@ private fun TreeTimerCard(
     val paused = attached && !runtime.timerRunning
     val targetTitle = if (attached) treeTarget?.title.orEmpty() else selected?.let { treeNodePath(it, snapshot) }.orEmpty()
     val clock = if (attached) treeClockLabel(runtime.timerElapsedSeconds) else "00:00"
-    var note by remember { mutableStateOf("") }
+    var note by remember(plan.id) { mutableStateOf("") }
 
     TrellisCardGroup {
         Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
