@@ -76,6 +76,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
     var showCreate by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
     var addKind by remember { mutableStateOf<TreePlanAddKind?>(null) }
+    var addParent by remember { mutableStateOf<TreeThemeId?>(null) }
     var showMilestone by remember { mutableStateOf(false) }
     var showWorkLog by remember { mutableStateOf(false) }
     var showDocEditor by remember { mutableStateOf(false) }
@@ -106,7 +107,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
     }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val wide = maxWidth >= 1200.dp
+        val wide = maxWidth >= 1180.dp
         Row(Modifier.fillMaxSize()) {
             TreePlanSidebar(
                 runtime = runtime,
@@ -123,10 +124,14 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                     TreePlanEmpty(onCreate = { showCreate = true })
                 } else {
                     val startTimer: (PlanNodeRef, String) -> Unit = { ref, title ->
-                        if (!plan.isArchived && runtime.openTreeActionTimer(plan.id, ref, title)) {
-                            // 计划页的计时只走右栏内联卡，不再弹独立计时窗。
-                            runtime.hideTimerWindow()
-                            runtime.startTimer()
+                        if (!plan.isArchived) {
+                            if (runtime.openTreeActionTimer(plan.id, ref, title)) {
+                                // 计划页的计时只走右栏内联卡，不再弹独立计时窗。
+                                runtime.hideTimerWindow()
+                                runtime.startTimer()
+                            } else if (runtime.treePlanMessage == null) {
+                                runtime.treePlanMessage = "上一段计时还没结束：先结束并记入，或取消它，再开新的。"
+                            }
                         }
                     }
                     if (wide) {
@@ -143,7 +148,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                     scope.launch { runtime.setTreePlanArchived(plan.id, archived) }
                                 },
                                 onAddTheme = { addKind = TreePlanAddKind.Theme },
-                                onAddAction = { addKind = TreePlanAddKind.Action },
+                                onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
                                 onEditDoc = { showDocEditor = true },
                                 onAddMilestone = { showMilestone = true },
                                 onAddWorkLog = { showWorkLog = true },
@@ -158,7 +163,8 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                 onStartTimer = startTimer,
                                 onEditDoc = { showDocEditor = true },
                                 onAddMilestone = { showMilestone = true },
-                                onAddAction = { addKind = TreePlanAddKind.Action },
+                                onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
+                                onAddActionUnder = { themeId -> addParent = themeId; addKind = TreePlanAddKind.Action },
                                 onAddWorkLog = { showWorkLog = true },
                                 onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
                                 onQuickLog = { minutes, note ->
@@ -192,6 +198,19 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                             onEditDoc = { showDocEditor = true },
                             onAddMilestone = { showMilestone = true },
                             onAddWorkLog = { showWorkLog = true },
+                            compactTimer = true,
+                            onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
+                            onQuickLog = { minutes, note ->
+                                scope.launch {
+                                    runtime.addTreePlanWorkLog(
+                                        planId = plan.id,
+                                        node = effectiveSelected,
+                                        minutes = minutes,
+                                        source = TreeWorkSource.MANUAL,
+                                        note = note.ifBlank { "补记" },
+                                    )
+                                }
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -210,7 +229,8 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
             runtime = runtime,
             snapshot = dialogSnapshot,
             kind = dialogKind,
-            onDismiss = { addKind = null },
+            initialThemeId = addParent,
+            onDismiss = { addKind = null; addParent = null },
         )
     }
     if (showDocEditor && dialogSnapshot != null) {
@@ -286,7 +306,7 @@ private fun TreePlanSidebar(
                 singleLine = true,
                 textStyle = t.type.meta.merge(TextStyle(color = t.colors.ink)),
                 cursorBrush = SolidColor(t.colors.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.weight(1f),
                 decorationBox = { inner ->
                     if (search.isEmpty()) {
                         Text("搜索计划", style = t.type.meta, color = t.colors.ink3)
@@ -294,6 +314,17 @@ private fun TreePlanSidebar(
                     inner()
                 },
             )
+            if (search.isNotEmpty()) {
+                Text(
+                    "×",
+                    style = t.type.control,
+                    color = t.colors.ink3,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(t.radius.pill))
+                        .clickable { onSearch("") }
+                        .padding(horizontal = t.space.xs),
+                )
+            }
         }
         Spacer(Modifier.height(t.space.s))
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -380,7 +411,7 @@ private fun TreePlanSidebarRow(
             .clip(shape)
             .background(if (selected) t.colors.accentSoft.copy(alpha = 0.5f) else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = t.space.s, vertical = t.space.s),
+            .padding(horizontal = t.space.s, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -440,6 +471,9 @@ private fun TreePlanMain(
     onEditDoc: () -> Unit,
     onAddMilestone: () -> Unit,
     onAddWorkLog: () -> Unit,
+    compactTimer: Boolean = false,
+    onStopTimer: (String) -> Unit = {},
+    onQuickLog: (Int, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val t = LocalTrellisTokens.current
@@ -465,6 +499,19 @@ private fun TreePlanMain(
         runtime.treePlanMessage?.let { message ->
             item { TreeMessageBanner(message) { runtime.treePlanMessage = null } }
         }
+        if (compactTimer) {
+            item {
+                TreeTimerCard(
+                    runtime = runtime,
+                    snapshot = snapshot,
+                    selected = selected,
+                    onStartTimer = onStartTimer,
+                    onStopTimer = onStopTimer,
+                    onAddWorkLog = onAddWorkLog,
+                    onQuickLog = onQuickLog,
+                )
+            }
+        }
         item { TreeMetrics(stats = stats, summary = snapshot.summary) }
         item {
             TreeTopicsCard(
@@ -488,6 +535,7 @@ private fun TreePlanMain(
                 logs = stats.logsByRecency,
                 stats = stats,
                 pathOf = { ref -> if (ref == null) "整份计划" else treeNodePath(ref, snapshot) },
+                onSelect = onSelect,
             )
         }
         item {
@@ -699,6 +747,7 @@ private fun TreeTopicsCard(
             TreeRootRow(
                 planTitle = plan.title,
                 stats = stats,
+                childThemeCount = snapshot.themes.count { it.parentId == null },
                 selected = selected?.kind == PlanNodeKind.PLAN,
                 running = runningRef?.kind == PlanNodeKind.PLAN,
                 onClick = { onSelect(PlanNodeRef(PlanNodeKind.PLAN, plan.id.value)) },
@@ -741,6 +790,7 @@ private fun TreeTopicsCard(
 private fun TreeRootRow(
     planTitle: String,
     stats: TreePlanStats,
+    childThemeCount: Int,
     selected: Boolean,
     running: Boolean,
     onClick: () -> Unit,
@@ -776,7 +826,7 @@ private fun TreeRootRow(
             }
             Text(
                 "今天 " + treeTodayMinutes(stats.todayMinutes) + " · 最近 " + treeLastLabel(stats.planLastAtMillis, stats) + " · " +
-                    stats.themeCount + " 个子主题",
+                    childThemeCount + " 个子主题",
                 style = t.type.caption,
                 color = t.colors.ink3,
                 maxLines = 1,
@@ -828,7 +878,7 @@ private fun TreeThemeBranch(
                 },
             )
             .clickable { onSelect(PlanNodeRef(PlanNodeKind.THEME, id)) }
-            .padding(start = t.space.xs + (depth * 18).dp, end = t.space.s, top = t.space.s, bottom = t.space.s),
+            .padding(start = t.space.xs + (depth * 18).dp, end = t.space.s, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TreeCaret(
@@ -936,7 +986,7 @@ private fun TreeActionRow(
                 },
             )
             .clickable(onClick = onClick)
-            .padding(start = t.space.xs + (depth * 18 + 26).dp, end = t.space.s, top = 2.dp, bottom = 2.dp),
+            .padding(start = t.space.xs + (depth * 18 + 26).dp, end = t.space.s, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TreeActionCheck(checked = action.done, enabled = !archived, onClick = onToggle)
@@ -975,6 +1025,7 @@ private fun TreePlanRail(
     onEditDoc: () -> Unit,
     onAddMilestone: () -> Unit,
     onAddAction: () -> Unit,
+    onAddActionUnder: (TreeThemeId?) -> Unit,
     onAddWorkLog: () -> Unit,
     onStopTimer: (String) -> Unit,
     onQuickLog: (Int, String) -> Unit,
@@ -999,6 +1050,7 @@ private fun TreePlanRail(
             runtime = runtime,
             milestones = snapshot.milestones,
             archived = snapshot.plan.isArchived,
+            pathOf = { ref -> ref?.let { treeNodePath(it, snapshot) } },
             onAddMilestone = onAddMilestone,
         )
         TreeDocCard(doc = runtime.treePlanDoc, archived = snapshot.plan.isArchived, onEditDoc = onEditDoc)
@@ -1007,6 +1059,7 @@ private fun TreePlanRail(
             stats = stats,
             selected = selected,
             onAddAction = onAddAction,
+            onAddActionUnder = onAddActionUnder,
             onEditDoc = onEditDoc,
         )
         Text(
@@ -1143,6 +1196,7 @@ private fun TreeMilestoneCard(
     runtime: AppRuntime,
     milestones: List<TreeMilestone>,
     archived: Boolean,
+    pathOf: (PlanNodeRef?) -> String?,
     onAddMilestone: () -> Unit,
 ) {
     val t = LocalTrellisTokens.current
@@ -1173,6 +1227,7 @@ private fun TreeMilestoneCard(
                 sorted.forEach { milestone ->
                     TreeMilestoneRow(
                         milestone = milestone,
+                        nodePath = pathOf(milestone.node),
                         enabled = !archived,
                         onToggle = {
                             scope.launch { runtime.setTreeMilestoneDone(milestone.id, !milestone.done) }
@@ -1185,7 +1240,12 @@ private fun TreeMilestoneCard(
 }
 
 @Composable
-private fun TreeMilestoneRow(milestone: TreeMilestone, enabled: Boolean, onToggle: () -> Unit) {
+private fun TreeMilestoneRow(
+    milestone: TreeMilestone,
+    nodePath: String?,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+) {
     val t = LocalTrellisTokens.current
     Row(
         modifier = Modifier
@@ -1206,9 +1266,16 @@ private fun TreeMilestoneRow(milestone: TreeMilestone, enabled: Boolean, onToggl
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                if (milestone.done) "已标记" else "未设日期 · 不驱动计划状态",
+                when {
+                    nodePath != null && milestone.done -> nodePath + " · 已标记"
+                    nodePath != null -> nodePath
+                    milestone.done -> "已标记 · 不绑定主题"
+                    else -> "未设日期 · 不驱动计划状态"
+                },
                 style = t.type.caption,
                 color = t.colors.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1258,15 +1325,22 @@ private fun TreeAgentCard(
     stats: TreePlanStats,
     selected: PlanNodeRef?,
     onAddAction: () -> Unit,
+    onAddActionUnder: (TreeThemeId?) -> Unit,
     onEditDoc: () -> Unit,
 ) {
     val t = LocalTrellisTokens.current
     val plan = snapshot.plan
     if (plan.isArchived) return
     val selectedPath = selected?.let { treeNodePath(it, snapshot) }.orEmpty()
+    val openTheme = snapshot.themes.firstOrNull { theme ->
+        snapshot.actions.none { it.themeId == theme.id } && snapshot.themes.none { it.parentId == theme.id }
+    }
     val text = when {
         snapshot.plan.goal.isBlank() && snapshot.themes.isEmpty() ->
             "这份计划还没有文档和主题。先写下目标与验收，再让 Agent 依据文档建行动。"
+        openTheme != null ->
+            "「" + treeNodePath(PlanNodeRef(PlanNodeKind.THEME, openTheme.id.value), snapshot) +
+                "」下还没有行动。Agent 只按计划文档建行动，文档改了建议也会变。"
         else ->
             "「" + selectedPath.ifBlank { plan.title } + "」下面还有 " + (snapshot.summary.actionCount - snapshot.summary.doneActionCount) +
                 " 个未完成行动。Agent 只按计划文档建行动，文档改了建议也会变。"
@@ -1287,12 +1361,21 @@ private fun TreeAgentCard(
             Text("ADMIN", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
         }
         Text(text, style = t.type.meta, color = t.colors.ink2)
-        TrellisButton(
-            label = if (snapshot.themes.isEmpty()) "起草计划文档" else "＋ 再添加一个行动",
-            onClick = if (snapshot.themes.isEmpty()) onEditDoc else onAddAction,
-            kind = TrellisButtonKind.Ghost,
-            height = 28.dp,
-        )
+        if (snapshot.themes.isEmpty()) {
+            TrellisButton(
+                label = "起草计划文档",
+                onClick = onEditDoc,
+                kind = TrellisButtonKind.Ghost,
+                height = 28.dp,
+            )
+        } else {
+            TrellisButton(
+                label = if (openTheme != null) "＋ 在「" + openTheme.title + "」下加行动" else "＋ 再添加一个行动",
+                onClick = { onAddActionUnder(openTheme?.id) },
+                kind = TrellisButtonKind.Ghost,
+                height = 28.dp,
+            )
+        }
     }
 }
 
@@ -1305,6 +1388,7 @@ private fun TreeRecentCard(
     logs: List<TreeWorkLog>,
     stats: TreePlanStats,
     pathOf: (PlanNodeRef?) -> String,
+    onSelect: (PlanNodeRef) -> Unit,
 ) {
     val t = LocalTrellisTokens.current
     TrellisCardGroup {
@@ -1326,7 +1410,12 @@ private fun TreeRecentCard(
                 )
             } else {
                 logs.take(8).forEach { log ->
-                    TreeLogRow(log = log, stats = stats, path = pathOf(log.node))
+                    TreeLogRow(
+                        log = log,
+                        stats = stats,
+                        path = pathOf(log.node),
+                        onClick = log.node?.let { ref -> { onSelect(ref) } },
+                    )
                 }
             }
         }
@@ -1334,12 +1423,16 @@ private fun TreeRecentCard(
 }
 
 @Composable
-private fun TreeLogRow(log: TreeWorkLog, stats: TreePlanStats, path: String) {
+private fun TreeLogRow(log: TreeWorkLog, stats: TreePlanStats, path: String, onClick: (() -> Unit)?) {
     val t = LocalTrellisTokens.current
     val date = Instant.ofEpochMilli(log.loggedAt).atZone(stats.zone).toLocalDate()
     val time = Instant.ofEpochMilli(log.loggedAt).atZone(stats.zone).format(DateTimeFormatter.ofPattern("HH:mm"))
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = t.space.xs),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.small))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = t.space.xs, vertical = t.space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.width(64.dp)) {
@@ -1547,121 +1640,6 @@ private fun TreeTimerGlyph(size: Dp, tint: androidx.compose.ui.graphics.Color) {
 // 统计与格式化
 // ---------------------------------------------------------------------------
 
-private data class TreePlanStats(
-    val totalMinutes: Int,
-    val weekMinutes: Int,
-    val todayMinutes: Int,
-    val themeCount: Int,
-    val themeMinutes: Map<String, Int>,
-    val themeToday: Map<String, Int>,
-    val themeDone: Map<String, Int>,
-    val themeTotal: Map<String, Int>,
-    val actionMinutes: Map<String, Int>,
-    val lastAt: Map<String, Long>,
-    val planLastAtMillis: Long?,
-    val logsByRecency: List<TreeWorkLog>,
-    val today: LocalDate,
-    val zone: ZoneId,
-    val weekStartLabel: String,
-    val todayLabel: String,
-    val weekDays: List<LocalDate>,
-    val weekDayMinutes: List<Int>,
-)
-
-private fun computeTreePlanStats(snapshot: TreePlanSnapshot, today: LocalDate, zone: ZoneId): TreePlanStats {
-    val themeById = snapshot.themes.associateBy { it.id.value }
-    val actionById = snapshot.actions.associateBy { it.id.value }
-    val themeMinutes = mutableMapOf<String, Int>()
-    val themeToday = mutableMapOf<String, Int>()
-    val actionMinutes = mutableMapOf<String, Int>()
-    val lastAt = mutableMapOf<String, Long>()
-    var planLast: Long? = null
-    var weekMinutes = 0
-    var todayMinutes = 0
-    val weekStart = today.with(DayOfWeek.MONDAY)
-    val weekDays = (0..6).map { weekStart.plusDays(it.toLong()) }
-    val weekDayMinutes = MutableList(7) { 0 }
-
-    fun themeChain(start: String?): List<String> {
-        val out = mutableListOf<String>()
-        var cur = start
-        var guard = 0
-        while (cur != null && guard < 64) {
-            out += cur
-            cur = themeById[cur]?.parentId?.value
-            guard++
-        }
-        return out
-    }
-
-    snapshot.workLogs.forEach { log ->
-        val date = Instant.ofEpochMilli(log.loggedAt).atZone(zone).toLocalDate()
-        planLast = maxOf(planLast ?: log.loggedAt, log.loggedAt)
-        val index = weekDays.indexOf(date)
-        if (index >= 0) {
-            weekMinutes += log.minutes
-            weekDayMinutes[index] += log.minutes
-        }
-        if (date == today) todayMinutes += log.minutes
-        val ref = log.node
-        val ids: List<String> = when (ref?.kind) {
-            PlanNodeKind.ACTION -> {
-                val themeId = actionById[ref.id]?.themeId?.value
-                listOf(ref.id) + themeChain(themeId)
-            }
-            PlanNodeKind.THEME -> themeChain(ref.id)
-            PlanNodeKind.PLAN, null -> emptyList()
-        }
-        if (ref?.kind == PlanNodeKind.ACTION) {
-            actionMinutes[ref.id] = (actionMinutes[ref.id] ?: 0) + log.minutes
-            lastAt[ref.id] = maxOf(lastAt[ref.id] ?: log.loggedAt, log.loggedAt)
-        }
-        ids.forEach { id ->
-            themeMinutes[id] = (themeMinutes[id] ?: 0) + log.minutes
-            lastAt[id] = maxOf(lastAt[id] ?: log.loggedAt, log.loggedAt)
-            if (date == today) themeToday[id] = (themeToday[id] ?: 0) + log.minutes
-        }
-    }
-
-    val themeDone = mutableMapOf<String, Int>()
-    val themeTotal = mutableMapOf<String, Int>()
-    fun countTheme(id: String): Pair<Int, Int> {
-        var done = snapshot.actions.count { it.themeId?.value == id && it.done }
-        var total = snapshot.actions.count { it.themeId?.value == id }
-        snapshot.themes.filter { it.parentId?.value == id }.forEach { child ->
-            val (childDone, childTotal) = countTheme(child.id.value)
-            done += childDone
-            total += childTotal
-        }
-        themeDone[id] = done
-        themeTotal[id] = total
-        return done to total
-    }
-    snapshot.themes.filter { it.parentId == null }.forEach { countTheme(it.id.value) }
-
-    val logs = snapshot.workLogs.sortedByDescending { it.loggedAt }
-    return TreePlanStats(
-        totalMinutes = snapshot.summary.loggedMinutes,
-        weekMinutes = weekMinutes,
-        todayMinutes = todayMinutes,
-        themeCount = snapshot.summary.themeCount,
-        themeMinutes = themeMinutes,
-        themeToday = themeToday,
-        themeDone = themeDone,
-        themeTotal = themeTotal,
-        actionMinutes = actionMinutes,
-        lastAt = lastAt,
-        planLastAtMillis = planLast,
-        logsByRecency = logs,
-        today = today,
-        zone = zone,
-        weekStartLabel = (today.with(DayOfWeek.MONDAY).monthValue).toString() + "/" + today.with(DayOfWeek.MONDAY).dayOfMonth,
-        todayLabel = (today.monthValue).toString() + "/" + today.dayOfMonth + " " + treeWeekdayName(today),
-        weekDays = weekDays,
-        weekDayMinutes = weekDayMinutes,
-    )
-}
-
 private fun treeNodeExists(ref: PlanNodeRef, snapshot: TreePlanSnapshot?): Boolean {
     if (snapshot == null) return false
     return when (ref.kind) {
@@ -1746,4 +1724,4 @@ private fun treeWeekdayLabel(date: LocalDate): String = when (date.dayOfWeek) {
     DayOfWeek.SUNDAY -> "日"
 }
 
-private fun treeWeekdayName(date: LocalDate): String = "周" + treeWeekdayLabel(date)
+internal fun treeWeekdayName(date: LocalDate): String = "周" + treeWeekdayLabel(date)

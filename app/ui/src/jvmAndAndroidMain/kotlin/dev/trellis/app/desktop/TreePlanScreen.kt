@@ -293,11 +293,12 @@ internal fun TreePlanNodeDialog(
     runtime: AppRuntime,
     snapshot: TreePlanSnapshot,
     kind: TreePlanAddKind,
+    initialThemeId: TreeThemeId? = null,
     onDismiss: () -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     var title by remember { mutableStateOf("") }
-    var currentThemeId by remember { mutableStateOf<TreeThemeId?>(null) }
+    var currentThemeId by remember { mutableStateOf(initialThemeId) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()

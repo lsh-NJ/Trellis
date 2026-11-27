@@ -184,3 +184,23 @@
 - 备注：计时结束的备注会写进工作记录；补记备注会写进补记记录。
 - 结束回执：页头横幅 4 秒自动收起（成功/失败都有）。
 - 测试：新增 pauseDoesNotCountAndStopKeepsNote；TreePlanRenderTest 增加计时中场景截图 plan-tree-timer.png。
+
+### 8.5 Phase 3 · 树与左栏密度（已完成）
+
+- 主题/行动行距收紧，根节点「N 个子主题」只数顶层，不再把嵌套主题算进去。
+- 行动分组提示补「可勾完成；不影响计划」；最近投入的每一行可点击回到对应节点。
+- 左栏搜索加清除按钮；计划行的时间/完成比/归档态保持一致。
+- 派生统计抽成 TreePlanStats.kt 纯函数，新增 TreePlanStatsTest（节点冒泡、今天/本周分桶、最近时间、递归完成比）。
+
+### 8.6 Phase 4 · 右栏与浮层（已完成）
+
+- 里程碑行显示绑定节点路径；勾选/未勾选/不绑定主题三种状态文案分开。
+- Agent 建议会找第一个「没有行动、也没有子主题」的叶子主题，按钮直接把新建行动对话框的父级设到该主题（TreePlanNodeDialog 支持 initialThemeId）。
+- 计划文档/里程碑/新建节点的浮层仍走 M3 AlertDialog，内容与返回语义不变。
+
+### 8.7 Phase 5 · 响应式 / 深色 / 细节（已完成）
+
+- 宽窗阈值改为 1180dp；窄窗自动收右栏，并把计时卡提到主列顶部，保证计时入口不消失。
+- 深色渲染通过：右栏卡、树行、计时卡、标签在深色底上都能读（plan-tree-dark.png）。
+- 窄窗 1100dp 渲染通过（plan-tree-narrow.png）。
+- 回归：全量 :app:ui:jvmTest 绿；TreePlanRuntimeTest / TreePlanStatsTest / TreePlanRenderTest 覆盖计时、统计、三种视口。

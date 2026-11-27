@@ -9,6 +9,7 @@ import dev.trellis.domain.plan.tree.TreeWorkSource
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
@@ -23,12 +24,18 @@ class TreePlanRenderTest {
     private fun tempHome(): File =
         Files.createTempDirectory("trellis-plan-tree-render").toFile().apply { deleteOnExit() }
 
-    private fun render(runtime: AppRuntime, fileName: String, height: Int = 1800): ByteArray {
-        val scene = ImageComposeScene(width = 2880, height = height, density = Density(2f)) {
+    private fun render(
+        runtime: AppRuntime,
+        fileName: String,
+        height: Int = 1800,
+        width: Int = 2880,
+        dark: Boolean = false,
+    ): ByteArray {
+        val scene = ImageComposeScene(width = width, height = height, density = Density(2f)) {
             AppTheme(
                 prefs = runtime.uiPrefs,
-                themeScheme = runtime.themeScheme(false),
-                dark = false,
+                themeScheme = runtime.themeScheme(dark),
+                dark = dark,
                 chrome = runtime.chromeStyle(),
                 extra = runtime.extraColors(false),
             ) {
@@ -56,6 +63,8 @@ class TreePlanRenderTest {
             val planId = requireNotNull(runtime.createTreePlan("操作系统", "把进程、内存和调度吃透"))
             val theme = runtime.treePlanService.createTheme(planId, null, "进程与调度")
             val child = runtime.treePlanService.createTheme(planId, theme.id, "调度策略")
+            runtime.treePlanService.createTheme(planId, null, "内存管理")
+            runtime.treePlanService.createTheme(planId, null, "文件系统")
             runtime.treePlanService.createAction(planId, child.id, "读 CFS 调度器")
             runtime.treePlanService.createAction(planId, theme.id, "整理进程状态笔记")
             val done = runtime.treePlanService.createAction(planId, null, "画一张进程状态图")
@@ -63,7 +72,21 @@ class TreePlanRenderTest {
             runtime.saveTreePlanDoc("# 目标\n\n- 理解进程状态与调度\n- 能独立解释 CFS 的基本思路\n\n## 验收\n\n- 画出一张状态图\n- 写一篇调度笔记")
             val milestone = requireNotNull(runtime.createTreeMilestone(planId, "能独立解释 CFS 调度"))
             runtime.setTreeMilestoneDone(milestone, true)
-            runtime.addTreePlanWorkLog(planId, null, 35, TreeWorkSource.MANUAL, "补记：读完调度章节")
+            runtime.createTreeMilestone(planId, "能把进程状态图讲清")
+            runtime.addTreePlanWorkLog(
+                planId,
+                PlanNodeRef(PlanNodeKind.THEME, theme.id.value),
+                50,
+                TreeWorkSource.MANUAL,
+                "补记：读完调度章节",
+            )
+            runtime.addTreePlanWorkLog(
+                planId,
+                PlanNodeRef(PlanNodeKind.ACTION, done.id.value),
+                25,
+                TreeWorkSource.MANUAL,
+                "状态图草稿",
+            )
             val archivedId = requireNotNull(runtime.createTreePlan("已归档的旧计划"))
             runtime.setTreePlanArchived(archivedId, true)
             runtime.selectTreePlan(planId)
@@ -71,7 +94,7 @@ class TreePlanRenderTest {
 
             render(runtime, "build/ui-shot-plan-tree-skeleton.png")
             render(runtime, "build/ui-shot-plan-tree-details.png", height = 3200)
-            assertTrue(runtime.treePlanSnapshot?.summary?.themeCount == 2, "测试数据没进快照")
+            assertTrue(runtime.treePlanSnapshot?.summary?.themeCount == 4, "测试数据没进快照")
             assertTrue(runtime.treePlanAll.size == 2, "应有一个进行中 + 一个归档计划")
         } finally {
             runtime.shutdown()
@@ -97,6 +120,42 @@ class TreePlanRenderTest {
             render(runtime, "build/ui-shot-plan-tree-timer.png")
             assertTrue(runtime.treeTimerTarget != null)
             runtime.stopTimerAndLog("渲染计时")
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun rendersDarkTreePlan(): Unit = runBlocking {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))
+        try {
+            val planId = requireNotNull(runtime.createTreePlan("操作系统", "把进程、内存和调度吃透"))
+            val theme = runtime.treePlanService.createTheme(planId, null, "进程与调度")
+            runtime.treePlanService.createTheme(planId, theme.id, "调度策略")
+            runtime.treePlanService.createAction(planId, theme.id, "整理进程状态笔记")
+            runtime.saveTreePlanDoc("# 目标\n\n- 理解进程状态与调度")
+            runtime.createTreeMilestone(planId, "能独立解释 CFS 调度")
+            runtime.selectTreePlan(planId)
+            runtime.currentTab = TAB_PLAN
+            render(runtime, "build/ui-shot-plan-tree-dark.png", dark = true)
+            assertNotNull(runtime.treePlanSnapshot)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun rendersNarrowTreePlan(): Unit = runBlocking {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))
+        try {
+            val planId = requireNotNull(runtime.createTreePlan("操作系统"))
+            runtime.treePlanService.createTheme(planId, null, "进程与调度")
+            runtime.selectTreePlan(planId)
+            runtime.currentTab = TAB_PLAN
+            render(runtime, "build/ui-shot-plan-tree-narrow.png", width = 2200)
+            assertNotNull(runtime.treePlanSnapshot)
         } finally {
             runtime.shutdown()
         }
