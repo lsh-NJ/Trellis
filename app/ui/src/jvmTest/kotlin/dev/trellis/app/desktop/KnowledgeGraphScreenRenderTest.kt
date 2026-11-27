@@ -208,8 +208,9 @@ class KnowledgeGraphScreenRenderTest {
         }
         scene.render()
         val pressed = PointerButtons(isPrimaryPressed = true)
-        // density=2：左栏 ListSidebar 里「笔记/概念/网络」tab 行（标题 + 搜索框下面那一行）。
-        val tabCenter = Offset(88f, 270f)
+        // 1400×900 像素、density=2：左栏卡从 12dp 外缝开始，搜索框下面就是「笔记 / 网络」分段。
+        // 坐标按当前样张量：笔记选项中心约 (107, 340)。
+        val tabCenter = Offset(107f, 364f)
         scene.sendPointerEvent(PointerEventType.Press, tabCenter, type = PointerType.Mouse, buttons = pressed)
         scene.render()
         scene.sendPointerEvent(PointerEventType.Release, tabCenter, type = PointerType.Mouse)

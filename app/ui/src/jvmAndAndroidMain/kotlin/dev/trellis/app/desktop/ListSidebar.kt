@@ -128,7 +128,18 @@ internal fun ListSidebar(
                 )
             }
         } else {
-            Spacer(Modifier.height(tokens.space.s))
+            // 没有轻量动作的页面（网络 / 计划文档）也占同高一行：
+            // 否则搜索框和 tab 会比「笔记 / 对话」页高约 20dp，切页时视觉跳动。
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
+                )
+            }
         }
         content()
     }

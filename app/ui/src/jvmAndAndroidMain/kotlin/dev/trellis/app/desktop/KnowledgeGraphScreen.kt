@@ -424,7 +424,7 @@ internal fun KnowledgeGraphView(
     Column(modifier = modifier.fillMaxSize()) {
         // 页头动作和笔记/概念页一样：右对齐的小 chip，不另起一套工具条。
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -440,6 +440,9 @@ internal fun KnowledgeGraphView(
                 onNewVirtualNode = { addVirtualNode() },
             )
         }
+
+        // 与笔记页同一垂直起点：页头下 12dp，再进左栏卡的 12dp 内缝。
+        Spacer(Modifier.height(12.dp))
 
         Row(Modifier.weight(1f).fillMaxWidth()) {
             // 左栏与笔记/概念页共用 ListSidebar（同一宽度、同一套行样式与收起行为）。
@@ -457,6 +460,17 @@ internal fun KnowledgeGraphView(
                 }
             } else {
                 ListSidebar(
+                    modifier = Modifier
+                        .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+                        .clip(RoundedCornerShape(LocalTrellisTokens.current.radius.card))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(
+                                    LocalTrellisTokens.current.colors.panelTop,
+                                    LocalTrellisTokens.current.colors.panelBottom,
+                                ),
+                            ),
+                        ),
                     title = "网络",
                     count = graph.stats.conceptCount,
                     actionLabel = "",
