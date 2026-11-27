@@ -365,9 +365,10 @@ private fun ChatSessionList(
             .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
             .clip(RoundedCornerShape(tokens.radius.card))
             .background(Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom))),
+        kicker = "CHATS",
         title = "会话",
         count = filtered.size,
-        actionLabel = "新对话",
+        actionIcon = "＋",
         onAction = { runtime.newChat() },
         actionEnabled = !runtime.chatBusy,
         // 窄窗里列表是用户手动展开的：给一个明确的收起入口，别只靠再点细条。

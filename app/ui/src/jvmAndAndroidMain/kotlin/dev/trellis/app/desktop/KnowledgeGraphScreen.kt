@@ -471,6 +471,7 @@ internal fun KnowledgeGraphView(
                                 ),
                             ),
                         ),
+                    kicker = "NETWORK",
                     title = "网络",
                     count = graph.stats.conceptCount,
                     actionLabel = "",

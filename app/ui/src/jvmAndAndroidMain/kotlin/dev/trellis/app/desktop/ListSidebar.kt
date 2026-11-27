@@ -64,11 +64,13 @@ internal object ListSidebarState {
 @Composable
 internal fun ListSidebar(
     title: String,
-    count: Int,
-    actionLabel: String,
-    onAction: (() -> Unit)?,
+    count: Int = 0,
+    actionLabel: String = "",
+    onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     actionEnabled: Boolean = true,
+    kicker: String? = null,
+    actionIcon: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -77,71 +79,81 @@ internal fun ListSidebar(
         modifier = modifier
             .width(ListSidebarState.width)
             .fillMaxHeight()
-            // A-27：侧栏内边距走阶梯（14/10 → 12/8），与页面 16 的外留白区分开。
             .padding(start = tokens.space.m, end = tokens.space.s),
     ) {
-        // 表头拆两行：第一行「标题 + 计数 + 尾部动作（收起等）」，第二行放轻量动作。
-        // 以前 5 个控件挤一行，220dp 最小宽度下「标题 / 新建 / 导入 / 收起」互相压（评审 D-22）。
-        // 标题不再用等宽字体：中文会回退系统字体，和数字混排时字宽/字重不一致（评审 A-11）。
+        // 表头与计划页同一套：kicker + 大标题 + 计数，动作收成右上角一个方形小按钮。
+        // 不再有第二条「新建笔记」动作行——它会把搜索框往下顶 20dp，三页切起来高度不齐。
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Spacer(Modifier.width(tokens.space.s))
-            Text(
-                count.toString(),
-                style = LocalTrellisTokens.current.type.meta,
-                color = LocalTrellisTokens.current.colors.ink3,
-            )
-            Spacer(Modifier.weight(1f))
-            if (trailing != null) {
-                trailing()
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                if (kicker != null) {
+                    Text(
+                        kicker,
+                        style = tokens.type.caption,
+                        color = tokens.colors.ink3,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title,
+                        style = tokens.type.title,
+                        color = tokens.colors.ink,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (count > 0) {
+                        Spacer(Modifier.width(tokens.space.s))
+                        Text(
+                            count.toString(),
+                            style = tokens.type.meta,
+                            color = tokens.colors.ink3,
+                        )
+                    }
+                }
+            }
+            trailing?.invoke()
+            if (onAction != null) {
+                Spacer(Modifier.width(tokens.space.s))
+                if (actionIcon != null) {
+                    ListSidebarIconButton(actionIcon, enabled = actionEnabled, onClick = onAction)
+                } else {
+                    Text(
+                        actionLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (actionEnabled) MaterialTheme.colorScheme.primary else tokens.colors.ink3,
+                        modifier = Modifier
+                            .clip(ControlShape)
+                            .clickable(enabled = actionEnabled, onClick = onAction)
+                            .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
+                    )
+                }
             }
         }
-        if (onAction != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    actionLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (actionEnabled) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        LocalTrellisTokens.current.colors.ink3
-                    },
-                    modifier = Modifier
-                        .clip(ControlShape)
-                        .clickable(enabled = actionEnabled, onClick = onAction)
-                        // A-27：8/6 → 8/4（4 的倍数阶梯）。
-                        .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
-                )
-            }
-        } else {
-            // 没有轻量动作的页面（网络 / 计划文档）也占同高一行：
-            // 否则搜索框和 tab 会比「笔记 / 对话」页高约 20dp，切页时视觉跳动。
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "",
-                    style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
-                )
-            }
-        }
+        Spacer(Modifier.height(tokens.space.s))
         content()
+    }
+}
+
+@Composable
+private fun ListSidebarIconButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    val shape = RoundedCornerShape(tokens.radius.small)
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 28.dp, minHeight = 28.dp)
+            .trellisContact(shape)
+            .clip(shape)
+            .background(tokens.colors.surface)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = tokens.type.meta, color = tokens.colors.ink2)
     }
 }
 

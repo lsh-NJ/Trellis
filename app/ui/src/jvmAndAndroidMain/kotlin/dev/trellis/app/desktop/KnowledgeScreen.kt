@@ -1,6 +1,11 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,11 +41,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.key.Key
@@ -358,6 +366,8 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
     // 提示条上的可选动作（评审 D-23：导入/导出成功后「在文件夹中显示」）。
     // 和 message 绑定：换了一条提示，旧动作自动失效（见下面的 LaunchedEffect）。
     var noticeAction by remember { mutableStateOf<KnowledgeNoticeAction?>(null) }
+    // 编辑卡右上角的工具栏：默认收成「≡」，悬停/点开才铺开。
+    var noteToolbarPinned by remember { mutableStateOf(false) }
     // 页头「格式」面板的命令通道（评审 D-07/D-13）：面板点命令 → 编辑器在光标处执行。
     // 段落式（WebView）没有「从宿主插入」的桥，先声明不支持，挂上单文本编辑器后由它改成 true。
     val formatBridge = remember(webviewActive) {
@@ -1197,11 +1207,12 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             // 页头固定：主操作（AI 整理/格式/目录）、文件操作（导入…/导出…）、更多（⋯）三组。
             // 标题和正文一起滚，所以这些按钮不能跟着正文跑。
             // 页面本身已经贴边（AppScreen 对 flush 页不再套 20dp），页头自己留 20dp。
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
+            val noteToolbarRow: @Composable () -> Unit = {
+                Row(
+                    Modifier,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
                 if (tab == KnowledgeTab.Notes) {
                     // 没有选中笔记时，依赖正文的动作 chip 一律禁用并在悬停时说明原因（评审 D-25），
                     // 不再「看起来能点、点了静默无效」。
@@ -1301,16 +1312,6 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                     }
                 }
             }
-
-            // 「格式」面板（评审 D-07）：内联在页头下方，不用浮层——段落式编辑器是重量级
-            // SwingPanel，Compose 浮层会被它盖住；内联面板两种编辑器都能看到。
-            if (formatOpen && tab == KnowledgeTab.Notes) {
-                Spacer(Modifier.height(8.dp))
-                MarkdownFormatPanel(
-                    bridge = formatBridge,
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    onClose = { formatOpen = false },
-                )
             }
 
             // 保存失败的可见选择：不用系统 Dialog，就在页面里给它一条错误色状态条 +
@@ -1395,9 +1396,10 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 .background(
                                     Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
                                 ),
+                            kicker = "NOTES",
                             title = "笔记",
                             count = filteredNotes.size,
-                            actionLabel = "新建笔记",
+                            actionIcon = "＋",
                             onAction = { createNote() },
                             trailing = {
                                 // 评审 D-23：导入已挪到页头，和「导出…」成对；左栏这里只留收起。
@@ -1489,6 +1491,40 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 // 内边距：标题不再贴顶，正文不再贴边（C19）。
                                 .padding(start = 26.dp, end = 26.dp, top = 24.dp, bottom = 14.dp),
                         ) {
+                            val toolbarInteraction = remember { MutableInteractionSource() }
+                            val toolbarHovered by toolbarInteraction.collectIsHoveredAsState()
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .hoverable(toolbarInteraction)
+                                    .padding(bottom = 8.dp),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                if (noteToolbarPinned || toolbarHovered) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        NoteToolbarToggle(
+                                            active = noteToolbarPinned,
+                                            onClick = { noteToolbarPinned = !noteToolbarPinned },
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        noteToolbarRow()
+                                    }
+                                } else {
+                                    NoteToolbarToggle(
+                                        active = false,
+                                        onClick = { noteToolbarPinned = true },
+                                    )
+                                }
+                            }
+                            if (formatOpen) {
+                                Spacer(Modifier.height(8.dp))
+                                MarkdownFormatPanel(
+                                    bridge = formatBridge,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClose = { formatOpen = false },
+                                )
+                                Spacer(Modifier.height(8.dp))
+                            }
                             // 段落式（WebView）自己滚动，所以要「顶天立地」：标题下留一点、底栏上留一点，
                             // 高度吃满剩余空间；Compose 单文本框则跟着整页滚（需求：标题跟着正文走）。
                             val pageScroll = rememberScrollState()
@@ -1969,6 +2005,37 @@ private fun KnowledgeEmptyState(onCreate: () -> Unit) {
             )
             Spacer(Modifier.height(6.dp))
             ChromeButton(label = "新建第一篇笔记", onClick = onCreate, filled = false)
+        }
+    }
+}
+
+
+/** 编辑卡工具栏的折叠把手：三横线，悬停/点击展开。 */
+@Composable
+private fun NoteToolbarToggle(active: Boolean, onClick: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    val shape = RoundedCornerShape(tokens.radius.small)
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .trellisContact(shape)
+            .clip(shape)
+            .background(if (active) tokens.colors.accentSoft.copy(alpha = 0.55f) else tokens.colors.surface)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(12.dp)) {
+            val stroke = 1.4.dp.toPx()
+            for (i in 0..2) {
+                val y = size.height * (0.2f + i * 0.3f)
+                drawLine(
+                    color = tokens.colors.ink2,
+                    start = Offset(size.width * 0.12f, y),
+                    end = Offset(size.width * 0.88f, y),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+            }
         }
     }
 }

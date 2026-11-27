@@ -278,23 +278,17 @@ private fun TreePlanSidebar(
             s.plan.title.contains(search, ignoreCase = true) ||
             s.plan.goal.contains(search, ignoreCase = true)
 
-    Column(
+    ListSidebar(
         modifier = Modifier
-            .width(ListSidebarState.width)
-            .fillMaxHeight()
             .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
             .clip(RoundedCornerShape(t.radius.card))
-            .background(Brush.verticalGradient(listOf(t.colors.panelTop, t.colors.panelBottom)))
-            .padding(horizontal = t.space.m, vertical = t.space.m),
+            .background(Brush.verticalGradient(listOf(t.colors.panelTop, t.colors.panelBottom))),
+        kicker = "PLANS",
+        title = "学习计划",
+        count = 0,
+        actionIcon = "＋",
+        onAction = onCreate,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("PLANS", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
-                Text("学习计划", style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
-            }
-            TreeIconChip(label = "＋", onClick = onCreate, size = 28.dp)
-        }
-        Spacer(Modifier.height(t.space.s))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
