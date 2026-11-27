@@ -218,7 +218,7 @@ fun ChatScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
 
     val narrowChat = containerWidthDp < 1024f
     val planPanelWidth = if (narrowChat) 220.dp else 296.dp
-    val conversationPadding = 12.dp
+    val conversationPadding = 28.dp
 
     // 右栏是否占位决定对话区要不要留右边距（不留时正文直接贴到窗口右边界）。
     val planSidebarVisible = planOpen && planLine != null && planLine.plan.isNotEmpty()
@@ -367,7 +367,7 @@ private fun ChatSessionList(
     ListSidebar(
         // 与知识库同一套外壳：12dp 外缝 + 同圆角，左栏是一块抬起的卡。
         modifier = Modifier
-            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
             .clip(RoundedCornerShape(tokens.radius.card))
             .background(Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom))),
         kicker = "CHATS",

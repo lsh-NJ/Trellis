@@ -280,7 +280,7 @@ private fun TreePlanSidebar(
 
     ListSidebar(
         modifier = Modifier
-            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
             .clip(RoundedCornerShape(t.radius.card))
             .background(Brush.verticalGradient(listOf(t.colors.panelTop, t.colors.panelBottom))),
         kicker = "PLANS",
@@ -474,7 +474,7 @@ private fun TreePlanMain(
 
     LazyColumn(
         modifier = modifier.fillMaxHeight(),
-        contentPadding = PaddingValues(start = t.space.xl, end = t.space.xl, top = t.space.l, bottom = t.space.xl),
+        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = t.space.l, bottom = t.space.xl),
         verticalArrangement = Arrangement.spacedBy(t.space.l),
     ) {
         item {

@@ -1390,7 +1390,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                         // 左栏与正文卡同一套外壳：同样的上下缝、同样的圆角，三栏等高。
                         ListSidebar(
                             modifier = Modifier
-                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+                                .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
                                 .clip(RoundedCornerShape(tokens.radius.card))
                                 // 背景块：主题底 → 稍亮的淡渐变，把纯白留给功能组件。
                                 .background(
@@ -1478,11 +1478,11 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 // 编辑面是一块**抬起的卡**：正文不再直接铺在页面底上（C5）。
                                 // 外边距负责和页面底拉开，内边距负责正文与卡边拉开。
                                 .padding(
-                                    start = 12.dp,
+                                    start = 28.dp,
                                     top = 12.dp,
                                     bottom = 12.dp,
                                     // 卡面与右栏之间也留一道缝：贴着看不见卡的边。
-                                    end = 12.dp,
+                                    end = 28.dp,
                                 )
                                 .clip(RoundedCornerShape(tokens.radius.card))
                                 .background(
@@ -1665,7 +1665,7 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                                 Modifier.width(if (narrowRail) 240.dp else MarkdownSidebarState.width)
                                     .fillMaxHeight()
                                     // 右栏也是抬起的卡：与左栏、正文卡同一套缝与圆角。
-                                    .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)
+                                    .padding(top = 12.dp, bottom = 12.dp, end = 28.dp)
                                     .clip(RoundedCornerShape(tokens.radius.card))
                                     .background(
                                         Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
