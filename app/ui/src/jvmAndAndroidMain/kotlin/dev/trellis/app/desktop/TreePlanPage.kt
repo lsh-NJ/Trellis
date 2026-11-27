@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -281,7 +282,10 @@ private fun TreePlanSidebar(
         modifier = Modifier
             .width(ListSidebarState.width)
             .fillMaxHeight()
-            .padding(start = t.space.m, end = t.space.s, top = t.space.s),
+            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+            .clip(RoundedCornerShape(t.radius.card))
+            .background(Brush.verticalGradient(listOf(t.colors.panelTop, t.colors.panelBottom)))
+            .padding(horizontal = t.space.m, vertical = t.space.m),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -361,13 +365,6 @@ private fun TreePlanSidebar(
                 }
             }
         }
-        TrellisDivider(Modifier.padding(top = t.space.s))
-        Text(
-            "共 " + runtime.treePlanAll.size + " 份计划 · 计划不设完成状态",
-            style = t.type.caption,
-            color = t.colors.ink3,
-            modifier = Modifier.padding(horizontal = t.space.s, vertical = t.space.s),
-        )
     }
 }
 

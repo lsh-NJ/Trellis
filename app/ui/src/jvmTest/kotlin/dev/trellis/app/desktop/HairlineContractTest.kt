@@ -43,7 +43,7 @@ class HairlineContractTest {
         val page = source("TreePlanPage.kt")
         assertTrue("TrellisCardGroup(outlined = true)" in page, "计划页作为样板必须启用卡片外沿")
         assertTrue("TrellisVerticalDivider(" in page, "指标条必须用纵向分隔线")
-        assertTrue("TrellisDivider(" in page, "侧栏底栏必须用横向分隔线")
+        // 横向分隔线（TrellisDivider）仍由 Kit 提供；计划页当前没有需要它的位置（底栏文案已删）。
         // 不许页面自己写 0.5dp 当线；也不许用 1dp 画假分割线。
         assertTrue("height(0.5.dp)" !in page, "页面里不许手写 0.5dp 线")
         assertTrue("width(0.5.dp)" !in page, "页面里不许手写 0.5dp 线")

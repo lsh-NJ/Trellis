@@ -211,3 +211,5 @@
 - 入口：TrellisCardGroup(outlined = true)（外沿 colors.edge）、TrellisDivider / TrellisVerticalDivider（分隔 colors.rule），宽度只取 tokens.hairline。
 - 计划页：所有内容卡开启 outlined；指标条 4 格之间加纵向分隔；左栏底栏加横向分隔。
 - 样张：component-gallery.png 增补「发丝线（v3.2）」段；plan-tree-*.png 已重渲染。
+
+- 补充：计划页左栏改成与对话/知识库一致的「抬起的卡」底（panelTop→panelBottom 竖向渐变、12dp 外缝、卡片圆角），底栏统计文案删除。
