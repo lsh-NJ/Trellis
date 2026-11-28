@@ -21,7 +21,8 @@
 | [`steward.md`](steward.md) | **管家会话**：置顶常驻会话 + 晨/夜仪式（幂等、合并规则、模板兜底、跨平台桌面通知）+ 记忆（append-only jsonl + 每日摘要，先不做语义检索）+ 建议卡（模板生成改动 → 一键采纳/调整/先这样，采纳直接调后端命令）；含数据目录、设置页、代码地图与测试 | 实现记录（2026-11-03，P1） | 改管家/晨夜消息/通知/建议卡前；讨论「主动 AI 反馈」时 |
 | [`../tools/exams/README.md`](../tools/exams/README.md) | **练习题库抓取/OCR/种子管线**：上游 NJUPT-Free-Exams 结构（2.6GB，不整克隆）、按需下载（`fetch.py`）、PDF 文本抽取/扫描件 OCR（`extract_pdfs.py` + `pdf_extract.swift`）、种子 JSONL 格式与 505 题/5 学科现状、加学科步骤、已知限制 | 实现记录（2026-11-07） | 改题库数据/加学科/抓新题前 |
 | [`conversation-redesign.md`](conversation-redesign.md) | 会话页五层信息、三态、三动作、撤销语义 | 实现记录（2026-10-24） | 改会话页 UI / 理解「过程与结论分离」 |
-| [`roadmap.md`](roadmap.md) | 已知缺口与优先级（能力面、视觉、插件市场、端） | 活文档 | 动手前先查有没有人记过这个坑 |
+| [`known-gaps.md`](known-gaps.md) | **唯一缺口台账**：按分类逐条记今天仍存在的缺口，每条含现状、产生背景、保留/存在原因、证据；不含已修项 | 活文档（2026-11-26） | 动手前先查有没有人记过；判断某个功能到底缺不缺 |
+| [`roadmap.md`](roadmap.md) | 历史待办、排期节奏与 `G-xx` 编号（状态以 `known-gaps.md` 为准） | 历史 + 活文档 | 查历史决策、编号与优先级讨论 |
 | [`eval-prompts.md`](eval-prompts.md) | 验收题库（送检用，与提示词里的示例互为镜像） | 活文档（测试配套） | 调提示词后自测、验收 AI 能力 |
 | [`plugin-host-actions.md`](plugin-host-actions.md) | **插件可用的宿主动作**：脚本/DSL 怎么用 `action` + `args` 点名宿主动作、capability 门、动作目录（`openKnowledgeNote` / `openPage` / `writeKnowledgeNote` / `notify` / `startFocusTimer` / 任务类）、**缺口协议**（先组合通用动作，一整类需求反复出现才新增动作） | 活文档 | 写需要动宿主数据的插件 / 判断某交互该组合还是该新增能力 |
 | [`examples/bento-style.md`](examples/bento-style.md) | 样片「Bento / BENTO SHIFT」怎么拆成三层落进 Trellis | 实现记录 | 做主题/看板类插件、理解「样式/数据/外壳」边界 |
@@ -74,6 +75,7 @@
 - **要决定「奖励/连续天数/主动性/推送/定价」**：`research/learning.md` + `research/product.md`（证据在前，别凭直觉）。
 - **要选依赖或碰本地数据/隐私**：`research/tech.md`（记忆框架、sqlite-vec、embedding、GraphRAG 的取舍与来源）。
 - **要发布**：`research/plugin-hotplug/04-app-update-policy.md` + 主文档 §6「热更新两层」。
+- **动手改任何东西前**：`known-gaps.md`（今天还缺什么、为什么还缺）→ `roadmap.md`（历史与节奏、`G-xx` 编号）。
 
 ## 维护约定
 

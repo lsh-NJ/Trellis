@@ -222,7 +222,7 @@ Set-Location C:\Users\breakM\Desktop\work\Trellis
 - 插件间只通过 `ctx.services` 接口通信，不许互 import；
 - 卸载 = 停插件 → 注销贡献 → 目录进回收站；**UI 层只接受数据**，不接受第三方 Composable。
 
-未完成的路线（`docs/roadmap.md`）：原子更新管线 + 快照回滚、数据绑定刷新、插件市场、iOS/Android 落地、`slot.row.trailing` 因缺少行上下文故意不接。
+未完成的路线（见 `docs/known-gaps.md`）：原子更新管线 + 快照回滚、数据绑定刷新、插件市场、iOS 落地、`slot.row.trailing` 因缺少行上下文故意不接。
 
 ---
 
@@ -300,7 +300,7 @@ ChatScreen ──> AppRuntime.sendChat()
 
 - `docs/kernel-design.md` — 内核设计（85KB，机制与不变量的权威来源）
 - `docs/agent-manager.md` — AI 管理员与工具链（分层提示词、工具、界面即插件）
-- `docs/roadmap.md` — 已知缺口与优先级（改东西前先看有没有人已经记过这个坑）
+- `docs/known-gaps.md` — 唯一缺口台账（改东西前先看有没有人已经记过这个坑；某个东西到底缺不缺以此为准）
 
 管家相关看 `docs/steward.md`（晨/夜仪式、记忆与建议卡、自动采纳、每周自动排周计划；§5.3 阶段/计划完成后的自主检查）。
 
