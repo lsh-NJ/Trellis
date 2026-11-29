@@ -189,7 +189,7 @@ class TreePlanTools(private val runtime: AppRuntime) {
         val rhythm = computeTreePlanStats(snapshot, runtime.clock.today(), runtime.clock.zone)
         out.appendLine(
             "节奏：连续 " + rhythm.currentStreak + " 天，累计 " + rhythm.presenceDays.size +
-                " 天，最长 " + rhythm.longestStreak + " 天" +
+                " 天，最长连续 " + rhythm.longestStreak + " 天" +
                 if (rhythm.todayPresent) "，今天已投入" else "，今天还没有投入记录",
         )
         out.appendLine("主题与行动：")

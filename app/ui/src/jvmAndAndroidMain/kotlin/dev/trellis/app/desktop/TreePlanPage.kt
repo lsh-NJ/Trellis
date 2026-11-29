@@ -1232,7 +1232,7 @@ private fun TreeRhythmCard(
                         TreeRhythmKicker(stats, archived)
                         TreeRhythmBig(stats)
                         Text(
-                            "坚持 " + stats.presenceDays.size + " 天 · 最长 " + stats.longestStreak + " 天",
+                            "坚持 " + stats.presenceDays.size + " 天 · 最长连续 " + stats.longestStreak + " 天",
                             style = t.type.caption,
                             color = t.colors.ink3,
                         )
@@ -1262,7 +1262,7 @@ private fun TreeRhythmCard(
                             color = t.colors.ink2,
                         )
                         Text(
-                            "最长 " + stats.longestStreak + " 天",
+                            "最长连续 " + stats.longestStreak + " 天",
                             style = t.type.caption,
                             color = t.colors.ink3,
                         )
