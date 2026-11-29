@@ -19,7 +19,6 @@ import java.time.ZoneId
 internal data class TreeRhythmDay(
     val date: LocalDate,
     val present: Boolean,
-    val manual: Boolean,
     val anchor: Boolean,
     val future: Boolean,
 )
@@ -28,16 +27,12 @@ internal data class TreePlanStats(
     val totalMinutes: Int,
     val weekMinutes: Int,
     val todayMinutes: Int,
-    /** 计划级「在场」：手动打卡 ∪ 有工作记录 ∪ 有行动完成。 */
+    /** 计划级「在场」：有工作记录（计时 / 补记）的那天。 */
     val presenceDays: Set<LocalDate>,
-    /** 只有手动打卡的那部分，用来判断今天是不是点过打卡。 */
-    val checkInDays: Set<LocalDate>,
     val currentStreak: Int,
     val longestStreak: Int,
     val weekPresence: Int,
     val todayPresent: Boolean,
-    val todayManualCheckIn: Boolean,
-    val todayDoneActions: Int,
     val rhythmAnchor: LocalDate,
     val rhythmDays: List<TreeRhythmDay>,
     val themeCount: Int,
@@ -128,14 +123,10 @@ internal fun computeTreePlanStats(snapshot: TreePlanSnapshot, today: LocalDate, 
     }
     snapshot.themes.filter { it.parentId == null }.forEach { countTheme(it.id.value) }
 
-    val checkInDays = snapshot.checkIns.map { LocalDate.ofEpochDay(it.day.toLong()) }.toSet()
-    val presenceDays = buildSet {
-        addAll(checkInDays)
-        snapshot.workLogs.forEach { add(Instant.ofEpochMilli(it.loggedAt).atZone(zone).toLocalDate()) }
-        snapshot.actions.forEach { action ->
-            action.doneAt?.let { add(Instant.ofEpochMilli(it).atZone(zone).toLocalDate()) }
-        }
-    }
+    // 在场只看「有投入记录」：计时和补记都是工作记录，行动勾选本身不算专注。
+    val presenceDays = snapshot.workLogs
+        .map { Instant.ofEpochMilli(it.loggedAt).atZone(zone).toLocalDate() }
+        .toSet()
     val anchor = snapshot.plan.archivedAt
         ?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
         ?: today
@@ -151,13 +142,9 @@ internal fun computeTreePlanStats(snapshot: TreePlanSnapshot, today: LocalDate, 
         TreeRhythmDay(
             date = date,
             present = date in presenceDays,
-            manual = date in checkInDays,
             anchor = date == anchor,
             future = date > anchor,
         )
-    }
-    val todayDoneActions = snapshot.actions.count { action ->
-        action.done && action.doneAt?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() == today } == true
     }
 
     val logs = snapshot.workLogs.sortedByDescending { it.loggedAt }
@@ -166,13 +153,10 @@ internal fun computeTreePlanStats(snapshot: TreePlanSnapshot, today: LocalDate, 
         weekMinutes = weekMinutes,
         todayMinutes = todayMinutes,
         presenceDays = presenceDays,
-        checkInDays = checkInDays,
         currentStreak = currentStreak,
         longestStreak = treeLongestStreak(presenceDays),
         weekPresence = presenceDays.count { it >= anchorWeekStart && it <= anchorWeekStart.plusDays(6) },
         todayPresent = today in presenceDays,
-        todayManualCheckIn = today in checkInDays,
-        todayDoneActions = todayDoneActions,
         rhythmAnchor = anchor,
         rhythmDays = rhythmDays,
         themeCount = snapshot.summary.themeCount,

@@ -104,29 +104,12 @@ internal class TreePlanDatabase private constructor(val connection: Connection) 
                 )
                 """.trimIndent(),
             )
-            s.execute(
-                """
-                CREATE TABLE IF NOT EXISTS plan_check_in (
-                    id TEXT PRIMARY KEY,
-                    plan_id TEXT NOT NULL REFERENCES plan(id) ON DELETE CASCADE,
-                    node_kind TEXT NOT NULL,
-                    node_id TEXT NOT NULL,
-                    day INTEGER NOT NULL,
-                    source TEXT NOT NULL,
-                    note TEXT NOT NULL DEFAULT '',
-                    created_at INTEGER NOT NULL,
-                    UNIQUE(plan_id, node_kind, node_id, day)
-                )
-                """.trimIndent(),
-            )
             s.execute("CREATE INDEX IF NOT EXISTS idx_theme_plan_parent ON plan_theme(plan_id, parent_id, sort_order)")
             s.execute("CREATE INDEX IF NOT EXISTS idx_action_plan_theme ON plan_action(plan_id, theme_id, sort_order)")
             s.execute("CREATE INDEX IF NOT EXISTS idx_action_done ON plan_action(plan_id, done)")
             s.execute("CREATE INDEX IF NOT EXISTS idx_milestone_plan ON plan_milestone(plan_id, sort_order)")
             s.execute("CREATE INDEX IF NOT EXISTS idx_work_log_plan ON plan_work_log(plan_id, logged_at)")
-            s.execute("CREATE INDEX IF NOT EXISTS idx_check_in_plan_day ON plan_check_in(plan_id, day)")
             s.execute("INSERT OR IGNORE INTO plan_tree_meta(key, value) VALUES ('schema_version', '1')")
-            s.execute("UPDATE plan_tree_meta SET value = '2' WHERE key = 'schema_version' AND value = '1'")
         }
     }
 

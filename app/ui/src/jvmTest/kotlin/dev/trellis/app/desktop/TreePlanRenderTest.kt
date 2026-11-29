@@ -112,20 +112,33 @@ class TreePlanRenderTest {
             runtime.treePlanService.createAction(planId, theme.id, "精听一集 Short Wave")
             runtime.treePlanService.createAction(planId, null, "跟读 10 分钟")
             val today = runtime.clock.today()
+            // 用「投入记录」造历史：把时钟拨到那天记一笔，再拨回来。
             // 连续 12 天（从昨天往回），再往前留几段断档做纹理。
             for (offset in 1L..12L) {
-                runtime.treePlanService.checkIn(planId, null, today.minusDays(offset).toEpochDay().toInt())
+                runtime.clock.setSimulatedDate(today.minusDays(offset))
+                runtime.treePlanService.addWorkLog(planId, null, 20, TreeWorkSource.TIMER, "专注")
             }
             listOf(14L, 15L, 16L, 19L, 22L, 23L).forEach { offset ->
-                runtime.treePlanService.checkIn(planId, null, today.minusDays(offset).toEpochDay().toInt())
+                runtime.clock.setSimulatedDate(today.minusDays(offset))
+                runtime.treePlanService.addWorkLog(planId, null, 15, TreeWorkSource.MANUAL, "补记")
             }
+            runtime.clock.setSimulatedDate(null)
             runtime.selectTreePlan(planId)
             runtime.currentTab = TAB_PLAN
 
             render(runtime, "build/ui-shot-plan-rhythm.png")
-            runtime.setTreePlanCheckIn(planId, null, true)
+            runtime.addTreePlanWorkLog(
+                planId = planId,
+                node = PlanNodeRef(PlanNodeKind.THEME, theme.id.value),
+                minutes = 25,
+                source = TreeWorkSource.MANUAL,
+                note = "精听一集",
+            )
             render(runtime, "build/ui-shot-plan-rhythm-done.png")
-            assertTrue(runtime.treePlanSnapshot!!.checkIns.any { it.day == today.toEpochDay().toInt() })
+            assertTrue(runtime.treePlanSnapshot!!.workLogs.any {
+                java.time.Instant.ofEpochMilli(it.loggedAt)
+                    .atZone(runtime.clock.zone).toLocalDate() == today
+            })
         } finally {
             runtime.shutdown()
         }

@@ -6547,29 +6547,6 @@ class AppRuntime private constructor() {
         }
     }
 
-    /**
-     * 给计划（或节点）打今天的卡 / 取消今天的打卡。
-     *
-     * 「今天」取应用时钟（调试模式拨日期也生效）；节点为空 = 计划根。
-     * 计时与行动完成产生的「在场」不进这张表，由页面统计现算。
-     */
-    suspend fun setTreePlanCheckIn(planId: TreePlanId, node: PlanNodeRef? = null, present: Boolean): Boolean {
-        val service = treePlanServiceOrNull() ?: return false
-        val day = clock.today().toEpochDay().toInt()
-        return try {
-            if (present) {
-                service.checkIn(planId, node, day)
-            } else {
-                service.removeCheckIn(planId, node, day)
-            }
-            refreshTreePlans(planId)
-            true
-        } catch (e: Exception) {
-            treePlanMessage = "更新打卡失败：" + (e.message ?: "未知错误")
-            false
-        }
-    }
-
     fun clearTreePlanMessage() {
         treePlanMessage = null
     }

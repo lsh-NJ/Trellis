@@ -190,7 +190,7 @@ class TreePlanTools(private val runtime: AppRuntime) {
         out.appendLine(
             "节奏：连续 " + rhythm.currentStreak + " 天，累计 " + rhythm.presenceDays.size +
                 " 天，最长 " + rhythm.longestStreak + " 天" +
-                if (rhythm.todayPresent) "，今天已到场" else "，今天还没到场",
+                if (rhythm.todayPresent) "，今天已投入" else "，今天还没有投入记录",
         )
         out.appendLine("主题与行动：")
         renderTreeBranch(out, null, 0, themesByParent, actionsByParent)

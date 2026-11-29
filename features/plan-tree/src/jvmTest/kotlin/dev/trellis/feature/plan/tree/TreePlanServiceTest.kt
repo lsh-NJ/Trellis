@@ -52,49 +52,6 @@ class TreePlanServiceTest {
     }
 
     @Test
-    fun checkInsAreIdempotentAndScopedToPlan(): Unit = runBlocking {
-        val (svc, _) = service()
-        try {
-            val plan = svc.createPlan("英语")
-            val other = svc.createPlan("数学")
-            val day = java.time.LocalDate.of(2026, 11, 27).toEpochDay().toInt()
-
-            val first = svc.checkIn(plan.id, null, day)
-            assertEquals(PlanNodeKind.PLAN, first.node.kind)
-            assertEquals(plan.id.value, first.node.id)
-            assertEquals(1, svc.snapshot(plan.id)!!.checkIns.size)
-
-            // 同一天同一节点重复打卡是幂等的，不产生第二条。
-            val again = svc.checkIn(plan.id, null, day)
-            assertEquals(first.id, again.id)
-            assertEquals(1, svc.snapshot(plan.id)!!.checkIns.size)
-            assertEquals(0, svc.snapshot(other.id)!!.checkIns.size)
-
-            // 主题/行动上的打卡保留节点，计划级读取能看到。
-            val theme = svc.createTheme(plan.id, null, "听力")
-            val themed = svc.checkIn(plan.id, PlanNodeRef(PlanNodeKind.THEME, theme.id.value), day)
-            assertEquals(PlanNodeKind.THEME, themed.node.kind)
-            assertEquals(2, svc.snapshot(plan.id)!!.checkIns.size)
-
-            // 撤销只删指定节点那一天。
-            assertTrue(svc.removeCheckIn(plan.id, null, day))
-            assertFalse(svc.removeCheckIn(plan.id, null, day))
-            assertEquals(1, svc.snapshot(plan.id)!!.checkIns.size)
-
-            // 别的计划的节点不能借来打卡。
-            assertFailsWith<PlanTreeException> {
-                svc.checkIn(other.id, PlanNodeRef(PlanNodeKind.THEME, theme.id.value), day)
-            }
-
-            svc.setPlanArchived(plan.id, true)
-            assertFailsWith<PlanTreeException> { svc.checkIn(plan.id, null, day + 1) }
-            assertEquals(1, svc.snapshot(plan.id)!!.checkIns.size)
-        } finally {
-            svc.close()
-        }
-    }
-
-    @Test
     fun nestedThemesAndActionsKeepPlanStateIndependent(): Unit = runBlocking {
         val (svc, _) = service()
         try {

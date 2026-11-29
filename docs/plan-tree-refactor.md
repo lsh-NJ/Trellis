@@ -220,24 +220,24 @@
 - 计划页侧栏也改用 ListSidebar（不再自己写一套表头）；对话、笔记、网络、计划文档共用同一外壳。
 - 笔记编辑卡右上角新增工具栏把手：默认三横线，悬停展开、点击固定；「格式」面板一并从页头移进卡内。
 
-### 8.10 节奏 / 打卡（2026-11-29）
+### 8.10 节奏 / 坚持（2026-11-29）
 
-**结论：不存「坚持天数」「连续天数」两个计数器，只存「哪一天在场」，数字全部现算。**
+**结论：打卡不是手动按钮，而是「那天有专注记录」的结果；不存计数器。**
 
-- 数据：新增 plan_check_in(id, plan_id, node_kind, node_id, day, source, note, created_at)，唯一键 (plan_id, node_kind, node_id, day)；day 是 epoch day。只有手动打卡 / 导入补录落这张表。
-- 「在场」= 手动打卡日 ∪ 有工作记录的日子 ∪ 有行动完成的日子（按设备时区把时间戳落到 LocalDate）。读取时求并集，写入侧不需要同步任何计数。
+- 在场 = 有工作记录的那一天：计时结束自动记入，或手动补记。行动勾选不算专注，不给那天补点。
+- 不做手动打卡：
+  - 零成本的「点一下就算坚持」会把连续变成签到游戏，和「时间只负责记录投入」的模块基调冲突。
+  - 线下学习没开计时，走「补记」（必须填分钟数），仍然是一条诚实的投入记录。
+- 因为只读工作记录，计划库不需要新表；连续 / 坚持 / 最长 / 本周全部由 TreePlanStats 从日志现算。补记、删记录、调试拨日期、归档之后数字自动一致。
 - 口径：
-  - 连续：今天在场就从今天数；今天还没到场但昨天在场，从昨天数（当天没结束，不提前把连续打断）；今天和昨天都不在场 = 0。
-  - 坚持：历史在场天数；最长：历史最长连续段。
-  - 归档计划：连续严格停在归档日，卡上不再出现打卡按钮；历史与统计保留。
-- 为什么不用计数器：
-  - 补记、撤销、删工作记录、勾/取消行动、调试拨日期、归档都会让计数器和事实不一致，迟早要写一套修复逻辑。
-  - 日集合很小（一天最多一行/节点），现算成本可忽略；且有唯一键，天然幂等、可同步。
-- UI：右栏新增 RHYTHM 卡（连续大数 + 坚持/最长 + 4 周点阵 + 「今天打卡 / 今天已计入 / 撤销打卡」）。
-  - 今天还没打卡时按钮是主按钮；已经由计时或行动完成计入时显示状态标签，不重复要求打卡；手动打过卡后可撤销。
-  - 窄窗（收掉右栏）时卡放到指标条下面，不丢入口。
-- 扩展位（数据模型已经留好，UI 未做）：
-  - 打卡是节点级的（PlanNodeRef），主题/行动可以有自己的「坚持」；以后做主题习惯不用再改表。
-  - 节奏规则（每周 N 天 / 休息日）、跨计划「今天打了几份计划」、管家读取节奏调整建议，都从同一份日集合推导。
-- 文件：契约 sdk-domain/.../plan/tree/TreePlan.kt（TreeCheckIn）与 TreePlanService.kt；存储 features/plan-tree/.../TreePlanDatabase.kt、SqliteTreePlanService.kt；派生 app/ui/.../TreePlanStats.kt；页面 app/ui/.../TreePlanPage.kt（TreeRhythmCard）；运行时 AppRuntime.setTreePlanCheckIn。
-- 测试：TreePlanServiceTest.checkInsAreIdempotentAndScopedToPlan、TreePlanStatsTest.presenceUnionsCheckInsLogsAndDoneActions / streakKeepsYesterdayGraceAndResetsAfterGap；截图 design/refactor/plan-rhythm.png、plan-rhythm-done.png。
+  - 连续：今天有记录就从今天数；今天还没有、但昨天有，从昨天数（当天没结束，不提前把连续打断）；今天和昨天都没有 = 0。
+  - 坚持：历史有记录的天数；最长：历史最长连续段。
+  - 归档计划：连续严格停在归档日，历史与统计保留。
+- UI：右栏 RHYTHM 卡纯展示（连续大数 + 坚持/最长 + 4 周点阵 + 今天是否已投入），没有打卡按钮；计时入口就是上方 FOCUS TIMER。
+  - 今天还没投入时提示「一次计时或补记就能接上」，不弹窗、不提醒。
+  - 窄窗（收掉右栏）时卡放到指标条下面，改成统计 / 点阵 / 提示横排。
+- 扩展位：
+  - 工作记录本来就带节点，主题/行动可以有自己的连续（「每日听力」），不用改数据。
+  - 节奏规则（每周 N 天 / 休息日）、跨计划「今天投入了几份计划」、管家读取节奏调整建议，都从同一份日志集合推导。
+- 文件：派生 app/ui/.../TreePlanStats.kt；页面 app/ui/.../TreePlanPage.kt（TreeRhythmCard）；数据仍是 features/plan-tree 的 plan_work_log，无新表。
+- 测试：TreePlanStatsTest.presenceComesFromWorkLogsOnly / streakKeepsYesterdayGraceAndResetsAfterGap；截图 design/refactor/plan-rhythm.png、plan-rhythm-done.png。

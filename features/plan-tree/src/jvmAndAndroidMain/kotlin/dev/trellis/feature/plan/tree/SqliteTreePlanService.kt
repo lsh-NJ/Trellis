@@ -5,9 +5,6 @@ import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.PlanTreeException
 import dev.trellis.domain.plan.tree.TreeAction
 import dev.trellis.domain.plan.tree.TreeActionId
-import dev.trellis.domain.plan.tree.TreeCheckIn
-import dev.trellis.domain.plan.tree.TreeCheckInId
-import dev.trellis.domain.plan.tree.TreeCheckInSource
 import dev.trellis.domain.plan.tree.TreeMilestone
 import dev.trellis.domain.plan.tree.TreeMilestoneId
 import dev.trellis.domain.plan.tree.TreePlan
@@ -96,7 +93,6 @@ internal class SqliteTreePlanService(
                 actions = actions,
                 milestones = milestones,
                 workLogs = workLogs,
-                checkIns = queryCheckIns(c, planId),
                 summary = summary(c, plan),
             )
         }
@@ -400,66 +396,6 @@ internal class SqliteTreePlanService(
         }
     }
 
-    override suspend fun checkIn(
-        planId: TreePlanId,
-        node: PlanNodeRef?,
-        day: Int,
-        source: TreeCheckInSource,
-        note: String,
-    ): TreeCheckIn = write { c ->
-        requirePlan(c, planId)
-        val target = node ?: PlanNodeRef(PlanNodeKind.PLAN, planId.value)
-        requireNode(c, planId, target)
-        val existing = queryCheckIn(c, planId, target, day)
-        if (existing != null) {
-            existing
-        } else {
-            val checkIn = TreeCheckIn(
-                id = TreeCheckInId(newId("chk_")),
-                planId = planId,
-                node = target,
-                day = day,
-                source = source,
-                note = cleanCheckInNote(note),
-                createdAt = nowMs(),
-            )
-            c.prepareStatement(
-                "INSERT INTO plan_check_in(id, plan_id, node_kind, node_id, day, source, note, created_at) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            ).use { ps ->
-                ps.setString(1, checkIn.id.value)
-                ps.setString(2, planId.value)
-                ps.setString(3, target.kind.name)
-                ps.setString(4, target.id)
-                ps.setInt(5, day)
-                ps.setString(6, source.name)
-                ps.setString(7, checkIn.note)
-                ps.setLong(8, checkIn.createdAt)
-                ps.executeUpdate()
-            }
-            checkIn
-        }
-    }
-
-    override suspend fun removeCheckIn(
-        planId: TreePlanId,
-        node: PlanNodeRef?,
-        day: Int,
-    ): Boolean = write { c ->
-        requirePlan(c, planId)
-        val target = node ?: PlanNodeRef(PlanNodeKind.PLAN, planId.value)
-        requireNode(c, planId, target)
-        c.prepareStatement(
-            "DELETE FROM plan_check_in WHERE plan_id = ? AND node_kind = ? AND node_id = ? AND day = ?",
-        ).use { ps ->
-            ps.setString(1, planId.value)
-            ps.setString(2, target.kind.name)
-            ps.setString(3, target.id)
-            ps.setInt(4, day)
-            ps.executeUpdate() > 0
-        }
-    }
-
     // ---------------------------------------------------------------- 事务/查询
 
     private fun <T> read(block: (Connection) -> T): T = synchronized(lock) {
@@ -568,29 +504,6 @@ internal class SqliteTreePlanService(
             ps.executeQuery().use { rs ->
                 val out = mutableListOf<TreeMilestone>()
                 while (rs.next()) out += rs.toMilestone()
-                out
-            }
-        }
-
-    private fun queryCheckIn(c: Connection, planId: TreePlanId, node: PlanNodeRef, day: Int): TreeCheckIn? =
-        c.prepareStatement(
-            "SELECT * FROM plan_check_in WHERE plan_id = ? AND node_kind = ? AND node_id = ? AND day = ?",
-        ).use { ps ->
-            ps.setString(1, planId.value)
-            ps.setString(2, node.kind.name)
-            ps.setString(3, node.id)
-            ps.setInt(4, day)
-            ps.executeQuery().use { rs -> if (rs.next()) rs.toCheckIn() else null }
-        }
-
-    private fun queryCheckIns(c: Connection, planId: TreePlanId): List<TreeCheckIn> =
-        c.prepareStatement(
-            "SELECT * FROM plan_check_in WHERE plan_id = ? ORDER BY day, created_at",
-        ).use { ps ->
-            ps.setString(1, planId.value)
-            ps.executeQuery().use { rs ->
-                val out = mutableListOf<TreeCheckIn>()
-                while (rs.next()) out += rs.toCheckIn()
                 out
             }
         }
@@ -775,16 +688,6 @@ internal class SqliteTreePlanService(
         sortOrder = getInt("sort_order"),
     )
 
-    private fun ResultSet.toCheckIn(): TreeCheckIn = TreeCheckIn(
-        id = TreeCheckInId(getString("id")),
-        planId = TreePlanId(getString("plan_id")),
-        node = PlanNodeRef(PlanNodeKind.valueOf(getString("node_kind")), getString("node_id")),
-        day = getInt("day"),
-        source = TreeCheckInSource.valueOf(getString("source")),
-        note = getString("note").orEmpty(),
-        createdAt = getLong("created_at"),
-    )
-
     private fun ResultSet.toWorkLog(): TreeWorkLog = TreeWorkLog(
         id = TreeWorkLogId(getString("id")),
         planId = TreePlanId(getString("plan_id")),
@@ -817,12 +720,6 @@ internal class SqliteTreePlanService(
         val goal = raw.trim()
         if (goal.length > 2000) throw PlanTreeException("目标最多 2000 字")
         return goal
-    }
-
-    private fun cleanCheckInNote(raw: String): String {
-        val note = raw.trim()
-        if (note.length > 200) throw PlanTreeException("打卡备注最多 200 字")
-        return note
     }
 
     private fun cleanNote(raw: String): String {
