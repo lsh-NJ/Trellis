@@ -219,3 +219,25 @@
 - ListSidebar 表头改成计划页同款：kicker + 大标题 + 计数 + 右上角方形动作；删掉第二条「新建笔记」动作行，搜索框和「笔记 / 网络」分段在计划、笔记、网络三页同一高度。
 - 计划页侧栏也改用 ListSidebar（不再自己写一套表头）；对话、笔记、网络、计划文档共用同一外壳。
 - 笔记编辑卡右上角新增工具栏把手：默认三横线，悬停展开、点击固定；「格式」面板一并从页头移进卡内。
+
+### 8.10 节奏 / 打卡（2026-11-29）
+
+**结论：不存「坚持天数」「连续天数」两个计数器，只存「哪一天在场」，数字全部现算。**
+
+- 数据：新增 plan_check_in(id, plan_id, node_kind, node_id, day, source, note, created_at)，唯一键 (plan_id, node_kind, node_id, day)；day 是 epoch day。只有手动打卡 / 导入补录落这张表。
+- 「在场」= 手动打卡日 ∪ 有工作记录的日子 ∪ 有行动完成的日子（按设备时区把时间戳落到 LocalDate）。读取时求并集，写入侧不需要同步任何计数。
+- 口径：
+  - 连续：今天在场就从今天数；今天还没到场但昨天在场，从昨天数（当天没结束，不提前把连续打断）；今天和昨天都不在场 = 0。
+  - 坚持：历史在场天数；最长：历史最长连续段。
+  - 归档计划：连续严格停在归档日，卡上不再出现打卡按钮；历史与统计保留。
+- 为什么不用计数器：
+  - 补记、撤销、删工作记录、勾/取消行动、调试拨日期、归档都会让计数器和事实不一致，迟早要写一套修复逻辑。
+  - 日集合很小（一天最多一行/节点），现算成本可忽略；且有唯一键，天然幂等、可同步。
+- UI：右栏新增 RHYTHM 卡（连续大数 + 坚持/最长 + 4 周点阵 + 「今天打卡 / 今天已计入 / 撤销打卡」）。
+  - 今天还没打卡时按钮是主按钮；已经由计时或行动完成计入时显示状态标签，不重复要求打卡；手动打过卡后可撤销。
+  - 窄窗（收掉右栏）时卡放到指标条下面，不丢入口。
+- 扩展位（数据模型已经留好，UI 未做）：
+  - 打卡是节点级的（PlanNodeRef），主题/行动可以有自己的「坚持」；以后做主题习惯不用再改表。
+  - 节奏规则（每周 N 天 / 休息日）、跨计划「今天打了几份计划」、管家读取节奏调整建议，都从同一份日集合推导。
+- 文件：契约 sdk-domain/.../plan/tree/TreePlan.kt（TreeCheckIn）与 TreePlanService.kt；存储 features/plan-tree/.../TreePlanDatabase.kt、SqliteTreePlanService.kt；派生 app/ui/.../TreePlanStats.kt；页面 app/ui/.../TreePlanPage.kt（TreeRhythmCard）；运行时 AppRuntime.setTreePlanCheckIn。
+- 测试：TreePlanServiceTest.checkInsAreIdempotentAndScopedToPlan、TreePlanStatsTest.presenceUnionsCheckInsLogsAndDoneActions / streakKeepsYesterdayGraceAndResetsAfterGap；截图 design/refactor/plan-rhythm.png、plan-rhythm-done.png。

@@ -2,6 +2,7 @@ package dev.trellis.app.desktop
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -135,6 +137,9 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                             }
                         }
                     }
+                    val toggleCheckIn: (Boolean) -> Unit = { present ->
+                        scope.launch { runtime.setTreePlanCheckIn(snapshot.plan.id, null, present) }
+                    }
                     if (wide) {
                         Row(Modifier.fillMaxSize()) {
                             TreePlanMain(
@@ -153,6 +158,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                 onEditDoc = { showDocEditor = true },
                                 onAddMilestone = { showMilestone = true },
                                 onAddWorkLog = { showWorkLog = true },
+                                onToggleCheckIn = toggleCheckIn,
                                 modifier = Modifier.weight(1f),
                             )
                             TreePlanRail(
@@ -168,6 +174,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                 onAddActionUnder = { themeId -> addParent = themeId; addKind = TreePlanAddKind.Action },
                                 onAddWorkLog = { showWorkLog = true },
                                 onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
+                                onToggleCheckIn = toggleCheckIn,
                                 onQuickLog = { minutes, note ->
                                     scope.launch {
                                         runtime.addTreePlanWorkLog(
@@ -199,6 +206,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                             onEditDoc = { showDocEditor = true },
                             onAddMilestone = { showMilestone = true },
                             onAddWorkLog = { showWorkLog = true },
+                            onToggleCheckIn = toggleCheckIn,
                             compactTimer = true,
                             onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
                             onQuickLog = { minutes, note ->
@@ -463,6 +471,7 @@ private fun TreePlanMain(
     onEditDoc: () -> Unit,
     onAddMilestone: () -> Unit,
     onAddWorkLog: () -> Unit,
+    onToggleCheckIn: (Boolean) -> Unit,
     compactTimer: Boolean = false,
     onStopTimer: (String) -> Unit = {},
     onQuickLog: (Int, String) -> Unit = { _, _ -> },
@@ -505,6 +514,16 @@ private fun TreePlanMain(
             }
         }
         item { TreeMetrics(stats = stats, summary = snapshot.summary) }
+        if (compactTimer) {
+            item {
+                TreeRhythmCard(
+                    stats = stats,
+                    archived = plan.isArchived,
+                    onToggleCheckIn = onToggleCheckIn,
+                    horizontal = true,
+                )
+            }
+        }
         item {
             TreeTopicsCard(
                 runtime = runtime,
@@ -1023,6 +1042,7 @@ private fun TreePlanRail(
     onAddActionUnder: (TreeThemeId?) -> Unit,
     onAddWorkLog: () -> Unit,
     onStopTimer: (String) -> Unit,
+    onToggleCheckIn: (Boolean) -> Unit,
     onQuickLog: (Int, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1040,6 +1060,11 @@ private fun TreePlanRail(
             onStopTimer = onStopTimer,
             onAddWorkLog = onAddWorkLog,
             onQuickLog = onQuickLog,
+        )
+        TreeRhythmCard(
+            stats = stats,
+            archived = snapshot.plan.isArchived,
+            onToggleCheckIn = onToggleCheckIn,
         )
         TreeMilestoneCard(
             runtime = runtime,
@@ -1184,6 +1209,209 @@ private fun TreeTimerCard(
             }
         }
     }
+}
+
+/**
+ * 节奏卡：每天一个点，点连起来就是「坚持」。
+ *
+ * 只展示派生结果——手动打卡、计时、完成行动在读取时求并集，不存计数器；
+ * 所以补记/撤销/拨日期之后数字不会和事实打架。计划归档后停在归档那天。
+ *
+ * [horizontal] 是窄窗形态：主列很宽，把统计、点阵、操作摊成一行，避免点阵被拉散。
+ */
+@Composable
+private fun TreeRhythmCard(
+    stats: TreePlanStats,
+    archived: Boolean,
+    onToggleCheckIn: (Boolean) -> Unit,
+    horizontal: Boolean = false,
+) {
+    val t = LocalTrellisTokens.current
+    TrellisCardGroup(outlined = true) {
+        if (horizontal) {
+            Column(
+                Modifier.fillMaxWidth().padding(t.space.l),
+                verticalArrangement = Arrangement.spacedBy(t.space.m),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(t.space.l),
+                ) {
+                    Column(Modifier.width(180.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TreeRhythmKicker(stats, archived)
+                        TreeRhythmBig(stats)
+                        Text(
+                            "坚持 " + stats.presenceDays.size + " 天 · 最长 " + stats.longestStreak + " 天",
+                            style = t.type.caption,
+                            color = t.colors.ink3,
+                        )
+                    }
+                    TreeRhythmGrid(stats, Modifier.width(260.dp))
+                    Spacer(Modifier.weight(1f))
+                    TreeRhythmControl(stats, archived, onToggleCheckIn)
+                }
+                Text(
+                    treeRhythmHint(stats, archived),
+                    style = t.type.caption,
+                    color = t.colors.ink3,
+                )
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().padding(t.space.l),
+                verticalArrangement = Arrangement.spacedBy(t.space.m),
+            ) {
+                TreeRhythmKicker(stats, archived, Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.Bottom) {
+                    TreeRhythmBig(stats)
+                    Spacer(Modifier.weight(1f))
+                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 4.dp)) {
+                        Text(
+                            "坚持 " + stats.presenceDays.size + " 天",
+                            style = t.type.meta,
+                            color = t.colors.ink2,
+                        )
+                        Text(
+                            "最长 " + stats.longestStreak + " 天",
+                            style = t.type.caption,
+                            color = t.colors.ink3,
+                        )
+                    }
+                }
+                TreeRhythmGrid(stats)
+                TrellisDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        treeRhythmHint(stats, archived),
+                        style = t.type.caption,
+                        color = t.colors.ink3,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(t.space.s))
+                    TreeRhythmControl(stats, archived, onToggleCheckIn)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreeRhythmKicker(
+    stats: TreePlanStats,
+    archived: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val t = LocalTrellisTokens.current
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "RHYTHM",
+            style = t.type.caption,
+            color = t.colors.ink3,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            if (archived) {
+                "归档 " + stats.rhythmAnchor.monthValue + "/" + stats.rhythmAnchor.dayOfMonth
+            } else {
+                "本周 " + stats.weekPresence + " 天"
+            },
+            style = t.type.caption,
+            color = t.colors.ink3,
+        )
+    }
+}
+
+@Composable
+private fun TreeRhythmBig(stats: TreePlanStats) {
+    val t = LocalTrellisTokens.current
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text(
+            stats.currentStreak.toString(),
+            style = t.type.stat,
+            color = if (stats.currentStreak > 0) t.colors.accent else t.colors.ink3,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "天连续",
+            style = t.type.meta,
+            color = t.colors.ink2,
+            modifier = Modifier.padding(start = t.space.xs, bottom = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun TreeRhythmGrid(stats: TreePlanStats, modifier: Modifier = Modifier) {
+    val t = LocalTrellisTokens.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            listOf("一", "二", "三", "四", "五", "六", "日").forEach { label ->
+                Text(
+                    label,
+                    style = t.type.caption,
+                    color = t.colors.ink3,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        stats.rhythmDays.chunked(7).forEach { week ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                week.forEach { day -> TreeRhythmCell(day, Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TreeRhythmControl(
+    stats: TreePlanStats,
+    archived: Boolean,
+    onToggleCheckIn: (Boolean) -> Unit,
+) {
+    when {
+        archived -> TreeTag("已归档")
+        stats.todayManualCheckIn -> TreeTextAction("撤销打卡") { onToggleCheckIn(false) }
+        stats.todayPresent -> TreeTag("今天已计入")
+        else -> TrellisButton(
+            label = "今天打卡",
+            onClick = { onToggleCheckIn(true) },
+            kind = TrellisButtonKind.Primary,
+            height = 30.dp,
+        )
+    }
+}
+
+@Composable
+private fun TreeRhythmCell(day: TreeRhythmDay, modifier: Modifier = Modifier) {
+    val t = LocalTrellisTokens.current
+    Box(modifier.height(18.dp), contentAlignment = Alignment.Center) {
+        when {
+            day.future -> Box(Modifier.size(3.dp).clip(CircleShape).background(t.colors.rule))
+            day.present -> Box(Modifier.size(8.dp).clip(CircleShape).background(t.colors.accent))
+            else -> Box(Modifier.size(5.dp).clip(CircleShape).background(t.colors.ink3.copy(alpha = 0.22f)))
+        }
+        if (day.anchor) {
+            Box(
+                Modifier
+                    .size(15.dp)
+                    .border(1.dp, t.colors.accent.copy(alpha = 0.45f), CircleShape),
+            )
+        }
+    }
+}
+
+private fun treeRhythmHint(stats: TreePlanStats, archived: Boolean): String = when {
+    archived -> "节奏停在归档那天；历史累计 " + stats.presenceDays.size + " 天。"
+    stats.todayManualCheckIn -> "今天已打卡。"
+    stats.todayPresent && stats.todayMinutes > 0 ->
+        "今天的 " + treeTodayMinutes(stats.todayMinutes) + " 已计入在场。"
+    stats.todayPresent && stats.todayDoneActions > 0 -> "今天的行动完成已计入在场。"
+    stats.todayPresent -> "今天已计入在场。"
+    stats.currentStreak > 0 -> "今天还没打卡；现在补上，连续就还在。"
+    else -> "打卡，或开始计时；今天就算在场。"
 }
 
 @Composable

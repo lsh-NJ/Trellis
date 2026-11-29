@@ -32,6 +32,12 @@ value class TreeWorkLogId(val value: String) {
     override fun toString(): String = value
 }
 
+@JvmInline
+@Serializable
+value class TreeCheckInId(val value: String) {
+    override fun toString(): String = value
+}
+
 /**
  * 「主题 + 行动」计划本身。
  *
@@ -122,6 +128,31 @@ data class PlanNodeRef(
     val id: String,
 )
 
+/** 打卡来源：手动点的，还是导入/补录的。自动在场由工作记录与行动完成另算，不落这张表。 */
+@Serializable
+enum class TreeCheckInSource {
+    MANUAL,
+    IMPORT,
+}
+
+/**
+ * 一天的一条「在场」记录。
+ *
+ * 只存手动打卡；计划/主题/行动哪一天有工作记录、有行动完成，由读取侧和打卡日求并集。
+ * [day] 是 epoch day（设备时区的 LocalDate.toEpochDay），模块自己不取「今天」。
+ * 同一个节点同一天最多一条（唯一键由存储层保证）。
+ */
+@Serializable
+data class TreeCheckIn(
+    val id: TreeCheckInId,
+    val planId: TreePlanId,
+    val node: PlanNodeRef,
+    val day: Int,
+    val source: TreeCheckInSource = TreeCheckInSource.MANUAL,
+    val note: String = "",
+    val createdAt: Long,
+)
+
 @Serializable
 data class TreePlanSummary(
     val plan: TreePlan,
@@ -141,6 +172,7 @@ data class TreePlanSnapshot(
     val actions: List<TreeAction>,
     val milestones: List<TreeMilestone>,
     val workLogs: List<TreeWorkLog>,
+    val checkIns: List<TreeCheckIn> = emptyList(),
     val summary: TreePlanSummary,
 )
 

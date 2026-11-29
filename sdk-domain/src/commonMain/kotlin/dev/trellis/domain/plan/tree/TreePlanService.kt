@@ -64,4 +64,25 @@ interface TreePlanService : AutoCloseable {
     ): TreeWorkLog
 
     suspend fun deleteWorkLog(workLogId: TreeWorkLogId)
+
+    /**
+     * 在 [day] 给节点打一次卡（node 为空 = 计划根）。
+     *
+     * 幂等：同一天同一节点已有记录时直接返回那一条，不报错、不产生第二条。
+     * 打卡只表示「这天在场」，不改变行动/主题/计划的完成状态。
+     */
+    suspend fun checkIn(
+        planId: TreePlanId,
+        node: PlanNodeRef? = null,
+        day: Int,
+        source: TreeCheckInSource = TreeCheckInSource.MANUAL,
+        note: String = "",
+    ): TreeCheckIn
+
+    /** 撤销 [day] 的手动打卡；返回是否真的删掉了一条。 */
+    suspend fun removeCheckIn(
+        planId: TreePlanId,
+        node: PlanNodeRef? = null,
+        day: Int,
+    ): Boolean
 }

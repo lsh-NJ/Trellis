@@ -186,6 +186,12 @@ class TreePlanTools(private val runtime: AppRuntime) {
             snapshot.summary.doneActionCount + "/" + snapshot.summary.actionCount +
             "，里程碑 " + snapshot.summary.doneMilestoneCount + "/" + snapshot.summary.milestoneCount +
             "，投入 " + snapshot.summary.loggedMinutes + " 分钟")
+        val rhythm = computeTreePlanStats(snapshot, runtime.clock.today(), runtime.clock.zone)
+        out.appendLine(
+            "节奏：连续 " + rhythm.currentStreak + " 天，累计 " + rhythm.presenceDays.size +
+                " 天，最长 " + rhythm.longestStreak + " 天" +
+                if (rhythm.todayPresent) "，今天已到场" else "，今天还没到场",
+        )
         out.appendLine("主题与行动：")
         renderTreeBranch(out, null, 0, themesByParent, actionsByParent)
         if (snapshot.themes.isEmpty() && snapshot.actions.isEmpty()) out.appendLine("- （空）")

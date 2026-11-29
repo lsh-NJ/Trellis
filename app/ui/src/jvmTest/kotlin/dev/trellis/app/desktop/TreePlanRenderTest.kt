@@ -102,6 +102,36 @@ class TreePlanRenderTest {
     }
 
     @Test
+    fun rendersPlanRhythm(): Unit = runBlocking {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))
+        try {
+            val planId = requireNotNull(runtime.createTreePlan("英语", "把听力撑到能跟上一集播客"))
+            val theme = runtime.treePlanService.createTheme(planId, null, "每日听力")
+            runtime.treePlanService.createTheme(planId, null, "口语")
+            runtime.treePlanService.createAction(planId, theme.id, "精听一集 Short Wave")
+            runtime.treePlanService.createAction(planId, null, "跟读 10 分钟")
+            val today = runtime.clock.today()
+            // 连续 12 天（从昨天往回），再往前留几段断档做纹理。
+            for (offset in 1L..12L) {
+                runtime.treePlanService.checkIn(planId, null, today.minusDays(offset).toEpochDay().toInt())
+            }
+            listOf(14L, 15L, 16L, 19L, 22L, 23L).forEach { offset ->
+                runtime.treePlanService.checkIn(planId, null, today.minusDays(offset).toEpochDay().toInt())
+            }
+            runtime.selectTreePlan(planId)
+            runtime.currentTab = TAB_PLAN
+
+            render(runtime, "build/ui-shot-plan-rhythm.png")
+            runtime.setTreePlanCheckIn(planId, null, true)
+            render(runtime, "build/ui-shot-plan-rhythm-done.png")
+            assertTrue(runtime.treePlanSnapshot!!.checkIns.any { it.day == today.toEpochDay().toInt() })
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
     fun rendersRunningTreeTimer() = runBlocking {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
         runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))

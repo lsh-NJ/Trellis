@@ -4,6 +4,9 @@ import dev.trellis.domain.plan.tree.PlanNodeKind
 import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeAction
 import dev.trellis.domain.plan.tree.TreeActionId
+import dev.trellis.domain.plan.tree.TreeCheckIn
+import dev.trellis.domain.plan.tree.TreeCheckInId
+import dev.trellis.domain.plan.tree.TreeCheckInSource
 import dev.trellis.domain.plan.tree.TreeMilestone
 import dev.trellis.domain.plan.tree.TreePlan
 import dev.trellis.domain.plan.tree.TreePlanId
@@ -95,5 +98,80 @@ class TreePlanStatsTest {
         // 最近一次是周五 10:00 的行动日志。
         assertEquals(ms("2026-11-27", 10), stats.lastAt["a1"])
         assertNotNull(stats.planLastAtMillis)
+    }
+
+    @Test
+    fun presenceUnionsCheckInsLogsAndDoneActions() {
+        val plan = TreePlan(TreePlanId("p1"), "英语", createdAt = 0)
+        val action = TreeAction(TreeActionId("a1"), plan.id, null, "背 50 词", true, 0, ms("2026-11-23", 9), 0)
+        val checkIns = listOf("2026-11-25", "2026-11-26", "2026-11-27").mapIndexed { index, day ->
+            TreeCheckIn(
+                id = TreeCheckInId("c" + index),
+                planId = plan.id,
+                node = PlanNodeRef(PlanNodeKind.PLAN, plan.id.value),
+                day = LocalDate.parse(day).toEpochDay().toInt(),
+                source = TreeCheckInSource.MANUAL,
+                createdAt = ms(day, 20),
+            )
+        }
+        val snapshot = TreePlanSnapshot(
+            plan = plan,
+            themes = emptyList(),
+            actions = listOf(action),
+            milestones = emptyList(),
+            workLogs = listOf(log("l1", null, 25, ms("2026-11-24", 20))),
+            checkIns = checkIns,
+            summary = TreePlanSummary(
+                plan = plan,
+                themeCount = 0,
+                actionCount = 1,
+                doneActionCount = 1,
+                milestoneCount = 0,
+                doneMilestoneCount = 0,
+                loggedMinutes = 25,
+            ),
+        )
+
+        val stats = computeTreePlanStats(snapshot, today, zone)
+        // 打卡 25/26/27 + 工作记录 24 + 行动完成 23：五天都在场。
+        assertEquals(5, stats.presenceDays.size)
+        assertEquals(5, stats.currentStreak)
+        assertEquals(5, stats.longestStreak)
+        assertEquals(5, stats.weekPresence)
+        assertEquals(3, stats.checkInDays.size)
+        assertNotNull(stats.todayPresent)
+        assert(stats.todayPresent)
+        assert(stats.todayManualCheckIn)
+        assertEquals(0, stats.todayDoneActions)
+        // 网格是「锚点所在周往前 3 周」的 28 天：11/2–11/29，最后两天是未来。
+        assertEquals(LocalDate.parse("2026-11-02"), stats.rhythmDays.first().date)
+        assertEquals(28, stats.rhythmDays.size)
+        assert(stats.rhythmDays.last().future)
+        assert(stats.rhythmDays.single { it.anchor }.date == today)
+        assert(stats.rhythmDays.single { it.date == LocalDate.parse("2026-11-24") }.present)
+    }
+
+    @Test
+    fun streakKeepsYesterdayGraceAndResetsAfterGap() {
+        val days = setOf(
+            LocalDate.parse("2026-11-23"),
+            LocalDate.parse("2026-11-24"),
+            LocalDate.parse("2026-11-25"),
+            LocalDate.parse("2026-11-27"),
+        )
+        // 今天 11/27 在场：从今天数，11/26 断了，所以连续是 1。
+        assertEquals(1, treeCurrentStreak(days, today))
+        // 11/27 不在场、昨天 11/26 也不在：连续已经断了。
+        assertEquals(0, treeCurrentStreak(days - LocalDate.parse("2026-11-27"), today))
+        // 今天还没到场但昨天在场：宽限到昨天，连续不提前打断。
+        assertEquals(
+            2,
+            treeCurrentStreak(
+                setOf(LocalDate.parse("2026-11-25"), LocalDate.parse("2026-11-26")),
+                today,
+            ),
+        )
+        assertEquals(3, treeLongestStreak(days))
+        assertEquals(0, treeLongestStreak(emptySet()))
     }
 }
