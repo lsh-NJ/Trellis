@@ -2,6 +2,8 @@
 
 > 实现记录（2026-10-29）。内核在 `features/activity/`；桌面端入口是导航第五项「活动」（也可 `TRELLIS_TAB=activity` 直接进）。
 > 这份文档写「为什么这么定、边界在哪」；具体 API 看代码。
+>
+> 活动页采用日、周、范围三视图，独立汇总专注计时与 ActivityWatch 屏幕活动。设计规格见 [`activity-page-redesign.md`](activity-page-redesign.md)。
 
 ## 1. 一句话
 
@@ -120,36 +122,23 @@ Trellis 的规则：
 ## 7. 桌面端活动页
 
 导航第五项「活动」（`TAB_ACTIVITY = 6`，`AppScreen.NAV_TABS` 排在「对话」与「设置」之间；
-`TRELLIS_TAB=activity` 可直达）。页面在 `app/desktop/src/main/kotlin/dev/trellis/app/desktop/ActivityScreen.kt`，
+`TRELLIS_TAB=activity` 可直达）。页面在 `app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/desktop/ActivityScreen.kt`，
 只摆数据：分类、颜色、时长都来自 `ActivityAggregator`，页面不重新匹配规则、不累计数字。
 
 进入页面时懒开库（`AppRuntime.ensureActivityEngine()`）：读 `activity/settings.json` 与 `activity/taxonomy.json`
 （缺失就用默认值落一份），打开 `activity.db`，然后在页面作用域里每 60 秒跑一次 `ActivitySync.syncOnce()`；
 离开页面协程取消，同步就停。同步失败（AW 没开、库打不开）只写 `activityMessage`，页面照常显示库里已有的数据。
 
-- **日视图**：日期导航（‹ / 日期 / › / 今天）+ 活跃 / AFK / 观察窗口 / 其他 / 片段数统计；
-  时间轴分两层：上面一条 24 小时概览（Canvas 按 `Segment.color` 画彩色段，点击按时间距离容差命中最近片段），
-  下面按小时分行的**分钟热力网格**——每行一小时、每格一分钟，格色取该分钟里重叠时间最长的片段
-  （透明度按该片段占这一分钟的比例），只列有活动的小时（避免 24 行大半空白），点格子打开那一分钟代表片段的详情；
-  网格下方是图例（按叶子分类汇总时长取前 8，色点与格子颜色一致）；
-  分类树按 `totalMs` 排、子类缩进，显示「直接 X / 合计 Y」，点分类过滤下方应用榜；
-  应用排行（app + 占时最多的分类 + 时长）；
-  页面最底部「未分类」折叠块（默认收起）——未分类记录不占主视线，展开后点条目看详情。
-- **范围总览**：起止日期（Material3 DatePicker）+「最近 7 天 / 最近 30 天」，分类与应用按时长倒序；
-  数据来自 `ActivityAggregator.rangeSummary(fromMs, toMs)`（逐日累加，分类按 id 合并）。
-- **分类占比饼图**（`CategoryPieCard`；日视图在时间轴下方，范围总览在统计卡下方）：环形图只切
-  **一级分类**的 `totalMs`（父类已含子类，不重复计算），颜色直接用 `CategorySlice.color`；超过 8 个时
-  前 7 个单列、尾部合并成「其他」；扇区 ≥12° 且弧长放得下才在环上标分类名，放不下省略
-  （文字颜色按底色亮度自动选深色/白色）。
-  - 点击环上扇区或右侧图例聚焦：其余扇区压暗到 28% 透明度，中心显示分类名 + 时长 + 占比，图例行高亮，
-    卡片底部展开详情（全路径、合计、占已显示百分比、直接时长、子分类前 5 项）；再点一次取消，
-    点中心孔也取消。
-  - 「不显示未追踪」勾选框把 `uncategorized` 从饼图和图例里去掉，百分比按剩下的部分重算；
-    日视图与范围总览共用同一个开关状态。
+- **日视图**展示具名专注记录与独立的屏幕时间轴。屏幕轴从首条记录前的整点延伸到末条记录后的整点，按可用宽度选择刻度间隔，轴内空档按实际时长显示。分钟网格每小时 60 个方格，每 15 分钟分组，格色取重叠最久的片段。点击概览或格子查看片段详情。当天可从专注卡打开既有计时器。
+- **周视图**按 ISO 周分列标注专注总量和有效计时区间。点日期进入日视图，点短块在表下查看详情。
+- **范围视图**默认 30 天，支持 7、30、90 天与自选日期，最多 366 天。按跨度展示每日柱、周行日历或周列热力图。显示累计时长和有记录天数。
+- **周／范围屏幕汇总**使用 `ActivityAggregator.rangeSummary`，有屏幕记录时展示一级分类占比与应用排行。超过八类时合并尾部为「其他」。应用时长占比以整个选区的屏幕活跃时间为分母。
+- **专注账本**使用 `activity.db` 的 `focus_session` 与 `focus_interval`。暂停、继续和倒计时到点会切分有效区间；日、周、范围按本地日期裁切后汇总。旧计划带起止的会话首次读取时回填，屏幕归因和只有累计分钟的条目留在原账本。
+
 - **片段详情浮层**：点时间轴片段或未分类条目，显示 app、窗口标题、标签页 URL、分类色点、时间段与时长，
   以及 `classifier.explain()` 的命中规则；底部「归到分类…」可以就地建一条规则（见下），
   「归到任务…」把这段活动记到当天的计划节点上（见 §8）。
-- **分类规则页**（页头第三个按钮，`ActivityMode.Rules`）：在程序内管理分类树，不用再手改 JSON。
+- **分类规则页**（页头动作，`ActivityMode.Rules`）：在程序内管理分类树，不用再手改 JSON。
   页面在 `app/desktop/src/main/kotlin/dev/trellis/app/desktop/ActivityRules.kt`（`ActivityRulesView`）：
   - 分类树平铺展示（缩进、色点、路径、规则条数），「新建大类」/「加子类」/「删除」（删除时子类挂到上一级，规则一起删；
     `uncategorized` 是保留分类，不能删/不能改父级）；
@@ -163,7 +152,7 @@ Trellis 的规则：
 - **片段一键归类**（`QuickClassifyDialog`）：详情浮层点「归到分类…」弹窗，正则预填按片段自动生成——
   有域名就 `Regex.escape(domain)` + `DOMAIN`，否则 app + `APP`，再否则 title + `TITLE`；
   选一个分类后把这条规则追加到该分类（`withCategory`），保存即重新分类；以后同类片段不再进未分类。
-- **任务时间**（页头第四个按钮，`ActivityMode.Task`；实现在 `ActivityTaskView.kt`）：
+- **任务时间**（旧计划模式下从分类规则页进入，`ActivityMode.Task`；实现在 `ActivityTaskView.kt`）：
   把当天计划任务与窗口活动归因放在一起看。上半「任务时长」列出当天 occurrence（标题、章节、预计分钟、
   已归因分钟 + 进度条），下半「未归因的窗口活动」列出还没判断过的片段（app、时间段、分类、标题），
   每条可「归到任务」或「无关」；页头「AI 分析未归因」把未判断区间发给模型，建议进「待确认」列表，
@@ -211,7 +200,7 @@ Trellis 的规则：
 
 | 位置 | 内容 |
 |---|---|
-| `~/.trellis/activity/activity.db` | 原始事件 + 归因（SQLite，WAL；schema v1 无 url，v2 加 `raw_event.url`，v3 加 `activity_attribution`，迁移自动跑） |
+| `~/.trellis/activity/activity.db` | 原始事件、归因与专注有效区间（SQLite，WAL；schema v1 无 url，v2 加 `raw_event.url`，v3 加 `activity_attribution`，迁移自动跑） |
 | `~/.trellis/activity/taxonomy.json` | 分类树（用户手写数据，可直接看/备份/改；读坏会改名成 `taxonomy.json.bad-<毫秒>` 留档再回默认） |
 
 代码地图（`features/activity/src/main/kotlin/dev/trellis/activity/`）：

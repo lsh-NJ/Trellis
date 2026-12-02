@@ -288,6 +288,7 @@ private fun PlanList(runtime: AppRuntime) {
 private fun PlanCategorySidebarRow(runtime: AppRuntime, plan: LearningPlanInfo) {
     PlanSidebarRow(
         title = plan.title,
+        planColor = runtime.focusPlanColor(plan.id),
         sub = when {
             // 放弃的计划还留在左栏（历史还能回来看），但要和进行中的一眼分开。
             plan.status == "abandoned" -> "已放弃"
@@ -348,6 +349,7 @@ private fun PlanCompletedGroup(runtime: AppRuntime, plans: List<LearningPlanInfo
                 plans.forEach { plan ->
                     PlanSidebarRow(
                         title = plan.title,
+                        planColor = runtime.focusPlanColor(plan.id),
                         sub = if (plan.status == "abandoned") "已放弃" else "已完成",
                         selected = runtime.planFocusId == plan.id,
                         muted = plan.status == "abandoned",
@@ -362,6 +364,7 @@ private fun PlanCompletedGroup(runtime: AppRuntime, plans: List<LearningPlanInfo
 @Composable
 private fun PlanSidebarRow(
     title: String,
+    planColor: androidx.compose.ui.graphics.Color,
     sub: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -380,6 +383,8 @@ private fun PlanSidebarRow(
     ) {
         ListRowSelectionBar(selected)
         Spacer(Modifier.width(8.dp))
+        PlanColorDot(planColor)
+        Spacer(Modifier.width(7.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
@@ -866,66 +871,72 @@ private fun PlanHeader(runtime: AppRuntime, onOpenPlanDoc: () -> Unit) {
         .firstOrNull { it.id == runtime.planFocusId }
         ?.status == "abandoned"
     var moreOpen by remember { mutableStateOf(false) }
-    ChromePageHeader(
-        // A-21：一级页保留「计划」标题；副标题就是当前计划名（原来标题下另起一行的 planTitle 已并入这里，
-        // 不再重复一遍）。没有计划时副标题说明空态。
-        title = "计划",
-        // C-10：计划库打不开时不能再说「还没有计划」——那是把错误伪装成空态。
-        subtitle = when {
-            runtime.planDbError != null -> "计划库打不开"
-            else -> (runtime.planTitle ?: "还没有计划") + if (focusedAbandoned) " · 已放弃" else ""
-        },
-        actions = {
-            // C-08：「目标」是页面导航，不该依附「当前有计划」——计划全部结束/一份都没有时，
-            // 目标页仍然要能进（里程碑、归档目标都还在）。
-            val activeGoals = runtime.goals.count { it.status == "active" }
-            ChromeTextLink(
-                if (activeGoals > 0) "目标 · $activeGoals" else "目标",
-                onClick = { runtime.openGoalScreen() },
-            )
-            if (runtime.planTitle != null) {
-                Spacer(Modifier.width(tokens.space.s))
-                // 主操作：唯一带边框的动作，和两条文字链区分开；▤ 是「文档」的旧式符号，不引入图标依赖。
-                // C-06：打开的是页内只读浮层，不再切到知识库页。
-                ChromeButton(
-                    label = "▤ 计划文档",
-                    filled = false,
-                    onClick = onOpenPlanDoc,
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        runtime.planFocusId?.let {
+            PlanColorDot(runtime.focusPlanColor(it))
+            Spacer(Modifier.width(8.dp))
+        }
+        ChromePageHeader(
+            // A-21：一级页保留「计划」标题；副标题就是当前计划名（原来标题下另起一行的 planTitle 已并入这里，
+            // 不再重复一遍）。没有计划时副标题说明空态。
+            title = "计划",
+            // C-10：计划库打不开时不能再说「还没有计划」——那是把错误伪装成空态。
+            subtitle = when {
+                runtime.planDbError != null -> "计划库打不开"
+                else -> (runtime.planTitle ?: "还没有计划") + if (focusedAbandoned) " · 已放弃" else ""
+            },
+            actions = {
+                // C-08：「目标」是页面导航，不该依附「当前有计划」——计划全部结束/一份都没有时，
+                // 目标页仍然要能进（里程碑、归档目标都还在）。
+                val activeGoals = runtime.goals.count { it.status == "active" }
+                ChromeTextLink(
+                    if (activeGoals > 0) "目标 · $activeGoals" else "目标",
+                    onClick = { runtime.openGoalScreen() },
                 )
-                Spacer(Modifier.width(tokens.space.s))
-                Box {
-                    ChromeTextLink("⋯ 更多", onClick = { moreOpen = true })
-                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                        // 重排是「打开/收起抽屉」的开关，计数放在菜单项里，页头不再挂数字。
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    when {
-                                        runtime.planRearrangeOpen -> "⇄ 收起重排面板"
-                                        runtime.planRearrangeCount > 0 -> "⇄ 重排 · " + runtime.planRearrangeCount
-                                        else -> "⇄ 重排"
-                                    },
-                                )
-                            },
-                            onClick = {
-                                moreOpen = false
-                                runtime.togglePlanRearrange()
-                            },
-                        )
-                        HorizontalDivider(color = tokens.colors.rule)
-                        // 计划设置改的是「这个计划自己的属性」，和上面的面板开关不是一类事。
-                        DropdownMenuItem(
-                            text = { Text("计划设置") },
-                            onClick = {
-                                moreOpen = false
-                                runtime.openPlanSettings()
-                            },
-                        )
+                if (runtime.planTitle != null) {
+                    Spacer(Modifier.width(tokens.space.s))
+                    // 主操作：唯一带边框的动作，和两条文字链区分开；▤ 是「文档」的旧式符号，不引入图标依赖。
+                    // C-06：打开的是页内只读浮层，不再切到知识库页。
+                    ChromeButton(
+                        label = "▤ 计划文档",
+                        filled = false,
+                        onClick = onOpenPlanDoc,
+                    )
+                    Spacer(Modifier.width(tokens.space.s))
+                    Box {
+                        ChromeTextLink("⋯ 更多", onClick = { moreOpen = true })
+                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                            // 重排是「打开/收起抽屉」的开关，计数放在菜单项里，页头不再挂数字。
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when {
+                                            runtime.planRearrangeOpen -> "⇄ 收起重排面板"
+                                            runtime.planRearrangeCount > 0 -> "⇄ 重排 · " + runtime.planRearrangeCount
+                                            else -> "⇄ 重排"
+                                        },
+                                    )
+                                },
+                                onClick = {
+                                    moreOpen = false
+                                    runtime.togglePlanRearrange()
+                                },
+                            )
+                            HorizontalDivider(color = tokens.colors.rule)
+                            // 计划设置改的是「这个计划自己的属性」，和上面的面板开关不是一类事。
+                            DropdownMenuItem(
+                                text = { Text("计划设置") },
+                                onClick = {
+                                    moreOpen = false
+                                    runtime.openPlanSettings()
+                                },
+                            )
+                        }
                     }
                 }
-            }
-        },
-    )
+            },
+        )
+    }
 }
 
 /**

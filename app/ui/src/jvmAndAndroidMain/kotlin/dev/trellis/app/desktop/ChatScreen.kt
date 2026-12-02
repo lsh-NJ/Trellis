@@ -89,7 +89,6 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -830,9 +829,16 @@ private fun ChatConversation(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .onPointerEvent(PointerEventType.Scroll) { event ->
-                            val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                            if (dy > 0f) followNewest = false
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.type == PointerEventType.Scroll) {
+                                        val dy = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                        if (dy > 0f) followNewest = false
+                                    }
+                                }
+                            }
                         },
                 ) {
                     // E-30：对话区是主要滚动区，挂 hover 才出现的桌面滚动条。

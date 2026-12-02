@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>活动页重构 · 日 / 周 / 范围</title>
+<link rel="stylesheet" href="mist-glass-tokens.css">
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;min-height:100%}
+  body{
+    font-family:var(--font);color:var(--ink-1);
+    background:linear-gradient(180deg,var(--bg-top),var(--bg-bottom));
+    -webkit-font-smoothing:antialiased;font-size:14px;
+  }
+  .app{display:flex;min-height:100vh}
+  .rail{width:78px;flex:0 0 78px;display:flex;flex-direction:column;align-items:center;
+    padding:22px 0 18px;gap:8px;border-right:var(--hairline) solid var(--divider)}
+  .brand{width:34px;height:34px;border-radius:10px;background:var(--accent);color:var(--on-accent);
+    display:flex;align-items:center;justify-content:center;font-weight:700;font-size:15px;margin-bottom:18px}
+  .nav-item{width:54px;height:50px;border-radius:12px;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:3px;color:var(--ink-3);font-size:10px}
+  .nav-item .ico{font-size:17px;line-height:1}
+  .nav-item.active{background:var(--accent-weak);color:var(--accent);font-weight:600}
+  .nav-spacer{flex:1}
+  .page{flex:1;min-width:0;padding:26px 34px 40px;max-width:1280px;margin:0 auto}
+  .page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+  .title{font-size:26px;line-height:34px;font-weight:600;letter-spacing:-.02em;margin:0}
+  .sub{font-size:12px;color:var(--ink-2);margin-top:4px}
+  .head-actions{display:flex;gap:16px;padding-top:5px}
+  .link{font-size:12px;color:var(--ink-2);cursor:pointer}
+  .link:hover{color:var(--accent)}
+  .toolbar{display:flex;align-items:center;justify-content:space-between;margin-top:18px;gap:16px;min-height:30px}
+  .seg{display:inline-flex;padding:3px;border-radius:999px;background:var(--surface-sunken);
+    border:var(--hairline) solid var(--divider)}
+  .seg span{padding:6px 18px;border-radius:999px;font-size:12px;color:var(--ink-2)}
+  .seg span.on{background:var(--surface-2);color:var(--ink-1);font-weight:600;
+    box-shadow:0 1px 2px rgba(30,43,54,.06)}
+  .dates{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--ink-2)}
+  .navbtn{width:28px;height:28px;border-radius:999px;border:var(--hairline) solid var(--line-strong);
+    display:flex;align-items:center;justify-content:center;color:var(--ink-2);font-size:14px}
+  .ghost{font-size:12px;color:var(--ink-2);padding:4px 8px}
+  .rangebar{display:none;align-items:center;gap:8px;font-size:11px;color:var(--ink-2)}
+  .rangebar b{padding:5px 10px;border-radius:999px;border:var(--hairline) solid var(--divider);font-weight:400}
+  .rangebar b.on{background:var(--accent-weak);color:var(--accent);border-color:transparent;font-weight:600}
+  .view{display:none;margin-top:18px}
+  .view.active{display:block}
+  .summary{display:flex;align-items:baseline;gap:26px;padding:0 2px 14px;border-bottom:var(--hairline) solid var(--divider)}
+  .summary .big{font-size:30px;line-height:36px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .summary .lbl{font-size:11px;color:var(--ink-3);margin-top:2px}
+  .summary .side{font-size:19px;line-height:25px;font-weight:600;color:var(--ink-2);font-variant-numeric:tabular-nums}
+  .summary .side .lbl{font-size:10px}
+  .card{background:var(--surface);border-radius:14px;border:var(--hairline) solid var(--edge);padding:20px}
+  .card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:4px}
+  .card-title{font-size:15px;font-weight:600;letter-spacing:-.01em}
+  .card-sub{font-size:11px;color:var(--ink-3);margin-top:3px}
+  .day-grid{display:grid;grid-template-columns:360px 1fr;gap:18px;margin-top:18px;align-items:start}
+  .focus-card{padding-bottom:12px;position:relative}
+  .focus-total{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+  .focus-scroll{max-height:330px;overflow:hidden;margin-top:12px;position:relative;display:flex;flex-direction:column;justify-content:flex-end}
+  .focus-scroll::before{content:"";position:absolute;top:0;left:0;right:0;height:26px;z-index:2;pointer-events:none;
+    background:linear-gradient(var(--surface) 0%,rgba(250,251,254,.78) 45%,rgba(250,251,254,0) 100%)}
+  .frow{display:grid;grid-template-columns:52px 44px 1fr;gap:10px;align-items:start;
+    padding:10px 0;border-top:var(--hairline) solid var(--divider)}
+  .frow:first-child{border-top:0}
+  .ftime{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding-top:1px}
+  .fdur{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;padding-top:1px}
+  .fname .t{font-size:13px;font-weight:500;line-height:18px}
+  .pdot{display:inline-block;width:6px;height:6px;border-radius:2px;margin-right:7px;vertical-align:1px}
+  .fname .s{font-size:10px;color:var(--ink-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .frow.running{background:var(--accent-weak);border-radius:8px;margin:0 -8px;padding:10px 8px;border-top:0}
+  .frow.running .ftime{color:var(--accent)}
+  .frow.running .fdur{color:var(--accent);font-size:11px}
+
+  .aw-card{padding-bottom:18px}
+  .track{position:relative;height:26px;margin-top:14px;border-radius:7px;background:var(--surface-sunken);overflow:hidden}
+  .track span{position:absolute;top:0;bottom:0}
+  .axis{position:relative;height:22px;font-size:11px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+  .axis-tick{position:absolute;top:0;padding-top:7px;transform:translateX(-50%);white-space:nowrap}
+  .axis-tick::before{content:"";position:absolute;left:50%;top:0;width:1px;height:4px;background:var(--line-strong)}
+  .axis-tick:first-child{transform:none}.axis-tick:first-child::before{left:0}
+  .axis-tick:last-child{transform:translateX(-100%)}.axis-tick:last-child::before{left:auto;right:0}
+  .grid{display:grid;grid-template-columns:repeat(24,1fr);gap:3px;margin-top:16px}
+  .cell{height:11px;border-radius:2px;background:var(--surface-sunken)}
+  .grid-label{font-size:10px;color:var(--ink-3);margin-top:16px}
+  .legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:14px;font-size:11px;color:var(--ink-2)}
+  .legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;vertical-align:1px}
+
+  /* week timetable */
+  .tt-card{padding:18px 20px 20px}
+  .tt-head{display:grid;grid-template-columns:44px repeat(7,1fr);margin-top:14px;border-bottom:var(--hairline) solid var(--divider);padding-bottom:6px}
+  .tt-head .dh{text-align:center;font-size:10px;color:var(--ink-3);line-height:15px}
+  .tt-head .dh b{display:block;font-size:11px;color:var(--ink-1);font-weight:600}
+  .tt-head .dh.today b{color:var(--accent)}
+  .tt-viewport{position:relative;height:480px;overflow:hidden;margin-top:2px}
+  .tt-viewport::before,.tt-viewport::after{content:"";position:absolute;left:0;right:0;height:28px;z-index:3;pointer-events:none}
+  .tt-viewport::before{top:0;background:linear-gradient(var(--surface),rgba(250,251,254,.7),transparent)}
+  .tt-viewport::after{bottom:0;background:linear-gradient(transparent,rgba(250,251,254,.7),var(--surface))}
+  .tt-body{display:grid;grid-template-columns:44px 1fr;height:960px;transform:translateY(-320px)}
+  .hours{height:960px;display:flex;flex-direction:column;font-size:9px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+  .hours div{height:40px;line-height:40px;text-align:right;padding-right:7px;transform:translateY(-7px)}
+  .hours div:first-child{transform:none}
+  .days{display:grid;grid-template-columns:repeat(7,1fr);height:960px}
+  .day-col{position:relative;border-left:var(--hairline) solid var(--divider);
+    background:repeating-linear-gradient(to bottom,transparent 0 39px,var(--divider) 39px 40px)}
+  .day-col.today{background:repeating-linear-gradient(to bottom,transparent 0 39px,var(--divider) 39px 40px),var(--accent-weak)}
+  .blk{position:absolute;left:3px;right:3px;background:var(--accent);border-radius:3px;color:#fff;
+    font-size:8px;line-height:10px;padding:2px 3px;overflow:hidden;opacity:.92}
+  .blk b{font-weight:600}
+  .tt-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:10px;color:var(--ink-3)}
+  .tt-legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px;vertical-align:1px}
+  .aw-grid{display:grid;grid-template-columns:1fr 1.4fr;gap:18px;margin-top:18px}
+  .donut-wrap{display:flex;align-items:center;gap:18px;margin-top:12px}
+  .donut{width:120px;height:120px;border-radius:50%;flex:0 0 120px;position:relative;
+    background:conic-gradient(#256185 0 34%,#4F8A6E 34% 58%,#B07A3E 58% 76%,#7C6AA8 76% 89%,#9AA7B4 89% 100%)}
+  .donut:after{content:"";position:absolute;inset:29px;background:var(--surface);border-radius:50%}
+  .donut .center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;z-index:2;font-size:10px;color:var(--ink-3)}
+  .donut .center b{font-size:17px;color:var(--ink-1);font-weight:600}
+  .legend-list{flex:1;display:flex;flex-direction:column;gap:7px}
+  .ll{display:flex;align-items:center;font-size:11px;color:var(--ink-2)}
+  .ll b{margin-left:auto;color:var(--ink-1);font-weight:500;font-variant-numeric:tabular-nums}
+  .ll i{width:8px;height:8px;border-radius:2px;margin-right:7px}
+  .rank{display:flex;flex-direction:column;gap:0;margin-top:10px}
+  .rank-row{display:grid;grid-template-columns:110px 1fr 54px;gap:10px;align-items:center;
+    padding:7px 0;border-top:var(--hairline) solid var(--divider);font-size:11px}
+  .rank-row:first-child{border-top:0}
+  .rank-row .an{color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rank-bar{height:6px;border-radius:999px;background:var(--surface-sunken);overflow:hidden}
+  .rank-bar i{display:block;height:100%;border-radius:999px}
+  .rank-row .tm{text-align:right;font-variant-numeric:tabular-nums;color:var(--ink-1)}
+  .heat-wrap{display:flex;gap:56px;align-items:flex-start;justify-content:center;margin-top:16px}
+  .heat{display:grid;grid-template-columns:repeat(7,30px);gap:4px}
+  .heat .cellw{width:30px;height:30px;border-radius:3px;background:var(--surface-sunken);position:relative}
+  .heat .muted{opacity:.35}
+  .heat-labels{display:grid;grid-template-columns:repeat(7,30px);gap:4px;margin-bottom:5px;font-size:9px;color:var(--ink-3);text-align:center}
+  .heat-side{font-size:11px;color:var(--ink-2);line-height:1.9}
+  .heat-side b{color:var(--ink-1)}
+  .range-side{width:400px;display:flex;flex-direction:column;gap:14px}
+  .week-rail{display:flex;flex-direction:column;gap:9px}
+  .week-rail .wr-head{font-size:10px;font-weight:600;letter-spacing:.06em;color:var(--ink-3);margin-bottom:2px}
+  .week-line{display:grid;grid-template-columns:94px 1fr 54px;gap:9px;align-items:center;font-size:10px;color:var(--ink-2)}
+  .week-line .wb{height:5px;border-radius:999px;background:var(--surface-sunken);overflow:hidden}
+  .week-line .wb i{display:block;height:100%;border-radius:999px;background:var(--accent)}
+  .week-line b{text-align:right;font-weight:500;color:var(--ink-1);font-variant-numeric:tabular-nums}
+  .heat-scale{display:flex;align-items:center;gap:4px;font-size:10px;color:var(--ink-3);margin-top:12px}
+  .heat-scale i{width:16px;height:10px;border-radius:2px;display:block}
+  .footer-note{font-size:10px;color:var(--ink-3);margin-top:18px;text-align:right}
+  @media (max-width:980px){
+    .day-grid,.aw-grid{grid-template-columns:1fr}
+    .page{padding:22px 18px 30px}
+    .rail{display:none}
+    .summary{flex-wrap:wrap;gap:14px}
+  }
+
+  button,a{font:inherit;color:inherit}button{border:0;background:none;cursor:pointer}a{text-decoration:none}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .page{max-width:1188px}.toolbar{flex-wrap:wrap}.seg a,.dates a{padding:7px 12px}.seg .on{background:var(--surface);border-radius:24px;font-weight:600}
+  .summary{margin:22px 0 18px;align-items:flex-end}.big{color:var(--accent)}.summary .lbl,.card-sub,.fname .s{font-size:12px;color:var(--ink-2)}
+  .day-grid{grid-template-columns:1.05fr 1fr}.day-grid>.card:only-child{grid-column:1/-1}
+  .focus-scroll{display:block;overflow:auto}.focus-scroll:before,.tt-viewport:before,.tt-viewport:after{display:none}
+  .fname .t{font-size:15px}.frow{padding:14px 0}.card-title{font-size:18px}.fname .s{white-space:normal}
+  .minute{display:grid;grid-template-columns:42px repeat(4,minmax(0,1fr));gap:5px;align-items:center;margin:8px 0;font-size:11px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+  .minute-group{display:grid;grid-template-columns:repeat(15,minmax(0,1fr));gap:1px}
+  .minute-group i{display:block;aspect-ratio:1;border-radius:1px;background:var(--divider)}
+  .minute-key{margin-top:4px;font-size:10px}
+  .minute-style{--minute-code:#567B9F;--minute-read:#A87846;--minute-note:#5D8574}
+  [data-theme="dark"] .minute-style{--minute-code:#7298BA;--minute-read:#BE915F;--minute-note:#77A28D}
+  .screen-key{display:inline-block;width:8px;height:8px;border-radius:1px;margin-right:6px}
+  .tt-viewport{overflow:auto}.tt-body{transform:none}.blk{padding:0;border:0;opacity:1}
+  .picked{outline:2px solid var(--accent);outline-offset:2px}.detail{margin-top:16px;border-top:1px solid var(--divider);padding-top:14px;min-height:40px;font-size:14px}
+  .calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr)) minmax(100px,2.5fr);gap:5px;align-items:center;margin-top:18px}
+  .calendar small{text-align:center}.tile{height:36px;border-radius:5px;display:grid;place-items:center;font-size:12px;font-variant-numeric:tabular-nums}.weekly{display:flex;align-items:center;gap:8px;padding-left:6px}.weekly i{height:5px;background:var(--accent);border-radius:4px}.weekly b{white-space:nowrap}
+  .rank-row{grid-template-columns:80px 1fr 100px}.summary .side{line-height:1.3}.dates{flex-wrap:wrap;gap:3px}
+  .bars{display:flex;gap:5px;align-items:end;height:150px}.bars a{flex:1;text-align:center;font-size:11px}.bars i{display:block;background:var(--accent);margin:4px 0}
+  .longheat{overflow:auto}.longgrid{display:grid;grid-template-rows:repeat(7,24px);grid-auto-flow:column;grid-auto-columns:24px;gap:3px;width:max-content}.longgrid .tile{height:24px}
+  @media(max-width:899px){.day-grid,.aw-grid{grid-template-columns:1fr}.toolbar{gap:8px}.calendar{gap:3px;grid-template-columns:repeat(7,minmax(0,1fr)) 65px}.weekly{font-size:11px}.tt-head .dh b{font-size:10px}.page{padding:18px 12px}.card{padding:15px}.donut-wrap{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="rail">
+    <div class="brand">T</div>
+    <div class="nav-item"><span class="ico">✓</span><span>任务</span></div>
+    <div class="nav-item"><span class="ico">▤</span><span>计划</span></div>
+    <div class="nav-item"><span class="ico">◇</span><span>知识库</span></div>
+    <div class="nav-item"><span class="ico">✦</span><span>对话</span></div>
+    <div class="nav-item active"><span class="ico">◔</span><span>活动</span></div>
+    <div class="nav-spacer"></div>
+    <div class="nav-item"><span class="ico">⚙</span><span>设置</span></div>
+  </div>
+
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <h1 class="title">活动</h1>
+        <div class="sub" id="subtitle"></div>
+      </div>
+      <div class="head-actions"><span class="link">同步</span><span class="link">分类规则</span></div>
+    </div>
+
+    <div class="toolbar"><nav class="seg" id="tabs"></nav><div class="dates" id="controls"></div></div>
+    <main id="content"></main>
+  </div>
+</div>
+<script>
+const params = new URLSearchParams(location.search);
+const view = ['week','range'].includes(params.get('view')) ? params.get('view') : 'day';
+// Integer days and minutes represent the fixture's local civil time.
+const today = Date.UTC(2026,11,1)/86400000;
+const iso = d => new Date(d*86400000).toISOString().slice(0,10);
+const md = d => iso(d).slice(5).replace('-','.');
+const parseDay = s => Date.parse(s)/86400000;
+const chosen = parseDay(params.get('date')) || today;
+const monday = d => d - (d+3)%7;
+const weekdays = [...'一二三四五六日'];
+const clock = m => [Math.floor(m/60),m%60].map(n=>String(n).padStart(2,'0')).join(':');
+const duration = m => m>=60 ? Math.floor(m/60)+'h'+(m%60?' '+m%60+'′':'') : m+'′';
+const link = (v,d=chosen) => '?view='+v+'&date='+iso(d);
+const el = id => document.getElementById(id);
+const plans = [
+  ['RAG 入门','#194350'],['系统设计','#FF8882'],['待办','#6B7280']
+];
+const sessions = [];
+function record(offset,title,plan,path,intervals){
+  sessions.push({title,plan,path,intervals:intervals.map(pair=>pair.map(m=>(today+offset)*1440+m))});
+}
+for(const offset of [-28,-26,-21,-17,-14,-12,-8,-5]){
+  record(offset,'读一节检索笔记',0,'第 2 章 · 检索',[[560,595]]);
+}
+record(-1,'给缓存失效补一张时序图',1,'第 3 章 · 缓存',[[1420,1430],[1435,1455]]);
+record(0,'跑通最小向量检索',0,'第 2 章 · 检索',[[555,580]]);
+record(0,'重做昨天的两道错题',2,'算法复习',[[625,650]]);
+function parts(day){
+  const start=day*1440;
+  return sessions.flatMap(s=>s.intervals.map(([a,b])=>({s,a:Math.max(a-start,0),b:Math.min(b-start,1440)})).filter(p=>p.b>p.a));
+}
+function minutes(d){return parts(d).reduce((sum,p)=>sum+p.b-p.a,0)}
+const apps=[['VS Code','编程','#256185'],['PDF Expert','阅读','#B07A3E'],['Notes','笔记','#4F8A6E']];
+// Short switches in the morning use the same app totals as the longer example runs.
+const screenRuns = [
+  [0,550,567,0],[0,567,571,1],[0,571,573,2],[0,573,577,0],
+  [0,577,580,1],[0,580,583,0],[0,583,584,2],[0,584,587,0],
+  [0,587,589,1],[0,589,590,2],[0,600,613,0],[0,613,625,1],
+  [0,630,636,2],[0,636,640,1],[0,640,645,2],
+  [-5,565,605,1],[-12,600,655,0]
+];
+const screen = screenRuns.map(([offset,a,b,app])=>({d:today+offset,a,b,app}));
+const minuteColors = ['var(--minute-code)','var(--minute-read)','var(--minute-note)'];
+function timelineBounds(events) {
+  const firstMinute = Math.min(...events.map(event => event.a));
+  const lastMinute = Math.max(...events.map(event => event.b));
+  return [Math.floor(firstMinute/60)*60, Math.ceil(lastMinute/60)*60];
+}
+function timelineTicks(start, end, width) {
+  const span = end - start;
+  const minGap = 54;
+  const stepHours = [1,2,3,4,6,8,12,24].find(hours => hours*60*width/span >= minGap) ?? 24;
+  const ticks = [start];
+  for (let minute = start + stepHours*60; minute < end; minute += stepHours*60) {
+    if ((end-minute)*width/span >= minGap) ticks.push(minute);
+  }
+  return [...ticks,end];
+}
+const metric=(value,label,primary=false)=>'<div><div class="'+(primary?'big':'side')+'">'+value+'</div><div class="lbl">'+label+'</div></div>';
+const card=(title,body)=>'<section class="card"><div class="card-title">'+title+'</div>'+body+'</section>';
+const dot=color=>'<i class="pdot" style="background:'+color+'"></i>';
+function screenCards(events){
+  if(!events.length)return '';
+  const totals=apps.map((_,i)=>events.filter(e=>e.app===i).reduce((sum,e)=>sum+e.b-e.a,0));
+  const sum=totals.reduce((a,b)=>a+b,0);
+  let end=0;
+  const stops=[], legend=[],rows=[];
+  for(const i of Array.from(totals.keys()).sort((a,b)=>totals[b]-totals[a])){
+    if(!totals[i])continue;
+    const [name,category,color]=apps[i], share=totals[i]*100/sum;
+    stops.push(color+' '+end+'% '+(end+share)+'%');end+=share;
+    legend.push('<div class="ll">'+dot(color)+category+'<b>'+duration(totals[i])+'</b></div>');
+    rows.push('<div class="rank-row"><span>'+name+'</span><span class="rank-bar"><i style="width:'+share+'%;background:'+color+'"></i></span><span class="tm">'+duration(totals[i])+' · '+share.toFixed(1)+'%</span></div>');
+  }
+  return '<div class="aw-grid">'+card('屏幕分类占比','<div class="donut-wrap"><div class="donut" style="background:conic-gradient('+stops.join(',')+')"><div class="center"><b>'+duration(sum)+'</b>屏幕活跃</div></div><div class="legend-list">'+legend.join('')+'</div></div>')+card('应用使用排行','<div class="card-sub">占所选日期屏幕活跃时间</div>'+rows.join(''))+'</div>';
+}
+const rangeDays=Math.min(366,Math.max(1,Number(params.get('days'))||30));
+let first=view==='week'?monday(chosen):view==='range'?chosen-rangeDays+1:chosen;
+let last=view==='week'?first+6:chosen;
+const days=Array.from({length:last-first+1},(_,i)=>first+i);
+const events=screen.filter(e=>e.d>=first&&e.d<=last);
+const list=parts(chosen);
+const active=days.filter(d=>minutes(d)>0).length;
+el('tabs').innerHTML=['day','week','range'].map((v,i)=>'<a class="'+(v===view?'on':'')+'" href="'+link(v)+'">'+['日','周','范围'][i]+'</a>').join('');
+el('subtitle').textContent=view==='day'?iso(chosen)+' · 周'+weekdays[chosen-monday(chosen)]:md(first)+' — '+md(last);
+el('controls').innerHTML=view==='range'?[7,30,90].map(n=>'<a href="'+link(view)+'&days='+n+'">'+(rangeDays===n?'<b>'+n+' 天</b>':n+' 天')+'</a>').join('')+'<details><summary>自定义</summary><form><input type="hidden" name="view" value="range"><input type="date" name="date" aria-label="截止日期" value="'+iso(last)+'" required><input type="number" name="days" aria-label="天数" min="1" max="366" value="'+rangeDays+'" required> 天 <button>应用</button></form></details>':'<a href="'+link(view,chosen-(view==='week'?7:1))+'">‹ 上一'+(view==='week'?'周':'天')+'</a><a href="'+link(view,today)+'">今天</a><a href="'+link(view,chosen+(view==='week'?7:1))+'">下一'+(view==='week'?'周':'天')+' ›</a>';
+let html='<div class="summary">'+metric(duration(days.reduce((s,d)=>s+minutes(d),0)),view==='day'?'当日专注 · '+new Set(list.map(p=>p.s)).size+' 段':view==='week'?'本周专注':'累计专注',true)+(view==='range'?metric(active+' 天','有专注记录'):'')+(events.length?metric(duration(events.reduce((s,e)=>s+e.b-e.a,0)),'屏幕活跃'):'')+'</div>';
+if(view==='day'){
+  const rows=Array.from(new Set(list.map(p=>p.s))).map(s=>{
+    const spans=list.filter(p=>p.s===s);
+    const time=clock(spans[0].a), mins=spans.reduce((n,p)=>n+p.b-p.a,0);
+    return '<div class="frow"><span class="ftime">'+time+'</span><span class="fdur">'+duration(mins)+'</span><div class="fname"><div class="t">'+dot(plans[s.plan][1])+s.title+'</div><div class="s">'+plans[s.plan][0]+' › '+s.path+(s.intervals[0][0]<chosen*1440?' · 续自前日':'')+'</div></div></div>';
+  });
+  let aw='';
+  if(events.length){
+    const hours=Array.from({length:24},(_,h)=>h).filter(h=>events.some(e=>e.a<(h+1)*60&&e.b>h*60));
+    const quarterLabels = '<div class="minute minute-key" aria-hidden="true"><span></span><span>:00</span><span>:15</span><span>:30</span><span>:45</span></div>';
+    const grid = hours.map(hour => {
+      const quarters = Array.from({length:4}, (_,quarter) => {
+        const squares = Array.from({length:15}, (_,index) => {
+          const minute = hour*60 + quarter*15 + index;
+          const event = events.find(e=>e.a<=minute && e.b>minute);
+          const label = clock(minute) + ' · ' + (event ? apps[event.app][1]+' · '+apps[event.app][0] : '无活跃记录');
+          const color = event ? ' style="background:'+minuteColors[event.app]+'"' : '';
+          return '<i title="'+label+'"'+color+'></i>';
+        }).join('');
+        return '<span class="minute-group">'+squares+'</span>';
+      }).join('');
+      return '<div class="minute"><span>'+clock(hour*60)+'</span>'+quarters+'</div>';
+    }).join('');
+    const [start,end] = timelineBounds(events);
+    const span = end - start;
+    const overview = events.map(event => {
+      const left = (event.a-start)*100/span;
+      const width = (event.b-event.a)*100/span;
+      const label = clock(event.a)+'–'+clock(event.b)+' · '+apps[event.app][0];
+      return '<span title="'+label+'" style="left:'+left+'%;width:'+width+'%;background:'+minuteColors[event.app]+'"></span>';
+    }).join('');
+    const key = apps.map((app,index) => {
+      if(!events.some(e=>e.app===index))return '';
+      return '<span><i class="screen-key" style="background:'+minuteColors[index]+'"></i>'+app[1]+'</span>';
+    }).join('');
+    aw=card('屏幕时间轴','<div class="minute-style"><div class="track">'+overview+'</div><div class="axis" id="screen-axis" data-start="'+start+'" data-end="'+end+'"></div><div class="grid-label">分钟明细</div>'+quarterLabels+grid+'<div class="legend">'+key+'</div></div>');
+  }
+  html+='<div class="day-grid">'+card('专注记录','<div class="card-sub">'+(chosen===today?'今天':'当日')+'<span style="float:right">＋ 开始专注</span></div><div class="focus-scroll">'+(rows.join('')||'当天还没有专注记录。')+'</div>')+aw+'</div>';
+  if(chosen>today)html=card('这一天还没到','');
+}
+let selected;
+if(view==='week'){
+  let head='<div></div>',columns='',used=new Set();
+  for(const d of days){
+    head+='<a class="dh '+(d===today?'today':'')+'" href="'+link('day',d)+'"><b>周'+weekdays[d-first]+'</b>'+md(d)+'<br>'+(minutes(d)?duration(minutes(d)):'—')+'</a>';
+    let blocks='';
+    for(const {s,a,b} of parts(d)){
+      used.add(s.plan);
+      const detail=md(d)+' · '+clock(a)+'–'+clock(b)+' · '+duration(b-a)+'　'+s.title+'　'+plans[s.plan][0]+' › '+s.path;
+      blocks+='<button class="blk" aria-label="'+detail+'" data-detail="'+detail+'" style="top:'+a*2/3+'px;height:'+(b-a)*2/3+'px;background:'+plans[s.plan][1]+'">'+(b-a>=48?s.title:'')+'</button>';
+      if(d===chosen&&!selected&&a>=480)selected=detail;
+    }
+    columns+='<div class="day-col '+(d===today?'today':'')+'">'+blocks+'</div>';
+  }
+  const hours=Array.from({length:24},(_,h)=>'<div>'+clock(h*60)+'</div>').join('');
+  html+=card('专注时间表','<div class="tt-head">'+head+'</div><div class="tt-viewport"><div class="tt-body"><div class="hours">'+hours+'</div><div class="days">'+columns+'</div></div></div><div class="tt-legend">'+[...used].map(i=>'<span>'+dot(plans[i][1])+plans[i][0]+'</span>').join('')+'</div><div class="detail" id="detail" aria-live="polite">'+(selected||(used.size?'选择记录查看详情':'本周还没有专注记录。'))+'</div>')+screenCards(events);
+}
+if(view==='range'){
+  const peak=Math.max(1,...days.map(minutes));
+  const colors=['var(--surface-sunken)','#d7e7ed','#a3c4ce','#6092a3','#265e75'];
+  const tile=d=>{
+    if(d<first||d>last)return '<span></span>';
+    const n=minutes(d),level=Math.ceil(n*4/peak);
+    const label=iso(d)+' · '+duration(n);
+    return '<a class="tile" href="'+link('day',d)+'" title="'+label+'" aria-label="'+label+'" style="background:'+colors[level]+';color:'+(level>=3?'white':'var(--ink-1)')+'">'+Number(iso(d).slice(-2))+'</a>';
+  };
+  let chart='';
+  if(rangeDays<=14){
+    chart='<div class="bars">'+days.map(d=>'<a href="'+link('day',d)+'">'+(minutes(d)?duration(minutes(d)):'')+'<i style="height:'+Math.max(1,minutes(d)*80/peak)+'px"></i>'+md(d)+'</a>').join('')+'</div>';
+  }else if(rangeDays<=45){
+    const weeks=[];
+    for(let d=monday(first);d<=last;d+=7)weeks.push(Array.from({length:7},(_,i)=>d+i));
+    const sums=weeks.map(w=>w.filter(d=>d>=first&&d<=last).reduce((n,d)=>n+minutes(d),0));
+    chart='<div class="calendar">'+[...weekdays,'周合计'].map(s=>'<small>'+s+'</small>').join('')+weeks.map((w,i)=>w.map(tile).join('')+'<div class="weekly"><i style="width:'+sums[i]/Math.max(1,...sums)*45+'%"></i><b>'+duration(sums[i])+'</b></div>').join('')+'</div>';
+  }else{
+    let cells='',months={};
+    for(let d=monday(first);d<=monday(last)+6;d++)cells+=tile(d);
+    for(const d of days){const m=iso(d).slice(0,7);months[m]=(months[m]||0)+minutes(d)}
+    chart='<div class="longheat"><div class="longgrid">'+cells+'</div></div><div class="legend">'+Object.entries(months).map(([m,n])=>m+' · '+duration(n)).join('　')+'</div>';
+  }
+  html+=card(rangeDays<=14?'每日专注':'专注日历',chart+(rangeDays>14?'<div class="heat-scale">少 '+colors.map(c=>'<i style="background:'+c+'"></i>').join('')+' 多</div>':''))+screenCards(events);
+}
+el('content').innerHTML=html;
+const screenAxis = el('screen-axis');
+if (screenAxis) {
+  const start = Number(screenAxis.dataset.start);
+  const end = Number(screenAxis.dataset.end);
+  function renderTicks() {
+    const ticks = timelineTicks(start,end,screenAxis.clientWidth);
+    screenAxis.innerHTML = ticks.map(minute => {
+      const position = (minute-start)*100/(end-start);
+      return '<span class="axis-tick" style="left:'+position+'%">'+clock(minute)+'</span>';
+    }).join('');
+  }
+  renderTicks();
+  new ResizeObserver(renderTicks).observe(screenAxis);
+}
+if(view==='week'){
+  const viewport=document.querySelector('.tt-viewport');
+  viewport.scrollTop=300;
+  function pick(block){
+    document.querySelector('.picked')?.classList.remove('picked');
+    block.classList.add('picked');
+    el('detail').textContent=block.dataset.detail;
+  }
+  document.querySelectorAll('.blk').forEach(block=>{
+    block.onclick=block.onfocus=()=>pick(block);
+    if(block.dataset.detail===selected)pick(block);
+  });
+}
+</script>
+</body></html>

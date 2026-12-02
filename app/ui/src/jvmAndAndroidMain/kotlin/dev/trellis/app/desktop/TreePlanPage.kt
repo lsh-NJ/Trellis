@@ -338,6 +338,7 @@ private fun TreePlanSidebar(
                 items(filteredActive, key = { it.plan.id.value }) { summary ->
                     TreePlanSidebarRow(
                         summary = summary,
+                        planColor = runtime.focusPlanColor(summary.plan.id.value),
                         selected = summary.plan.id == runtime.treePlanFocusId,
                         onClick = { onSelect(summary.plan.id) },
                     )
@@ -354,6 +355,7 @@ private fun TreePlanSidebar(
                     items(archived.filter(::matches), key = { it.plan.id.value }) { summary ->
                         TreePlanSidebarRow(
                             summary = summary,
+                            planColor = runtime.focusPlanColor(summary.plan.id.value),
                             selected = summary.plan.id == runtime.treePlanFocusId,
                             onClick = { onSelect(summary.plan.id) },
                         )
@@ -393,6 +395,7 @@ private fun TreeSidebarEmpty(text: String) {
 @Composable
 private fun TreePlanSidebarRow(
     summary: TreePlanSummary,
+    planColor: androidx.compose.ui.graphics.Color,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -412,7 +415,7 @@ private fun TreePlanSidebarRow(
             Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(if (selected) t.colors.accent else if (plan.isArchived) t.colors.ink3 else t.colors.ruleStrong),
+                .background(planColor),
         )
         Spacer(Modifier.width(t.space.s))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -483,6 +486,7 @@ private fun TreePlanMain(
             TreePlanHeader(
                 plan = plan,
                 summary = snapshot.summary,
+                planColor = runtime.focusPlanColor(plan.id.value),
                 onEditDoc = onEditDoc,
                 onArchive = { onArchive(!plan.isArchived) },
             )
@@ -555,6 +559,7 @@ private fun TreePlanMain(
 private fun TreePlanHeader(
     plan: dev.trellis.domain.plan.tree.TreePlan,
     summary: TreePlanSummary,
+    planColor: androidx.compose.ui.graphics.Color,
     onEditDoc: () -> Unit,
     onArchive: () -> Unit,
 ) {
@@ -567,7 +572,10 @@ private fun TreePlanHeader(
                 color = t.colors.ink3,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(plan.title, style = t.type.page, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlanColorDot(planColor)
+                Text(plan.title, style = t.type.page, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
+            }
             if (plan.goal.isNotBlank()) {
                 Text(plan.goal, style = t.type.meta, color = t.colors.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -1833,7 +1841,7 @@ private fun treeNodeExists(ref: PlanNodeRef, snapshot: TreePlanSnapshot?): Boole
     }
 }
 
-private fun treeNodePath(ref: PlanNodeRef, snapshot: TreePlanSnapshot): String {
+internal fun treeNodePath(ref: PlanNodeRef, snapshot: TreePlanSnapshot): String {
     return when (ref.kind) {
         PlanNodeKind.PLAN -> snapshot.plan.title
         PlanNodeKind.THEME -> {

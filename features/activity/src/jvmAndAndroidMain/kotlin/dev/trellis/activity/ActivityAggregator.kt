@@ -60,6 +60,7 @@ class ActivityAggregator(
         val directMs = LinkedHashMap<String, Long>()
         val totalMs = LinkedHashMap<String, Long>()
         val appMs = LinkedHashMap<String, Long>()
+        val appCategories = LinkedHashMap<String, MutableMap<String, Long>>()
         var observedMs = 0L
         var afkMs = 0L
         var excludedMs = 0L
@@ -86,6 +87,9 @@ class ActivityAggregator(
             for (segment in segments) {
                 val app = segment.app?.takeIf { it.isNotBlank() } ?: UNKNOWN_APP
                 appMs[app] = (appMs[app] ?: 0L) + segment.durationMs
+                val category = taxonomy.pathOf(segment.categoryId).firstOrNull()?.id ?: segment.categoryId
+                val counts = appCategories.getOrPut(app) { linkedMapOf() }
+                counts[category] = (counts[category] ?: 0L) + segment.durationMs
             }
             cursor = settings.dayEndMs(cursor)
         }
@@ -104,7 +108,10 @@ class ActivityAggregator(
         }.sortedByDescending { it.totalMs }
 
         val topApps = appMs.entries
-            .map { AppSlice(app = it.key, durationMs = it.value) }
+            .map { (app, duration) ->
+                val category = appCategories[app]?.maxByOrNull { it.value }?.key
+                AppSlice(app, duration, category?.let { taxonomy.node(it)?.color })
+            }
             .sortedByDescending { it.durationMs }
             .take(TOP_APPS)
 
@@ -548,6 +555,7 @@ data class CategorySlice(
 data class AppSlice(
     val app: String,
     val durationMs: Long,
+    val categoryColor: String? = null,
 )
 
 /**

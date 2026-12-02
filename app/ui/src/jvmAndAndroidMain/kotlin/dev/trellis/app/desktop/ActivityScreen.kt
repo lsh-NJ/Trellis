@@ -5,10 +5,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,29 +50,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.trellis.activity.AppSlice
 import dev.trellis.activity.CategorySlice
 import dev.trellis.activity.ClassificationExplanation
+import dev.trellis.activity.FocusSession
 import dev.trellis.activity.DaySummary
 import dev.trellis.activity.RangeSummary
 import dev.trellis.activity.Segment
-import dev.trellis.ui.LocalCardStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.atan2
@@ -76,6 +86,7 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /**
@@ -90,22 +101,62 @@ import java.time.format.DateTimeFormatter
 @Composable
 internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
+    val today = runtime.clock.today()
+    val zone = runtime.clock.zone
 
     var mode by remember { mutableStateOf(ActivityMode.Day) }
     // 从计划页「AI 自动完成」卡片点「学习 · 网页标题」过来时直接落在归因那天；
     // 其余进入方式照旧落在今天。
-    var selectedDay by remember { mutableStateOf(runtime.pendingActivityDay ?: LocalDate.now()) }
-    var rangeStart by remember { mutableStateOf(LocalDate.now().minusDays(6)) }
-    var rangeEnd by remember { mutableStateOf(LocalDate.now()) }
+    var selectedDay by remember { mutableStateOf(runtime.pendingActivityDay ?: today) }
+    var rangeStart by remember { mutableStateOf(today.minusDays(29)) }
+    var rangeEnd by remember { mutableStateOf(today) }
 
-    var daySummary by remember { mutableStateOf<DaySummary?>(null) }
-    var daySegments by remember { mutableStateOf<List<Segment>>(emptyList()) }
+    var daySummary by remember(selectedDay) { mutableStateOf<DaySummary?>(null) }
+    var daySegments by remember(selectedDay) { mutableStateOf<List<Segment>>(emptyList()) }
     var rangeSummary by remember { mutableStateOf<RangeSummary?>(null) }
-    var loading by remember { mutableStateOf(false) }
+    var showFocusTargets by remember { mutableStateOf(false) }
+    val weekStart = selectedDay.minusDays((selectedDay.dayOfWeek.value - 1).toLong())
+    val first = when (mode) {
+        ActivityMode.Week -> weekStart
+        ActivityMode.Range -> rangeStart
+        else -> selectedDay
+    }
+    val last = when (mode) {
+        ActivityMode.Week -> weekStart.plusDays(6)
+        ActivityMode.Range -> rangeEnd
+        else -> selectedDay
+    }
+    var focusSessions by remember(first, last) { mutableStateOf<List<FocusSession>>(emptyList()) }
+    var focusReadError by remember(first, last) { mutableStateOf(false) }
+    var focusLoading by remember(first, last) { mutableStateOf(true) }
+    LaunchedEffect(first, last, mode, runtime.focusRevision) {
+        if (mode !in listOf(ActivityMode.Day, ActivityMode.Week, ActivityMode.Range)) return@LaunchedEffect
+        try {
+            focusSessions = runtime.focusSessions(first, last)
+            focusReadError = false
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            focusReadError = true
+        } finally {
+            focusLoading = false
+        }
+    }
+    val active = runtime.activeFocus.takeIf { mode == ActivityMode.Day && selectedDay == today }
+    val now = if (active != null) {
+        @Suppress("UNUSED_VARIABLE") val tick = runtime.timerElapsedSeconds
+        runtime.clock.nowMs()
+    } else 0L
+    val focusDays = remember(first, last, focusSessions, active, now, zone) {
+        val records = focusSessions + listOfNotNull(active)
+        generateSequence(first) { it.plusDays(1).takeUnless { next -> next > last } }
+            .map { focusDay(it, records, zone, now) }.toList()
+    }
 
     // 同步成功一次就加一，让下面的 LaunchedEffect 重新取数；同步失败只显示一句话，不清空已有画面。
     var reloadTick by remember { mutableStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
+    var rangeMessage by remember { mutableStateOf<String?>(null) }
 
     var showStartPicker by remember { mutableStateOf(false) }
     var showEndPicker by remember { mutableStateOf(false) }
@@ -131,17 +182,14 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
 
     LaunchedEffect(mode, selectedDay, reloadTick) {
         if (mode != ActivityMode.Day) return@LaunchedEffect
-        loading = true
         daySummary = runtime.activityDay(noonOf(selectedDay))
         daySegments = runtime.activitySegments(noonOf(selectedDay))
-        loading = false
     }
 
-    LaunchedEffect(mode, rangeStart, rangeEnd, reloadTick) {
-        if (mode != ActivityMode.Range) return@LaunchedEffect
-        loading = true
-        rangeSummary = runtime.activityRange(noonOf(rangeStart), noonOf(rangeEnd))
-        loading = false
+    LaunchedEffect(mode, first, last, reloadTick) {
+        if (mode != ActivityMode.Range && mode != ActivityMode.Week) return@LaunchedEffect
+        rangeSummary = null
+        rangeSummary = runtime.activityRange(noonOf(first), noonOf(last))
     }
 
     Column(
@@ -156,16 +204,19 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
             mode = mode,
             onMode = { mode = it },
             selectedDay = selectedDay,
+            today = today,
             onDay = { selectedDay = it },
             rangeStart = rangeStart,
             rangeEnd = rangeEnd,
             onPickStart = { showStartPicker = true },
             onPickEnd = { showEndPicker = true },
             onQuickRange = { days ->
-                rangeEnd = LocalDate.now()
+                rangeEnd = today
                 rangeStart = rangeEnd.minusDays(days)
+                rangeMessage = null
             },
-            message = message,
+            message = listOfNotNull(message, rangeMessage.takeIf { mode == ActivityMode.Range }, runtime.focusMessage, if (focusReadError) "专注记录读取失败" else null)
+                .joinToString("\n").ifBlank { null },
             onSync = {
                 scope.launch {
                     runtime.syncActivity()
@@ -178,21 +229,69 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
         Spacer(Modifier.height(16.dp))
 
         when (mode) {
-            ActivityMode.Day -> DayView(
-                summary = daySummary,
-                segments = daySegments,
-                loading = loading,
-                hideUntracked = hideUntracked,
-                onHideUntrackedChange = { hideUntracked = it },
-                onOpenDetail = { detail = it },
-            )
+            ActivityMode.Day -> {
+                if (selectedDay > today) {
+                    Text("这一天还没到。")
+                } else if (focusLoading) {
+                    Text("正在读取专注记录…")
+                } else {
+                    val day = focusDays.first()
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        item {
+                            ActivitySummary(day.totalMs, "当日专注 · ${(day.slices.map { it.session.id } + listOfNotNull(active?.id)).distinct().size} 段",
+                                daySummary?.takeIf { !it.isEmpty }?.activeMs)
+                            if (focusSessions.any { it.status == "recovered" }) Text("已恢复中断的专注记录", style = LocalTrellisTokens.current.type.meta)
+                        }
+                        item {
+                            val focus: @Composable () -> Unit = {
+                                androidx.compose.runtime.key(selectedDay) {
+                                    DayFocusCard(day, zone, runtime::focusPlanColor, active,
+                                        when {
+                                            runtime.timerRunning -> "进行中"
+                                            runtime.timerFinished -> "计时结束"
+                                            else -> "已暂停"
+                                        }, if (selectedDay == today) ({ showFocusTargets = true }) else null)
+                                }
+                            }
+                            val summary = daySummary
+                            if (summary == null || daySegments.isEmpty()) {
+                                focus()
+                            } else BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                if (maxWidth >= 900.dp) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                        Box(Modifier.weight(1.05f)) { focus() }
+                                        Box(Modifier.weight(1f)) { TimelineCard(summary, daySegments) { detail = it } }
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                        focus()
+                                        TimelineCard(summary, daySegments) { detail = it }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-            ActivityMode.Range -> RangeView(
-                summary = rangeSummary,
-                loading = loading,
-                hideUntracked = hideUntracked,
-                onHideUntrackedChange = { hideUntracked = it },
-            )
+            ActivityMode.Week, ActivityMode.Range -> {
+                val week = mode == ActivityMode.Week
+                val screen = rangeSummary?.takeIf { !it.isEmpty }
+                val openDay: (LocalDate) -> Unit = { selectedDay = it; mode = ActivityMode.Day }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    item {
+                        ActivitySummary(focusDays.sumOf { it.totalMs }, if (week) "本周专注" else "累计专注",
+                            screen?.activeMs, if (week) null else focusDays.count { it.totalMs > 0 })
+                    }
+                    item {
+                        if (week) WeekFocusCard(focusDays, today, zone, runtime::focusPlanColor, openDay)
+                        else RangeFocusCard(focusDays, openDay)
+                    }
+                    if (screen != null) item {
+                        RangeScreenCards(screen, hideUntracked) { hideUntracked = it }
+                    }
+                }
+            }
 
             ActivityMode.Rules -> ActivityRulesView(
                 runtime = runtime,
@@ -207,13 +306,16 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
         }
     }
 
+    if (showFocusTargets) FocusTargetPicker(runtime) { showFocusTargets = false }
+
     if (showStartPicker) {
         ActivityDatePicker(
             initial = rangeStart,
             onDismiss = { showStartPicker = false },
             onPick = { picked ->
                 rangeStart = picked
-                if (rangeEnd < rangeStart) rangeEnd = rangeStart
+                rangeMessage = if (rangeEnd > rangeStart.plusDays(365)) "已将范围缩至 366 天。" else null
+                rangeEnd = rangeEnd.coerceIn(rangeStart, rangeStart.plusDays(365))
                 showStartPicker = false
             },
         )
@@ -225,7 +327,8 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
             onDismiss = { showEndPicker = false },
             onPick = { picked ->
                 rangeEnd = picked
-                if (rangeStart > rangeEnd) rangeStart = rangeEnd
+                rangeMessage = if (rangeStart < rangeEnd.minusDays(365)) "已将范围缩至 366 天。" else null
+                rangeStart = rangeStart.coerceIn(rangeEnd.minusDays(365), rangeEnd)
                 showEndPicker = false
             },
         )
@@ -274,7 +377,7 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
     }
 }
 
-internal enum class ActivityMode { Day, Range, Rules, Task }
+internal enum class ActivityMode { Day, Week, Range, Rules, Task }
 
 /**
  * 页头：页面标题 + 视图切换 + 日期导航。
@@ -289,6 +392,7 @@ private fun ActivityHeader(
     mode: ActivityMode,
     onMode: (ActivityMode) -> Unit,
     selectedDay: LocalDate,
+    today: LocalDate,
     onDay: (LocalDate) -> Unit,
     rangeStart: LocalDate,
     rangeEnd: LocalDate,
@@ -309,54 +413,58 @@ private fun ActivityHeader(
                 syncLabel(runtime),
             ).joinToString(" · "),
             // 「同步」不是视图，是页级动作：放页头右侧，不和四个视图并列（否则等于没有主次）。
-            actions = { ChromeTextLink("同步", onClick = onSync) },
+            actions = {
+                ChromeTextLink("同步", onClick = onSync)
+                if (mode == ActivityMode.Rules && !runtime.planTreeEnabled) {
+                    ChromeTextLink("任务时间", onClick = { onMode(ActivityMode.Task) })
+                }
+                ChromeTextLink("分类规则", onClick = { onMode(if (mode == ActivityMode.Rules) ActivityMode.Day else ActivityMode.Rules) })
+            },
         )
 
         Spacer(Modifier.height(12.dp))
 
-        // 四个视图是同一件事的四种看法：分段控件（单选），不是四个并列按钮。
-        // 新计划模块暂时没有 activity → action 的归因链路，先不展示旧 occurrence 任务时间视图。
-        val modes = if (runtime.planTreeEnabled) {
-            listOf(ActivityMode.Day, ActivityMode.Range, ActivityMode.Rules)
-        } else {
-            listOf(ActivityMode.Day, ActivityMode.Range, ActivityMode.Rules, ActivityMode.Task)
-        }
-        ChromeSegmented(
-            segments = if (runtime.planTreeEnabled) {
-                listOf("日视图", "范围总览", "分类规则")
-            } else {
-                listOf("日视图", "范围总览", "分类规则", "任务时间")
-            },
-            selectedIndex = modes.indexOf(mode).coerceAtLeast(0),
+        val modes = listOf(ActivityMode.Day, ActivityMode.Week, ActivityMode.Range)
+        if (mode in modes) ChromeSegmented(
+            segments = listOf("日", "周", "范围"),
+            selectedIndex = modes.indexOf(mode),
             onSelect = { onMode(modes[it]) },
-        )
+        ) else ChromeTextLink("返回活动", onClick = { onMode(ActivityMode.Day) })
 
         Spacer(Modifier.height(12.dp))
 
         if (mode == ActivityMode.Day || mode == ActivityMode.Task) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChromeButton(label = "‹", onClick = { onDay(selectedDay.minusDays(1)) }, filled = false)
+                ActivityDateArrow(previous = true, description = "前一天") { onDay(selectedDay.minusDays(1)) }
                 Text(
-                    dayLabel(selectedDay),
+                    dayLabel(selectedDay, today),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                ChromeButton(label = "›", onClick = { onDay(selectedDay.plusDays(1)) }, filled = false)
+                ActivityDateArrow(previous = false, description = "后一天") { onDay(selectedDay.plusDays(1)) }
                 // F-35：日期标签本身就以「今天」开头，按钮改成「回到今天」，不再两个「今天」并排。
-                ChromeButton(
+                ChromeTextLink(
                     label = "回到今天",
-                    onClick = { onDay(LocalDate.now()) },
-                    filled = false,
-                    enabled = selectedDay != LocalDate.now(),
+                    onClick = { onDay(today) },
+                    enabled = selectedDay != today,
                 )
             }
-        } else if (mode == ActivityMode.Range) {
+        } else if (mode == ActivityMode.Week) {
+            val monday = selectedDay.minusDays((selectedDay.dayOfWeek.value - 1).toLong())
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActivityDateArrow(previous = true, description = "上一周") { onDay(selectedDay.minusWeeks(1)) }
+                Text(dayShortLabel(monday) + " – " + dayShortLabel(monday.plusDays(6)), style = tokens.type.title)
+                ActivityDateArrow(previous = false, description = "下一周") { onDay(selectedDay.plusWeeks(1)) }
+                ChromeTextLink("回到本周", onClick = { onDay(today) }, enabled = today !in monday..monday.plusDays(6))
+            }
+        } else if (mode == ActivityMode.Range) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChromeButton(label = dayShortLabel(rangeStart), onClick = onPickStart, filled = false)
                 Text("到", style = tokens.type.caption)
                 ChromeButton(label = dayShortLabel(rangeEnd), onClick = onPickEnd, filled = false)
                 Spacer(Modifier.width(4.dp))
-                ChromeButton(label = "最近 7 天", onClick = { onQuickRange(6) }, filled = false)
-                ChromeButton(label = "最近 30 天", onClick = { onQuickRange(29) }, filled = false)
+                ChromeButton(label = "7 天", onClick = { onQuickRange(6) }, filled = false)
+                ChromeButton(label = "30 天", onClick = { onQuickRange(29) }, filled = false)
+                ChromeButton(label = "90 天", onClick = { onQuickRange(89) }, filled = false)
             }
         }
 
@@ -368,6 +476,32 @@ private fun ActivityHeader(
                 color = MaterialTheme.colorScheme.error,
             )
         }
+    }
+}
+
+@Composable
+private fun ActivityDateArrow(previous: Boolean, description: String, onClick: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val diameter = 40.dp
+    val background = when {
+        pressed -> tokens.colors.accent.copy(alpha = 0.16f)
+        hovered -> tokens.colors.accent.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+    Box(
+        modifier = Modifier.size(diameter)
+            .clip(CircleShape)
+            .background(background)
+            .chromeFocusRing(focused, corner = diameter / 2)
+            .semantics { contentDescription = description }
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(if (previous) "‹" else "›", style = tokens.type.title, color = tokens.colors.accent)
     }
 }
 
@@ -384,274 +518,66 @@ internal fun activitySubtitle(
     rangeStart: LocalDate,
     rangeEnd: LocalDate,
 ): String = when (mode) {
-    ActivityMode.Day, ActivityMode.Task -> ""
+    ActivityMode.Day, ActivityMode.Week, ActivityMode.Task -> ""
     ActivityMode.Range -> dayShortLabel(rangeStart) + " – " + dayShortLabel(rangeEnd)
     ActivityMode.Rules -> "分类规则"
 }
 
-/** 日视图：统计条 → 时间轴（全天概览 + 分钟网格）→ 分类占比 → 分类树 → 应用排行 → 未分类折叠块。 */
 @Composable
-private fun DayView(
-    summary: DaySummary?,
-    segments: List<Segment>,
-    loading: Boolean,
-    hideUntracked: Boolean,
-    onHideUntrackedChange: (Boolean) -> Unit,
-    onOpenDetail: (Segment) -> Unit,
-) {
+private fun ActivitySummary(focusMs: Long, focusLabel: String, screenMs: Long?, recordedDays: Int? = null) {
     val tokens = LocalTrellisTokens.current
-    var selectedCategoryId by remember { mutableStateOf<String?>(null) }
-    var selectedCategoryPath by remember { mutableStateOf<List<String>?>(null) }
-    var uncategorizedOpen by remember { mutableStateOf(false) }
-
-    if (summary == null) {
-        Text(
-            if (loading) "正在读取活动数据…" else "今天还没有活动数据（先确认 ActivityWatch 在运行）。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        return
-    }
-
-    val selectedSlice = summary.categories.firstOrNull { it.categoryId == selectedCategoryId }
-    val appRows = remember(segments, selectedCategoryPath) {
-        appRowsFrom(segments, selectedCategoryPath)
-    }
-    val uncategorized = remember(segments) {
-        segments.filter { it.categoryId == ActivityCategoryUncategorized }.sortedByDescending { it.durationMs }
-    }
-
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item {
-            ActivityCard {
-                Text("今天", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                    ActivityStat("活跃", formatDuration(summary.activeMs))
-                    ActivityStat("离开", formatDuration(summary.afkMs))
-                    ActivityStat("有记录", formatDuration(summary.observedMs))
-                    ActivityStat("其他", formatDuration((summary.observedMs - summary.activeMs - summary.afkMs).coerceAtLeast(0)))
-                    ActivityStat("记录", summary.segmentCount.toString() + " 条")
-                }
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.Bottom) {
+            Column {
+                Text(focusDuration(focusMs), style = tokens.type.stat, color = tokens.colors.accent)
+                Text(focusLabel, style = tokens.type.meta, color = tokens.colors.ink2)
             }
+            if (recordedDays != null) ActivityStat("有专注记录", "$recordedDays 天")
+            if (screenMs != null) ActivityStat("屏幕活跃", formatDuration(screenMs))
         }
-
-        item {
-            TimelineCard(summary = summary, segments = segments, onOpenDetail = onOpenDetail)
-        }
-
-        item {
-            CategoryPieCard(
-                title = "分类占比",
-                slices = summary.categories,
-                hideUntracked = hideUntracked,
-                onHideUntrackedChange = onHideUntrackedChange,
-            )
-        }
-
-        item {
-            ActivityCard {
-                Text("分类", style = MaterialTheme.typography.titleSmall)
-                if (summary.categories.isEmpty()) {
-                    Text(
-                        "今天没有可分类的活动。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    orderedCategories(summary.categories).forEach { slice ->
-                        CategoryRow(
-                            slice = slice,
-                            selected = slice.categoryId == selectedCategoryId,
-                            onClick = {
-                                if (selectedCategoryId == slice.categoryId) {
-                                    selectedCategoryId = null
-                                    selectedCategoryPath = null
-                                } else {
-                                    selectedCategoryId = slice.categoryId
-                                    selectedCategoryPath = slice.name
-                                }
-                            },
-                        )
-                    }
-                    if (selectedSlice != null) {
-                        Text(
-                            "已只看「" + selectedSlice.path + "」，再点一次取消。",
-                            style = tokens.type.meta,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            ActivityCard {
-                Text("应用排行", style = MaterialTheme.typography.titleSmall)
-                if (appRows.isEmpty()) {
-                    Text(
-                        "没有匹配的应用。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    val maxMs = appRows.maxOf { it.durationMs }.coerceAtLeast(1)
-                    appRows.forEach { row ->
-                        AppRow(row = row, maxMs = maxMs)
-                    }
-                }
-            }
-        }
-
-        if (uncategorized.isNotEmpty()) {
-            item {
-                ActivityCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { uncategorizedOpen = !uncategorizedOpen },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("未分类", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                        Text(
-                            formatDuration(uncategorized.sumOf { it.durationMs }) + if (uncategorizedOpen) " 收起" else " 展开",
-                            style = tokens.type.meta,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (uncategorizedOpen) {
-                        Spacer(Modifier.height(8.dp))
-                        uncategorized.take(20).forEach { segment ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenDetail(segment) }
-                                    .padding(vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    segment.app ?: UnknownApp,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    formatDuration(segment.durationMs),
-                                    style = tokens.type.meta,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Text(
-                            "点一条看窗口标题、网址和归类原因。",
-                            style = tokens.type.meta,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
+        Spacer(Modifier.height(12.dp))
+        TrellisDivider()
     }
 }
 
-/** 范围总览：一段日期按分类/应用汇总，全部按时长倒序。 */
 @Composable
-private fun RangeView(
-    summary: RangeSummary?,
-    loading: Boolean,
-    hideUntracked: Boolean,
-    onHideUntrackedChange: (Boolean) -> Unit,
-) {
-    if (summary == null) {
-        Text(
-            if (loading) "正在汇总这段日期…" else "还没有可以汇总的活动数据。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        return
+private fun RangeScreenCards(summary: RangeSummary, hideUntracked: Boolean, onHideUntrackedChange: (Boolean) -> Unit) {
+    val pie: @Composable () -> Unit = {
+        CategoryPieCard("屏幕分类占比", summary.categories, hideUntracked, onHideUntrackedChange)
     }
-
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item {
-            ActivityCard {
-                Text(
-                    dayShortLabel(LocalDate.ofInstant(Instant.ofEpochMilli(summary.fromMs), ZoneId.systemDefault())) +
-                        " – " +
-                        dayShortLabel(LocalDate.ofInstant(Instant.ofEpochMilli(summary.toMs - 1), ZoneId.systemDefault())) +
-                        "（" + summary.days + " 天）",
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                    ActivityStat("活跃", formatDuration(summary.activeMs))
-                    ActivityStat("离开", formatDuration(summary.afkMs))
-                    ActivityStat("有记录", formatDuration(summary.observedMs))
-                    ActivityStat("天数", summary.days.toString() + " 天")
-                }
-            }
+    val ranking: @Composable () -> Unit = {
+        ActivityCard {
+            Text("应用使用排行", style = LocalTrellisTokens.current.type.title)
+            summary.topApps.take(10).forEach { RangeAppRow(it, summary.activeMs.coerceAtLeast(1)) }
         }
-
-        item {
-            CategoryPieCard(
-                title = "分类占比",
-                slices = summary.categories,
-                hideUntracked = hideUntracked,
-                onHideUntrackedChange = onHideUntrackedChange,
-            )
-        }
-
-        item {
-            ActivityCard {
-                Text("这段时间的分类（按时长）", style = MaterialTheme.typography.titleSmall)
-                if (summary.categories.isEmpty()) {
-                    Text(
-                        "这段时间没有可分类的活动。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    val maxMs = summary.categories.maxOf { it.totalMs }.coerceAtLeast(1)
-                    summary.categories.forEach { slice ->
-                        RangeCategoryRow(slice = slice, maxMs = maxMs)
-                    }
-                }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 900.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Box(Modifier.weight(1f)) { pie() }
+                Box(Modifier.weight(1.4f)) { ranking() }
             }
-        }
-
-        if (summary.topApps.isNotEmpty()) {
-            item {
-                ActivityCard {
-                    Text("应用排行", style = MaterialTheme.typography.titleSmall)
-                    val maxMs = summary.topApps.maxOf { it.durationMs }.coerceAtLeast(1)
-                    summary.topApps.forEach { slice ->
-                        RangeAppRow(slice = slice, maxMs = maxMs)
-                    }
-                }
-            }
+        } else Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            pie()
+            ranking()
         }
     }
 }
 
-/** 日视图时间轴：上面一条 24 小时概览，下面按小时分行的分钟网格。 */
+/** 日视图时间轴：按首尾活动裁切概览，分钟明细只列有活动的小时。 */
 @Composable
 private fun TimelineCard(summary: DaySummary, segments: List<Segment>, onOpenDetail: (Segment) -> Unit) {
     val tokens = LocalTrellisTokens.current
     ActivityCard {
-        Text("时间轴", style = MaterialTheme.typography.titleSmall)
-        // F-35：没有数据时下面根本没有「每小时一行」，说明跟着数据一起出现，不再先描述一张空网格。
-        timelineCaption(segments.isNotEmpty())?.let { caption ->
-            Spacer(Modifier.height(4.dp))
-            Text(
-                caption,
-                style = tokens.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-
+        Text("屏幕时间轴", style = tokens.type.title)
+        Spacer(Modifier.height(14.dp))
         val track = MaterialTheme.colorScheme.surfaceVariant
-        val span = (summary.dayEndMs - summary.dayStartMs).coerceAtLeast(1)
+        val first = segments.minOf { it.fromMs }
+        val last = segments.maxOf { it.toMs }
+        val axisStart = summary.dayStartMs + (first - summary.dayStartMs) / HourMs * HourMs
+        val axisEnd = (summary.dayStartMs + (last - summary.dayStartMs + HourMs - 1) / HourMs * HourMs)
+            .coerceAtMost(summary.dayEndMs)
+        val span = (axisEnd - axisStart).coerceAtLeast(1)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -662,10 +588,10 @@ private fun TimelineCard(summary: DaySummary, segments: List<Segment>, onOpenDet
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(segments) {
+                    .pointerInput(segments, axisStart, span) {
                         detectTapGestures { offset ->
                             if (size.width <= 0) return@detectTapGestures
-                            val ms = summary.dayStartMs + (offset.x / size.width * span).toLong()
+                            val ms = axisStart + (offset.x / size.width * span).toLong()
                             // 碎片在 24 小时比例下常常只有 1px 宽，允许点偏 8px 找最近的一段。
                             val toleranceMs = (span * 8f / size.width).toLong()
                             val nearest = segments.minByOrNull { segment -> distanceTo(segment, ms) }
@@ -674,10 +600,10 @@ private fun TimelineCard(summary: DaySummary, segments: List<Segment>, onOpenDet
                     },
             ) {
                 segments.forEach { segment ->
-                    val x = ((segment.fromMs - summary.dayStartMs).toFloat() / span) * size.width
+                    val x = ((segment.fromMs - axisStart).toFloat() / span) * size.width
                     val w = ((segment.toMs - segment.fromMs).toFloat() / span) * size.width
                     drawRect(
-                        color = tintOf(segment.color),
+                        color = timelineColor(segment),
                         topLeft = Offset(x, 0f),
                         size = Size(w.coerceAtLeast(1f), size.height),
                     )
@@ -685,31 +611,34 @@ private fun TimelineCard(summary: DaySummary, segments: List<Segment>, onOpenDet
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            listOf("0", "6", "12", "18", "24").forEach { hour ->
-                Text(hour, style = tokens.type.caption, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        BoxWithConstraints(Modifier.fillMaxWidth().height(24.dp)) {
+            val step = listOf(1, 2, 3, 4, 6, 8, 12, 24).firstOrNull {
+                maxWidth.value * (it * HourMs).toFloat() / span >= 54f
+            } ?: 24
+            fun label(ms: Long): String = if (ms == summary.dayEndMs) "24:00" else formatClock(ms)
+            Text(label(axisStart), Modifier.align(Alignment.BottomStart), style = tokens.type.caption)
+            Text(label(axisEnd), Modifier.align(Alignment.BottomEnd), style = tokens.type.caption)
+            var tick = axisStart + step * HourMs
+            while (tick < axisEnd && maxWidth.value * (axisEnd - tick).toFloat() / span >= 54f) {
+                val x = maxWidth * ((tick - axisStart).toFloat() / span)
+                Column(Modifier.offset(x = x - 22.dp).width(44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.width(1.dp).height(4.dp).background(tokens.colors.ruleStrong))
+                    Text(label(tick), style = tokens.type.caption)
+                }
+                tick += step * HourMs
             }
         }
 
         Spacer(Modifier.height(14.dp))
-        val hours = remember(segments, summary.dayStartMs) { activeHourRange(summary.dayStartMs, segments) }
-        if (hours == null) {
-            Text(
-                "今天还没有记录到活动。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            HourMinuteGrid(
-                dayStartMs = summary.dayStartMs,
-                hours = hours,
-                segments = segments,
-                track = track,
-                onOpenDetail = onOpenDetail,
-            )
+        val hours = remember(segments, summary.dayStartMs, summary.dayEndMs) {
+            activeHourRange(summary.dayStartMs, summary.dayEndMs, segments)
+        }
+        if (hours != null) {
+            Text("分钟明细", style = tokens.type.meta, color = tokens.colors.ink2)
+            Spacer(Modifier.height(6.dp))
+            HourMinuteGrid(summary.dayStartMs, hours, segments, onOpenDetail)
             Spacer(Modifier.height(10.dp))
-            TimelineLegend(segments = segments)
+            TimelineLegend(segments)
         }
     }
 }
@@ -721,7 +650,7 @@ private const val MinuteMs = 60_000L
 private const val HourMs = 3_600_000L
 
 /** 一分钟格：代表片段是这一分钟里重叠时间最长的那个。 */
-private data class MinuteCell(val segment: Segment, val coverage: Float)
+private data class MinuteCell(val segment: Segment)
 
 private class MinuteRow(val hour: Int, val cells: List<MinuteCell?>)
 
@@ -734,25 +663,25 @@ internal fun timelineCaption(hasSegments: Boolean): String? =
     }
 
 /** 只列出有活动的小时，避免 24 行里大半是空白。 */
-private fun activeHourRange(dayStartMs: Long, segments: List<Segment>): IntRange? {
+private fun activeHourRange(dayStartMs: Long, dayEndMs: Long, segments: List<Segment>): IntRange? {
     if (segments.isEmpty()) return null
-    val first = ((segments.minOf { it.fromMs } - dayStartMs).coerceAtLeast(0L) / HourMs).toInt().coerceIn(0, 23)
-    val last = ((segments.maxOf { it.toMs } - dayStartMs - 1).coerceAtLeast(0L) / HourMs).toInt().coerceIn(0, 23)
+    val first = ((segments.minOf { it.fromMs } - dayStartMs).coerceAtLeast(0L) / HourMs).toInt()
+    val last = ((segments.maxOf { it.toMs }.coerceAtMost(dayEndMs) - dayStartMs - 1).coerceAtLeast(0L) / HourMs).toInt()
     return first..last
 }
 
-/** 每分钟取「重叠时间最长」的片段作为该格的代表；coverage 是它占这一分钟的比例，用来调色块深浅。 */
 private fun minuteRows(dayStartMs: Long, hours: IntRange, segments: List<Segment>): List<MinuteRow> {
-    if (segments.isEmpty()) return emptyList()
     val sorted = segments.sortedBy { it.fromMs }
-    return hours.map { hour ->
-        val cells = ArrayList<MinuteCell?>(60)
-        for (minute in 0 until 60) {
+    var cursor = 0
+    return hours.mapNotNull { hour ->
+        val cells = List(60) { minute ->
             val start = dayStartMs + hour * HourMs + minute * MinuteMs
             val end = start + MinuteMs
+            while (cursor < sorted.size && sorted[cursor].toMs <= start) cursor++
             var best: Segment? = null
             var bestOverlap = 0L
-            for (segment in sorted) {
+            for (index in cursor until sorted.size) {
+                val segment = sorted[index]
                 if (segment.fromMs >= end) break
                 val overlap = minOf(segment.toMs, end) - maxOf(segment.fromMs, start)
                 if (overlap > bestOverlap) {
@@ -760,88 +689,53 @@ private fun minuteRows(dayStartMs: Long, hours: IntRange, segments: List<Segment
                     best = segment
                 }
             }
-            cells += if (best == null) {
-                null
-            } else {
-                MinuteCell(best, (bestOverlap.toFloat() / MinuteMs).coerceIn(0f, 1f))
-            }
+            best?.let { MinuteCell(it) }
         }
-        MinuteRow(hour, cells)
+        if (cells.all { it == null }) null else MinuteRow(hour, cells)
     }
 }
 
-private fun hourLabel(hour: Int): String = when {
-    hour >= 24 -> "24:00"
-    hour < 10 -> "0$hour:00"
-    else -> "$hour:00"
-}
-
-/** 分钟热力网格：每行一小时、每格一分钟，点格子打开该分钟代表片段的详情。 */
 @Composable
 private fun HourMinuteGrid(
     dayStartMs: Long,
     hours: IntRange,
     segments: List<Segment>,
-    track: Color,
     onOpenDetail: (Segment) -> Unit,
 ) {
     val tokens = LocalTrellisTokens.current
     val rows = remember(dayStartMs, hours, segments) { minuteRows(dayStartMs, hours, segments) }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(Modifier.fillMaxWidth()) {
+    val emptyCell = tokens.colors.ruleStrong.copy(alpha = 0.22f)
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Spacer(Modifier.width(HourLabelWidth))
-            Spacer(Modifier.width(8.dp))
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                repeat(60) { minute ->
-                    Box(Modifier.weight(1f)) {
-                        if (minute % 15 == 0) {
-                            Text(
-                                minute.toString(),
-                                style = tokens.type.caption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+            repeat(4) { quarter ->
+                Text(":" + (quarter * 15).toString().padStart(2, '0'), Modifier.weight(1f),
+                    style = tokens.type.caption, color = tokens.colors.ink2)
+            }
+        }
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(formatClock(dayStartMs + row.hour * HourMs), Modifier.width(HourLabelWidth),
+                    style = tokens.type.caption, color = tokens.colors.ink2)
+                row.cells.chunked(15).forEach { quarter ->
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                        quarter.forEach { cell ->
+                            val base = Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(1.dp))
+                                .background(cell?.let { timelineColor(it.segment) } ?: emptyCell)
+                            Box(if (cell == null) base else base.clickable { onOpenDetail(cell.segment) })
                         }
                     }
                 }
             }
         }
-        rows.forEach { row ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    hourLabel(row.hour),
-                    style = tokens.type.caption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.width(HourLabelWidth),
-                    textAlign = TextAlign.End,
-                )
-                Spacer(Modifier.width(8.dp))
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
-                    row.cells.forEach { cell ->
-                        val base = Modifier
-                            .weight(1f)
-                            .height(13.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(
-                                if (cell == null) {
-                                    track.copy(alpha = 0.35f)
-                                } else {
-                                    tintOf(cell.segment.color).copy(alpha = 0.35f + 0.65f * cell.coverage)
-                                },
-                            )
-                        Box(
-                            modifier = if (cell == null) base else base.clickable { onOpenDetail(cell.segment) },
-                        )
-                    }
-                }
-            }
-        }
-        Text(
-            "只显示有活动的小时（" + hourLabel(hours.first) + "–" + hourLabel(hours.last + 1) +
-                "）；空白格是 AFK 或没采集到。",
-            style = tokens.type.meta,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
+}
+
+private fun timelineColor(segment: Segment): Color = when (segment.color.uppercase()) {
+    "#34D399" -> Color(0xFF567B9F)
+    "#60A5FA" -> Color(0xFF5D8574)
+    "#FB923C" -> Color(0xFFA87846)
+    else -> lerp(tintOf(segment.color), Color(0xFF505762), 0.38f)
 }
 
 /** 时间轴图例：按分类汇总时长取前 8 个，色点和格子里的颜色一致（叶子分类）。 */
@@ -884,7 +778,7 @@ private fun timelineLegend(segments: List<Segment>): List<TimelineLegendItem> =
             val first = group.first()
             TimelineLegendItem(
                 label = first.category.lastOrNull() ?: "未分类",
-                color = tintOf(first.color),
+                color = timelineColor(first),
                 durationMs = group.sumOf { it.durationMs },
             )
         }
@@ -1169,140 +1063,12 @@ private fun PieSelectionDetail(slice: CategorySlice, children: List<CategorySlic
 
 /** 分类树一行：缩进 + 颜色点 + 名称，右侧 direct/total；点击筛选应用排行。 */
 @Composable
-private fun CategoryRow(slice: CategorySlice, selected: Boolean, onClick: () -> Unit) {
+private fun RangeAppRow(slice: AppSlice, totalMs: Long) {
     val tokens = LocalTrellisTokens.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Spacer(Modifier.width(((slice.depth - 1).coerceAtLeast(0) * 14).dp))
-        Box(
-            Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(tintOf(slice.color)),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            slice.name.lastOrNull() ?: "未分类",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (slice.depth <= 1) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            if (slice.directMs != slice.totalMs) {
-                "直接 " + formatDuration(slice.directMs) + " / 合计 " + formatDuration(slice.totalMs)
-            } else {
-                formatDuration(slice.totalMs)
-            },
-            style = tokens.type.meta,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/** 范围总览的分类行：细进度条 + 名称 + 合计时长。 */
-@Composable
-private fun RangeCategoryRow(slice: CategorySlice, maxMs: Long) {
-    val tokens = LocalTrellisTokens.current
+    val color = slice.categoryColor?.let(::tintOf) ?: tokens.colors.accent
     Column(Modifier.padding(vertical = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.width(((slice.depth - 1).coerceAtLeast(0) * 14).dp))
-            Box(
-                Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(tintOf(slice.color)),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                slice.path,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (slice.depth <= 1) FontWeight.SemiBold else FontWeight.Normal,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                formatDuration(slice.totalMs),
-                style = tokens.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(3.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth((slice.totalMs.toFloat() / maxMs).coerceIn(0f, 1f))
-                    .fillMaxHeight()
-                    .background(tintOf(slice.color)),
-            )
-        }
-    }
-}
-
-/** 应用排行一行：应用名 + 主分类 + 时长 + 细进度条。 */
-@Composable
-private fun AppRow(row: AppRowData, maxMs: Long) {
-    val tokens = LocalTrellisTokens.current
-    Column(Modifier.padding(vertical = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    row.app,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    row.categoryPath.joinToString(" / "),
-                    style = tokens.type.meta,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                formatDuration(row.durationMs),
-                style = tokens.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(3.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth((row.durationMs.toFloat() / maxMs).coerceIn(0f, 1f))
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.primary),
-            )
-        }
-    }
-}
-
-@Composable
-private fun RangeAppRow(slice: AppSlice, maxMs: Long) {
-    val tokens = LocalTrellisTokens.current
-    Column(Modifier.padding(vertical = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(6.dp).background(color, CircleShape))
             Text(
                 slice.app,
                 style = MaterialTheme.typography.bodyMedium,
@@ -1311,7 +1077,7 @@ private fun RangeAppRow(slice: AppSlice, maxMs: Long) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                formatDuration(slice.durationMs),
+                formatDuration(slice.durationMs) + " · " + percentLabel(slice.durationMs, totalMs),
                 style = tokens.type.meta,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1326,9 +1092,9 @@ private fun RangeAppRow(slice: AppSlice, maxMs: Long) {
         ) {
             Box(
                 Modifier
-                    .fillMaxWidth((slice.durationMs.toFloat() / maxMs).coerceIn(0f, 1f))
+                    .fillMaxWidth((slice.durationMs.toFloat() / totalMs).coerceIn(0f, 1f))
                     .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.primary),
+                    .background(color),
             )
         }
     }
@@ -1405,12 +1171,12 @@ private fun SegmentDetailDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ActivityDatePicker(initial: LocalDate, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
-    val state = rememberDatePickerState(initialSelectedDateMillis = noonOf(initial))
+    val state = rememberDatePickerState(initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
     DatePickerDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
             TextButton(onClick = {
-                state.selectedDateMillis?.let { onPick(dateOf(it)) }
+                state.selectedDateMillis?.let { onPick(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) }
             }) { Text("确定") }
         },
         dismissButton = {
@@ -1439,33 +1205,8 @@ private fun ActivityStat(label: String, value: String) {
  */
 @Composable
 private fun ActivityCard(content: @Composable () -> Unit) {
-    val style = LocalCardStyle.current
-    val shape = RoundedCornerShape(style.radius)
-    val container = if (style.filled) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
-    val shadowColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            ,
-    ) {
-        // 不再画贴纸硬阴影：立体感只靠面与底的色阶差（用户定的）。
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                // 版心宽度由外壳统一限 1120（A-08）；卡片不再叠 widthIn，否则宽屏上正文会比别的页窄。
-                .clip(shape)
-                .background(container)
-                .then(
-                    if (style.border) {
-                        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                    } else {
-                        Modifier
-                    },
-                )
-                .padding(18.dp),
-        ) {
-            content()
-        }
+    TrellisCardGroup(outlined = true) {
+        Column(Modifier.padding(20.dp)) { content() }
     }
 }
 
@@ -1474,28 +1215,6 @@ private fun ActivityCard(content: @Composable () -> Unit) {
 private const val ActivityCategoryUncategorized = "uncategorized"
 private const val UnknownApp = "（未知）"
 
-private data class AppRowData(val app: String, val durationMs: Long, val categoryPath: List<String>)
-
-/** 按应用聚合片段，取占时最多的分类作主分类；[categoryPath] 非空时只算该分类及子类。 */
-private fun appRowsFrom(segments: List<Segment>, categoryPath: List<String>?): List<AppRowData> {
-    val filtered = if (categoryPath == null) {
-        segments
-    } else {
-        segments.filter { it.category.take(categoryPath.size) == categoryPath }
-    }
-    return filtered.groupBy { it.app ?: UnknownApp }
-        .map { (app, list) ->
-            val main = list.groupBy { it.category }
-                .maxByOrNull { entry -> entry.value.sumOf { it.durationMs } }
-                ?.key
-                ?: listOf(ActivityCategoryUncategorized)
-            AppRowData(app = app, durationMs = list.sumOf { it.durationMs }, categoryPath = main)
-        }
-        .sortedByDescending { it.durationMs }
-        .take(12)
-}
-
-/** 点到时间轴上某毫秒时光标离片段有多远；点在片段里为 0。 */
 private fun distanceTo(segment: Segment, ms: Long): Long = when {
     ms < segment.fromMs -> segment.fromMs - ms
     ms > segment.toMs -> ms - segment.toMs
@@ -1503,14 +1222,6 @@ private fun distanceTo(segment: Segment, ms: Long): Long = when {
 }
 
 /** 分类树顺序：大类按 total 倒序，每个大类后面紧跟它自己的小类（同样按 total 倒序）。 */
-private fun orderedCategories(slices: List<CategorySlice>): List<CategorySlice> {
-    fun walk(parent: List<String>): List<CategorySlice> =
-        slices.filter { it.name.size == parent.size + 1 && it.name.take(parent.size) == parent }
-            .sortedByDescending { it.totalMs }
-            .flatMap { listOf(it) + walk(it.name) }
-    return walk(emptyList())
-}
-
 /** 饼图切片：只取一级分类；超过 8 个时把尾部并成「其他」，免得图例比饼还长。 */
 private fun pieSlices(slices: List<CategorySlice>, hideUntracked: Boolean): List<CategorySlice> {
     val top = slices
@@ -1573,9 +1284,6 @@ private fun tintOf(hex: String): Color {
 private fun noonOf(date: LocalDate): Long =
     date.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-private fun dateOf(millis: Long): LocalDate =
-    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
-
 private fun formatClock(ms: Long): String =
     java.time.Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
         .toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm"))
@@ -1591,8 +1299,7 @@ private fun formatDuration(ms: Long): String {
     }
 }
 
-private fun dayLabel(date: LocalDate): String {
-    val today = LocalDate.now()
+private fun dayLabel(date: LocalDate, today: LocalDate): String {
     // C-16：单日日期借计划页同一套 monthDayLabel（「11月16日」），不再自己拼 M月d日。
     val day = monthDayLabel(date.toString())
     return when (date) {

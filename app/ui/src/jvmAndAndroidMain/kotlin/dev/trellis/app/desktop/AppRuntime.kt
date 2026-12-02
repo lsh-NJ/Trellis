@@ -94,6 +94,9 @@ import dev.trellis.activity.ActivityAggregator
 import dev.trellis.activity.ActivityClassifier
 import dev.trellis.activity.ActivitySettings
 import dev.trellis.activity.ActivityStore
+import dev.trellis.activity.FocusInterval
+import dev.trellis.activity.FocusSession
+import dev.trellis.activity.FocusSessionStore
 import dev.trellis.activity.ActivitySync
 import dev.trellis.activity.ActivityTaxonomy
 import dev.trellis.activity.ActivityTaxonomyStore
@@ -525,12 +528,17 @@ class AppRuntime private constructor() {
         if (scope == WipeScope.Activity || scope == WipeScope.All) {
             runCatching { activityStore?.close() }
             activityStore = null
+            focusStore?.close()
+            focusStore = null
+            activeFocus = null
+            focusRevision++
             activitySync = null
             activityAggregator = null
             activityMessage = null
             activitySyncedAtMs = null
         }
         val result = DataWipe.wipe(home, scope)
+        if (scope == WipeScope.Plans || scope == WipeScope.All) planColorCatalog.reload()
         when (scope) {
             WipeScope.Plans -> {
                 refreshPlan()
@@ -721,12 +729,130 @@ class AppRuntime private constructor() {
      */
     private fun keepExistingTimer(): Boolean {
         val attached = timerNodeTarget != null || treeTimerTarget != null || timerTaskId != null
-        if (timerOpenVerdict(timerVisible, timerStarted, attached) != TimerOpenVerdict.KeepExisting) return false
+        if (activeFocus == null && timerOpenVerdict(timerVisible, timerStarted, attached) != TimerOpenVerdict.KeepExisting) return false
         timerVisible = true
         val title = timerTaskTitle.ifBlank { "上一段计时" }
         planMessage = "计时窗还在计「" + title + "」：先结束并记入，或关掉它，再开新的（这段计时没有被重置）。"
         appendAppLog("B-09 计时入口被运行时拦住：已有计时「" + title + "」未结束")
         return true
+    }
+
+    private val planColorCatalog by lazy { PlanColorCatalog(File(home, "plans/colors.json")) }
+
+    internal fun focusPlanColor(planId: String?): androidx.compose.ui.graphics.Color =
+        planColorCatalog.colorOf(planId, planAll.filter { it.status != "ended" && it.status != "abandoned" }.map { it.id } +
+            treePlanAll.filterNot { it.plan.isArchived }.map { it.plan.id.value })
+
+    private fun newFocusStore() = FocusSessionStore(
+        File(home, "activity/activity.db"), File(home, "plans/plan.db"),
+    )
+
+    private var focusStore: FocusSessionStore? = null
+    private fun focusStore(): FocusSessionStore = synchronized(this) {
+        focusStore ?: newFocusStore().also { focusStore = it }
+    }
+    internal var activeFocus by mutableStateOf<FocusSession?>(null)
+        private set
+    internal var focusRevision by mutableStateOf(0)
+        private set
+    internal var focusMessage by mutableStateOf<String?>(null)
+        private set
+
+    internal suspend fun focusSessions(first: LocalDate, last: LocalDate): List<FocusSession> =
+        withContext(Dispatchers.IO) {
+            focusStore().sessions(
+                first.atStartOfDay(clock.zone).toInstant().toEpochMilli(),
+                last.plusDays(1).atStartOfDay(clock.zone).toInstant().toEpochMilli(),
+            )
+        }
+
+    private fun persistFocus(session: FocusSession) {
+        runCatching { focusStore().save(session) }
+            .onSuccess { focusMessage = null }
+            .onFailure { focusMessage = "专注记录写入失败：" + describeFailure(it) }
+    }
+
+    private fun updateFocusClock(running: Boolean, now: Long = clock.nowMs()) {
+        val session = activeFocus ?: return
+        val last = session.intervals.last()
+        if ((last.toMs == null) == running) return
+        val intervals = if (running) {
+            session.intervals + FocusInterval(now.coerceAtLeast(last.toMs ?: now))
+        } else {
+            session.intervals.dropLast(1) + last.copy(toMs = now.coerceAtLeast(last.fromMs))
+        }
+        val updated = session.copy(intervals = intervals, lastSeenMs = now)
+        activeFocus = updated
+        persistFocus(updated)
+    }
+
+    private fun startFocusRecord() {
+        if (activeFocus != null) {
+            updateFocusClock(true)
+            return
+        }
+        val old = timerNodeTarget
+        val tree = treeTimerTarget
+        val task = timerTaskId
+        val planId = old?.planId ?: tree?.planId?.value
+        val ref = when {
+            old != null -> "occurrence:${old.occurrenceId}"
+            tree != null -> "tree:${tree.planId.value}/" + (tree.node?.let { "${it.kind.name.lowercase()}:${it.id}" } ?: "")
+            task != null -> "task:${task.value}"
+            else -> return
+        }
+        val subtitle = when {
+            old != null -> todoPlanNodes.flatMap { it.nodes }.firstOrNull { it.occurrenceId == old.occurrenceId }
+                ?.let { listOf(it.planTitle, it.chapter).filter(String::isNotBlank).joinToString(" › ") }
+                ?: planAll.firstOrNull { it.id == old.planId }?.title.orEmpty()
+            tree != null -> {
+                val snapshot = treePlanSnapshot?.takeIf { it.plan.id == tree.planId }
+                val title = treePlanAll.firstOrNull { it.plan.id == tree.planId }?.plan?.title.orEmpty()
+                if (snapshot != null && tree.node != null) {
+                    treeNodePath(tree.node, snapshot).removeSuffix(" / " + tree.title).replace(" / ", " › ")
+                } else title
+            }
+            else -> "待办"
+        }
+        val now = clock.nowMs()
+        val session = FocusSession(timerSessionId ?: java.util.UUID.randomUUID().toString(), ref, timerTaskTitle,
+            subtitle, planId, listOf(FocusInterval(now)), now)
+        activeFocus = session
+        persistFocus(session)
+    }
+
+    private fun finishFocusRecord(commit: Boolean) {
+        val session = activeFocus ?: return
+        val now = clock.nowMs()
+        val last = session.intervals.last()
+        val intervals = if (last.toMs == null) {
+            session.intervals.dropLast(1) + last.copy(toMs = now.coerceAtLeast(last.fromMs))
+        } else session.intervals
+        if (commit && intervals.any { (it.toMs ?: it.fromMs) > it.fromMs }) {
+            persistFocus(session.copy(intervals = intervals, lastSeenMs = now, status = "closed"))
+        } else {
+            runCatching { focusStore().discard(session.id) }
+                .onSuccess { focusMessage = null }
+                .onFailure { focusMessage = "专注记录删除失败：" + describeFailure(it) }
+        }
+        activeFocus = null
+        focusRevision++
+    }
+
+    internal suspend fun focusTargets(): List<FocusTarget> = buildList {
+        tasks.filterNot { it.isDone }.forEach { task -> add(FocusTarget(task.title, "待办") { openTimer(task) }) }
+        todoPlanNodes.flatMap { it.nodes }.forEach { node ->
+            add(FocusTarget(node.title, node.planTitle) { openNodeTimer(node) })
+        }
+        val service = treePlanServiceOrNull() ?: return@buildList
+        for (summary in treePlanAll.filterNot { it.plan.isArchived }) {
+            val snapshot = service.snapshot(summary.plan.id) ?: continue
+            snapshot.actions.filterNot { it.done }.forEach { action ->
+                add(FocusTarget(action.title, snapshot.plan.title) {
+                    openTreeActionTimer(snapshot.plan.id, PlanNodeRef(dev.trellis.domain.plan.tree.PlanNodeKind.ACTION, action.id.value), action.title)
+                })
+            }
+        }
     }
 
     /** 从任务行点 ⏱ 进来：默认倒计时 25 分钟，等人点「开始」。 */
@@ -750,6 +876,7 @@ class AppRuntime private constructor() {
 
     /** 真正关掉计时窗；调用前应确认过这次投入的去向（见 [requestCloseTimer]）。 */
     fun closeTimer() {
+        finishFocusRecord(commit = timerNodeTarget != null)
         timerClosePromptVisible = false
         timerRunningBeforeClosePrompt = false
         endNodeSession()
@@ -765,6 +892,7 @@ class AppRuntime private constructor() {
         if (timerClosePromptVisible) return
         if (timerElapsedSeconds > 0) {
             timerRunningBeforeClosePrompt = timerRunning
+            updateFocusClock(false)
             timerRunning = false
             timerClosePromptVisible = true
         } else {
@@ -777,7 +905,10 @@ class AppRuntime private constructor() {
         timerClosePromptVisible = false
         val resume = timerRunningBeforeClosePrompt && !timerFinished
         timerRunningBeforeClosePrompt = false
-        if (resume) timerRunning = true
+        if (resume) {
+            timerRunning = true
+            updateFocusClock(true)
+        }
     }
 
     /** 关窗确认：先记入再关。 */
@@ -838,6 +969,7 @@ class AppRuntime private constructor() {
         timerFinished = false
         timerRunning = true
         if (treeTimerTarget == null) startNodeSession()
+        startFocusRecord()
     }
 
     /** 「再来一轮」：同一任务、同样的长度，重新开始。 */
@@ -849,6 +981,7 @@ class AppRuntime private constructor() {
         if (timerFinished) return
         if (timerElapsedSeconds >= timerTotalSeconds && timerMode == FocusMode.Countdown && timerTotalSeconds > 0) return
         timerRunning = !timerRunning
+        updateFocusClock(timerRunning)
     }
 
     /** 倒计时加时：总时长变长，接着跑；C-24 起加时也夹在 180 分钟上限内。 */
@@ -857,6 +990,7 @@ class AppRuntime private constructor() {
         timerTotalSeconds = extendedTimerSeconds(timerTotalSeconds, minutes)
         timerFinished = false
         timerRunning = true
+        updateFocusClock(true)
     }
 
     /** 每秒被窗口里的协程调一次。倒计时到 0 就停住、置 finished，并发一条到点通知（C-25）。 */
@@ -864,7 +998,16 @@ class AppRuntime private constructor() {
         if (!timerRunning) return
         val step = advanceTimer(timerElapsedSeconds, seconds, timerTotalSeconds, timerMode)
         timerElapsedSeconds = step.elapsedSeconds
+        val now = clock.nowMs()
+        if (!step.finished) activeFocus?.let { session ->
+            if (now - session.lastSeenMs >= 30_000) {
+                val updated = session.copy(lastSeenMs = now)
+                activeFocus = updated
+                persistFocus(updated)
+            }
+        }
         if (step.finished) {
+            updateFocusClock(false, now)
             timerFinished = true
             timerRunning = false
             // C-25：到点提醒。提示音每次都响（前台也能提醒），系统通知只在不在前台时发，
@@ -893,6 +1036,8 @@ class AppRuntime private constructor() {
      */
     suspend fun stopTimerAndLog(note: String = "计时") {
         val minutes = minutesToLog(timerElapsedSeconds)
+        timerRunning = false
+        finishFocusRecord(commit = true)
         val treeTarget = treeTimerTarget
         if (treeTarget != null) {
             val service = treePlanServiceOrNull()
@@ -7462,6 +7607,8 @@ class AppRuntime private constructor() {
     fun isBuiltin(id: PluginId): Boolean = manifestCache[id]?.builtin ?: false
 
     suspend fun shutdown() {
+        if (activeFocus != null) updateFocusClock(false)
+        focusStore?.close()
         chatScope.cancel()
         undoScope.cancel()
         syncJob?.cancel()
