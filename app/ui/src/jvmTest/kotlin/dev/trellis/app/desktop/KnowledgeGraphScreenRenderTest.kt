@@ -184,7 +184,7 @@ class KnowledgeGraphScreenRenderTest {
     }
 
     /**
-     * 回归：网络视图是全屏替换，顶部必须保留「笔记 / 概念」tab。
+     * 回归：网络工作台左栏须保留「笔记 / 网络」分段控件。
      * 否则用户进了图就没有入口切回去（2026-11-03 用户报「进图退不出去」）。
      */
     @OptIn(ExperimentalComposeUiApi::class)
@@ -209,8 +209,8 @@ class KnowledgeGraphScreenRenderTest {
         scene.render()
         val pressed = PointerButtons(isPrimaryPressed = true)
         // 1400×900 像素、density=2：左栏卡从 12dp 外缝开始，搜索框下面就是「笔记 / 网络」分段。
-        // 坐标按当前样张量：笔记选项中心约 (107, 340)。
-        val tabCenter = Offset(107f, 364f)
+        // 侧栏顶边与笔记工作台对齐。
+        val tabCenter = Offset(107f, 286f)
         scene.sendPointerEvent(PointerEventType.Press, tabCenter, type = PointerType.Mouse, buttons = pressed)
         scene.render()
         scene.sendPointerEvent(PointerEventType.Release, tabCenter, type = PointerType.Mouse)

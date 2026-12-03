@@ -1357,14 +1357,13 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
             } else {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     if (tab == KnowledgeTab.Graph) {
-                        // 网络视图自带左栏/画布/右栏，整块替换「笔记 + 概念」那套布局。
-                        // 顶部的「笔记/概念/网络」三 tab 由 KnowledgeGraphView 自己渲染，
-                        // 保证进来以后仍有入口切回去。
                         KnowledgeGraphView(
                             runtime = runtime,
                             notesVersion = notes.hashCode(),
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             onSwitchTab = { switchTab(it) },
+                            leftCollapsed = leftCollapsed,
+                            onLeftCollapsedChange = { leftCollapsed = it },
                             onOpenNote = { noteId, start, end ->
                                 // 走 openNote：当前缓冲没存成时被拦下，不静默丢掉再跳走（评审 D-03）。
                                 openNote(noteId, start, end)
@@ -1372,105 +1371,67 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
                         )
                     } else {
 
-                    // 左栏：笔记列表 / 全局概念索引。可以收成一条窄边。
-                    // 和对话页共用 ListSidebar：标题/数量/动作/行样式同一套，宽度可拖。
-                    if (leftCollapsed) {
-                        Column(
-                            Modifier.fillMaxHeight().width(36.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Spacer(Modifier.height(2.dp))
-                            EditorChip(
-                                label = "›",
-                                active = false,
-                                onClick = { leftCollapsed = false },
-                            )
-                        }
-                    } else {
-                        // 左栏与正文卡同一套外壳：同样的上下缝、同样的圆角，三栏等高。
-                        ListSidebar(
-                            modifier = Modifier
-                                .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
-                                .clip(
-                                    RoundedCornerShape(
-                                        topStart = tokens.radius.card,
-                                        topEnd = 0.dp,
-                                        bottomEnd = 0.dp,
-                                        bottomStart = tokens.radius.card,
-                                    ),
-                                )
-                                // 背景块：主题底 → 稍亮的淡渐变，把纯白留给功能组件。
-                                .background(
-                                    Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom)),
-                                ),
-                            kicker = "NOTES",
-                            title = "笔记",
-                            count = filteredNotes.size,
-                            actionIcon = "＋",
-                            onAction = { createNote() },
-                            trailing = {
-                                // 评审 D-23：导入已挪到页头，和「导出…」成对；左栏这里只留收起。
-                                EditorChip(
-                                    label = "‹",
-                                    active = false,
-                                    onClick = { leftCollapsed = true },
-                                )
+                    KnowledgeWorkspaceSidebar(
+                        kicker = "NOTES",
+                        title = "笔记",
+                        count = filteredNotes.size,
+                        collapsed = leftCollapsed,
+                        onCollapsedChange = { leftCollapsed = it },
+                        actionIcon = "＋",
+                        onAction = { createNote() },
+                    ) {
+                        ChromeTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = "搜索标题和正文",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        // 两级切换用滑动胶囊（C6：一级页里能直接选的选项都走胶囊）。
+                        TrellisSegmented(
+                            options = listOf("笔记", "网络"),
+                            selectedIndex = 0,
+                            onSelect = { index ->
+                                switchTab(if (index == 0) KnowledgeTab.Notes else KnowledgeTab.Graph)
                             },
-                        ) {
-                            ChromeTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                placeholder = "搜索标题和正文",
-                                modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        // 「计划文档」分类放「笔记」列表上方：计划与草稿都直接点开，不占笔记的选择/搜索逻辑。
+                        PlanDocListSection(
+                            plans = planDocPlans.map { plan ->
+                                PlanDocListEntry(plan.id, plan.title.ifBlank { "未命名计划" })
+                            },
+                            drafts = planDocDrafts,
+                            onOpen = { runtime.openPlanDocs(it) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val hits = searchHits
+                        if (hits != null) {
+                            KnowledgeSearchResults(
+                                hits = hits,
+                                selectedNoteId = selectedId,
+                                selectedConceptName = null,
+                                zone = clock.zone,
+                                onOpenNote = { openSearchHit(it) },
+                                onOpenConcept = { openConcept(it) },
+                                // 评审 D-14：搜索结果的 × 接真实删除（同一套软删除 + 撤销条 + 确认框）。
+                                onDeleteNote = { deleteTarget = it },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
-                            Spacer(Modifier.height(8.dp))
-                            // 两级切换用滑动胶囊（C6：一级页里能直接选的选项都走胶囊）。
-                            TrellisSegmented(
-                                options = listOf("笔记", "网络"),
-                                selectedIndex = 0,
-                                onSelect = { index ->
-                                    switchTab(if (index == 0) KnowledgeTab.Notes else KnowledgeTab.Graph)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
+                        } else {
+                            NoteListPanel(
+                                notes = filteredNotes,
+                                selectedId = selectedId,
+                                zone = clock.zone,
+                                // 评审 D-18：空态按「有没有在搜索」分流，不再一律说「没有匹配」。
+                                emptyHint = noteListEmptyHint(query),
+                                onSelect = { selectNote(it) },
+                                onDelete = { deleteTarget = it },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
                             )
-                            Spacer(Modifier.height(8.dp))
-                            // 「计划文档」分类放「笔记」列表上方：计划与草稿都直接点开，不占笔记的选择/搜索逻辑。
-                            PlanDocListSection(
-                                plans = planDocPlans.map { plan ->
-                                    PlanDocListEntry(plan.id, plan.title.ifBlank { "未命名计划" })
-                                },
-                                drafts = planDocDrafts,
-                                onOpen = { runtime.openPlanDocs(it) },
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            val hits = searchHits
-                            if (hits != null) {
-                                KnowledgeSearchResults(
-                                    hits = hits,
-                                    selectedNoteId = selectedId,
-                                    selectedConceptName = null,
-                                    zone = clock.zone,
-                                    onOpenNote = { openSearchHit(it) },
-                                    onOpenConcept = { openConcept(it) },
-                                    // 评审 D-14：搜索结果的 × 接真实删除（同一套软删除 + 撤销条 + 确认框）。
-                                    onDeleteNote = { deleteTarget = it },
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                )
-                            } else {
-                                NoteListPanel(
-                                    notes = filteredNotes,
-                                    selectedId = selectedId,
-                                    zone = clock.zone,
-                                    // 评审 D-18：空态按「有没有在搜索」分流，不再一律说「没有匹配」。
-                                    emptyHint = noteListEmptyHint(query),
-                                    onSelect = { selectNote(it) },
-                                    onDelete = { deleteTarget = it },
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                )
-                            }
                         }
                     }
-                    PaneDivider(onDrag = { delta -> ListSidebarState.resize(delta) })
                     // 主区：「标题 + 正文」一整块可滚动内容（v1.3 起概念详情改从网络浮窗看）。
                     run {
                         // 评审 D-30：正文列自己限宽 1120dp（与计划页同一档）居中。本页是 flush 页，
@@ -2044,4 +2005,43 @@ private fun NoteToolbarToggle(active: Boolean, onClick: () -> Unit) {
             }
         }
     }
+}
+
+/** 笔记与网络共用工作台左栏，切换时保留宽度、收起状态和分隔线位置。 */
+@Composable
+internal fun KnowledgeWorkspaceSidebar(
+    kicker: String,
+    title: String,
+    count: Int,
+    collapsed: Boolean,
+    onCollapsedChange: (Boolean) -> Unit,
+    actionIcon: String? = null,
+    onAction: (() -> Unit)? = null,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    if (collapsed) {
+        Column(
+            Modifier.fillMaxHeight().width(36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(2.dp))
+            EditorChip(label = "›", active = false, onClick = { onCollapsedChange(false) })
+        }
+    } else {
+        ListSidebar(
+            modifier = Modifier
+                .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
+                .clip(RoundedCornerShape(topStart = tokens.radius.card, bottomStart = tokens.radius.card))
+                .background(Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom))),
+            kicker = kicker,
+            title = title,
+            count = count,
+            actionIcon = actionIcon,
+            onAction = onAction,
+            trailing = { EditorChip(label = "‹", active = false, onClick = { onCollapsedChange(true) }) },
+            content = content,
+        )
+    }
+    PaneDivider(onDrag = { delta -> ListSidebarState.resize(delta) })
 }

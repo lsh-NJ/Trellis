@@ -1,7 +1,6 @@
 package dev.trellis.app.desktop
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -45,6 +44,8 @@ internal fun KnowledgeGraphView(
     notesVersion: Int,
     modifier: Modifier = Modifier,
     onSwitchTab: (KnowledgeTab) -> Unit = {},
+    leftCollapsed: Boolean = KnowledgeGraphViewState.leftCollapsed,
+    onLeftCollapsedChange: (Boolean) -> Unit = { KnowledgeGraphViewState.leftCollapsed = it },
     onOpenNote: (noteId: String, start: Int, end: Int) -> Unit,
 ) {
     val home = runtime.knowledgeStore.home
@@ -421,130 +422,80 @@ internal fun KnowledgeGraphView(
             }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // 页头动作和笔记/概念页一样：右对齐的小 chip，不另起一套工具条。
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
+    val tokens = LocalTrellisTokens.current
+    Row(modifier.fillMaxSize()) {
+        KnowledgeWorkspaceSidebar(
+            kicker = "NETWORK",
+            title = "网络",
+            count = graph.stats.conceptCount,
+            collapsed = leftCollapsed,
+            onCollapsedChange = onLeftCollapsedChange,
         ) {
-            KnowledgeGraphToolbar(
-                onExpandAll = { KnowledgeGraphViewState.collapsed = emptySet() },
-                onCollapseAll = {
-                    KnowledgeGraphViewState.collapsed = graph.childrenOf(null)
-                        .filter { it.kind == GraphNodeKind.CATEGORY }
-                        .map { it.key }
-                        .toSet()
+            ChromeTextField(
+                value = KnowledgeGraphViewState.query,
+                onValueChange = { KnowledgeGraphViewState.query = it },
+                placeholder = "搜索概念或分类",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            TrellisSegmented(
+                options = listOf("笔记", "网络"),
+                selectedIndex = 1,
+                onSelect = { index ->
+                    if (index == 0) onSwitchTab(KnowledgeTab.Notes)
                 },
-                onFit = { KnowledgeGraphViewState.fitReset() },
-                onNewVirtualNode = { addVirtualNode() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            KnowledgeGraphLeftPanel(
+                graph = graph,
+                query = KnowledgeGraphViewState.query,
+                message = KnowledgeGraphViewState.message,
+                showUnclassified = KnowledgeGraphViewState.showUnclassified,
+                modifier = Modifier.weight(1f),
+                onQueryChange = { KnowledgeGraphViewState.query = it },
+                onNodeClick = { key ->
+                    KnowledgeGraphViewState.expandTo(key, graph)
+                    KnowledgeGraphViewState.selectedKey = key
+                },
+                onShowUnclassified = { KnowledgeGraphViewState.showUnclassified = it },
+                aiEnabled = aiEnabled,
+                aiBusy = aiBusy,
+                aiHint = aiHint,
+                suggestionCount = pendingSuggestions.total,
+                onAiOrganize = { requestAiOrganize() },
+                onOpenSuggestions = { KnowledgeGraphViewState.suggestionsOpen = true },
+                onAdoptAll = { adoptAllSuggestions() },
+                onCenterNode = { key ->
+                    KnowledgeGraphViewState.selectedKey = key
+                    centerKey = key
+                },
             )
         }
-
-        // 与笔记页同一垂直起点：页头下 12dp，再进左栏卡的 12dp 内缝。
-        Spacer(Modifier.height(12.dp))
-
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            // 左栏与笔记/概念页共用 ListSidebar（同一宽度、同一套行样式与收起行为）。
-            if (KnowledgeGraphViewState.leftCollapsed) {
-                Column(
-                    Modifier.fillMaxHeight().width(36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Spacer(Modifier.height(2.dp))
-                    EditorChip(
-                        label = "›",
-                        active = false,
-                        onClick = { KnowledgeGraphViewState.leftCollapsed = false },
-                    )
-                }
-            } else {
-                ListSidebar(
-                    modifier = Modifier
-                        .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
-                        .clip(RoundedCornerShape(LocalTrellisTokens.current.radius.card))
-                        .background(
-                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                listOf(
-                                    LocalTrellisTokens.current.colors.panelTop,
-                                    LocalTrellisTokens.current.colors.panelBottom,
-                                ),
-                            ),
-                        ),
-                    kicker = "NETWORK",
-                    title = "网络",
-                    count = graph.stats.conceptCount,
-                    actionLabel = "",
-                    onAction = null,
-                    trailing = {
-                        EditorChip(
-                            label = "‹",
-                            active = false,
-                            onClick = { KnowledgeGraphViewState.leftCollapsed = true },
-                        )
-                    },
-                ) {
-                    ChromeTextField(
-                        value = KnowledgeGraphViewState.query,
-                        onValueChange = { KnowledgeGraphViewState.query = it },
-                        placeholder = "搜索概念或分类",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    TrellisSegmented(
-                        options = listOf("笔记", "网络"),
-                        selectedIndex = 1,
-                        onSelect = { index ->
-                            if (index == 0) onSwitchTab(KnowledgeTab.Notes)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    KnowledgeGraphLeftPanel(
-                        graph = graph,
-                        query = KnowledgeGraphViewState.query,
-                        message = KnowledgeGraphViewState.message,
-                        showUnclassified = KnowledgeGraphViewState.showUnclassified,
-                        modifier = Modifier.weight(1f),
-                        onQueryChange = { KnowledgeGraphViewState.query = it },
-                        onNodeClick = { key ->
-                            KnowledgeGraphViewState.expandTo(key, graph)
-                            KnowledgeGraphViewState.selectedKey = key
-                        },
-                        onShowUnclassified = { KnowledgeGraphViewState.showUnclassified = it },
-                        aiEnabled = aiEnabled,
-                        aiBusy = aiBusy,
-                        aiHint = aiHint,
-                        suggestionCount = pendingSuggestions.total,
-                        onAiOrganize = { requestAiOrganize() },
-                        onOpenSuggestions = { KnowledgeGraphViewState.suggestionsOpen = true },
-                        onAdoptAll = { adoptAllSuggestions() },
-                        onCenterNode = { key ->
-                            KnowledgeGraphViewState.selectedKey = key
-                            centerKey = key
-                        },
-                    )
-                }
-            }
-            ListSidebarSplitter()
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
+        Column(
+            Modifier.weight(1f).fillMaxHeight()
+                .padding(top = 12.dp, bottom = 12.dp, end = 28.dp)
+                .clip(RoundedCornerShape(topEnd = tokens.radius.card, bottomEnd = tokens.radius.card))
+                .background(Brush.verticalGradient(listOf(tokens.colors.panelTop, tokens.colors.panelBottom))),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 26.dp, end = 26.dp, top = 24.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // 画布是「背景块」：淡主题色渐变，节点用白色浮在上面；不描边。
-                val canvasTokens = LocalTrellisTokens.current
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(canvasTokens.radius.card))
-                        .background(
-                            androidx.compose.ui.graphics.Brush.verticalGradient(
-                                listOf(canvasTokens.colors.panelTop, canvasTokens.colors.panelBottom),
-                            ),
-                        ),
-                ) {
+                KnowledgeGraphToolbar(
+                    onExpandAll = { KnowledgeGraphViewState.collapsed = emptySet() },
+                    onCollapseAll = {
+                        KnowledgeGraphViewState.collapsed = graph.childrenOf(null)
+                            .filter { it.kind == GraphNodeKind.CATEGORY }
+                            .map { it.key }
+                            .toSet()
+                    },
+                    onFit = { KnowledgeGraphViewState.fitReset() },
+                    onNewVirtualNode = { addVirtualNode() },
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (graph.nodes.isEmpty()) {
                     KnowledgeGraphEmptyState(
                         hasNotes = notes.isNotEmpty(),
@@ -658,7 +609,6 @@ internal fun KnowledgeGraphView(
                             .align(Alignment.TopEnd)
                             .padding(12.dp),
                     )
-                }
                 }
             }
         }
