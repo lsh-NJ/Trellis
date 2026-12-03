@@ -3,7 +3,6 @@ package dev.trellis.activity
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
-import java.sql.DriverManager
 import java.sql.Statement
 
 /**
@@ -311,13 +310,18 @@ class ActivityStore private constructor(val connection: Connection) : AutoClosea
     companion object {
         fun open(path: Path): ActivityStore {
             Files.createDirectories(path.toAbsolutePath().parent)
-            val db = ActivityStore(DriverManager.getConnection("jdbc:sqlite:${path.toAbsolutePath()}"))
-            db.apply()
-            return db
+            val db = ActivityStore(Sqlite.open(path.toAbsolutePath().toString()))
+            return try {
+                db.apply()
+                db
+            } catch (error: Throwable) {
+                runCatching { db.close() }
+                throw error
+            }
         }
 
         fun inMemory(): ActivityStore {
-            val db = ActivityStore(DriverManager.getConnection("jdbc:sqlite::memory:"))
+            val db = ActivityStore(Sqlite.openInMemory())
             db.apply()
             return db
         }

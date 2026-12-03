@@ -314,10 +314,7 @@ private fun App(holder: RuntimeHolder, onConfirmQuit: () -> Unit) {
 
     LaunchedEffect(Unit) {
         try {
-            // 计划模块已切到「主题 + 行动」新页；TRELLIS_PLAN_TREE=0 可临时回退旧页。
-            val created = AppRuntime.create(
-                planTreeEnabled = System.getenv("TRELLIS_PLAN_TREE")?.trim()?.lowercase() != "0",
-            )
+            val created = AppRuntime.createForLaunch()
             holder.runtime = created
             runtime = created
         } catch (t: Throwable) {

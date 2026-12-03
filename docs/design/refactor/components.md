@@ -27,8 +27,20 @@
 | **Micro** | 微型装饰 | 4dp | 色点、进度条端、迷你标签 |
 | **FollowsContent** | 容器不自决形状 | 跟随内容 | 分段凹槽（内含胶囊 → 半圆）、面板（内含卡片 → 14dp） |
 
-为什么半圆只给单行：半圆的本质是「半径 ≥ 高度一半」。单行高度固定（26–28dp），半径自然收到胶囊；
-多行高度翻倍，同一个视觉半径会把直角撑成椭圆——所以多行只能走固定的 14dp。
+单行控件的两端以高度的一半为半径。单字或单图标按钮等宽等高，两端半圆合成正圆。多字符标签保留相同高度，左右留出文字内边距，形成胶囊。图标按钮使用可读的无障碍名称，例如「前一天」。
+
+### 蒙版玻璃按钮
+
+- 立体按钮使用比背景亮的主题表面，叠同轮廓的柔和接触影与顶部软高光。单字符和多字符按钮共用材质。主操作和危险操作沿用各自的语义色。
+- 悬停、按下通过底色变化反馈，按钮保持尺寸和位置。键盘焦点沿按钮的完整轮廓绘制。
+- 禁用时保留轮廓和低对比填充，接触影与顶部高光随禁用一起消失。次要文字操作可以使用文字按钮。
+- 跨页面使用 `ChromeButton` 或 `TrellisButton`，由共享组件统一控制外形、材质与状态。
+
+### 滑动胶囊
+
+- 轨道是一整块低对比度的圆角凹槽，各选项等宽。选中项使用更亮的胶囊、短接触影和加重文字，胶囊与轨道间隔约 3dp。未选中的文字保持次要层级。
+- 切换时移动同一枚胶囊。沿移动方向的前缘先伸向目标，后缘稍后跟上并收齐，约 300ms 落位。选项文字与命中区保持原位，焦点沿各段轮廓显示。
+- 活动、知识库和设置共用 `TrellisSegmented`。容器可按内容收缩或铺满指定区域。组件输入保留单选语义。
 
 ## 3. 两条轴相互独立（最容易搞错的一点）
 
@@ -50,7 +62,8 @@ TrellisSurface(SurfaceKind.Raised, ContentShape.SingleLine) { Text("保存") }
 val shape = RoundedCornerShape(trellisRadius(ContentShape.SingleLine, tokens.radius))
 
 // 现成组件（内部都走模板）
-ChromeButton("保存", onClick = {})            // Raised + 半圆
+ChromeButton("保存", onClick = {})            // 主操作胶囊
+ChromeButton("←", onClick = {}, filled = false, accessibilityLabel = "返回") // 立体圆形
 ChromeActionChip("展开", onClick = {})        // Raised + 半圆 + 白底载体
 ChromeChip("选项", onClick = {})              // Flat 载体 / 选中 accentSoft
 ChromeTextField(value, onValueChange)          // 单行半圆、多行 14dp

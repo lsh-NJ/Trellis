@@ -232,6 +232,24 @@ fun MePage(runtime: AppRuntime, onOpen: (PhoneSubPage) -> Unit) {
             }
         }
 
+        item {
+            CardBox {
+                SectionLabel("学习计划")
+                Spacer(Modifier.height(Gap.s))
+                val useLegacy = runtime.uiPrefs.useLegacyLearningPlans
+                Segmented(listOf("主题与行动", "旧计划"), if (useLegacy) 1 else 0, {
+                    runtime.updateUiPrefs(runtime.uiPrefs.copy(useLegacyLearningPlans = it == 1))
+                })
+                Spacer(Modifier.height(Gap.s))
+                Text(
+                    if (useLegacy == runtime.planTreeEnabled) "重新启动 Trellis 后切换。"
+                    else "原有计划保存在对应的计划库中。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         item { DebugModeCard(runtime) }
 
         if (runtime.devModeEnabled) item { DevTimeCard(runtime) }

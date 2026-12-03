@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -32,6 +31,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -52,68 +54,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/**
- * 分段控件：一组互斥视图/筛选的切换（活动页「日视图 / 范围总览 / …」用）。
- *
- * 和 [ChromeChip] 的区别是语义：chip 是「可多选的标签」，分段是「单选、且当前选中项
- * 必须一眼看出来」——所以选中段不是浅色药丸，而是实心底 + 强调文字，整组共用一条描边。
- */
+/** 活动页等外壳入口与设置、知识库共用滑动胶囊。 */
 @Composable
 internal fun ChromeSegmented(
     segments: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-) {
-    val tokens = LocalTrellisTokens.current
-    val shape = RoundedCornerShape(tokens.radius.control)
-    Row(
-        modifier = modifier
-            .clip(shape)
-            .border(1.dp, tokens.colors.rule, shape)
-            .padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        segments.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            val interaction = remember(label) { MutableInteractionSource() }
-            val hovered by interaction.collectIsHoveredAsState()
-            Box(
-                modifier = Modifier
-                    .clip(shape)
-                    .background(
-                        when {
-                            selected -> tokens.colors.accent
-                            hovered -> tokens.colors.sunken
-                            else -> Color.Transparent
-                        },
-                    )
-                    .hoverable(interaction)
-                    // A-31：分段是「单选」，用 selectable（role=Tab、selected 态进语义树），
-                    // 不再用无语义的 clickable；键盘空格/回车能切换，读屏能报「已选中」。
-                    .selectable(
-                        selected = selected,
-                        interactionSource = interaction,
-                        indication = null,
-                        role = Role.Tab,
-                        onClick = { onSelect(index) },
-                    )
-                    .semantics { stateDescription = if (selected) "已选中" else "未选中" }
-                    // A-17：分段也是单选命中区，原来 compact 密度下只有 28dp；统一到 ≥40dp。
-                    .defaultMinSize(minHeight = tokens.rows.active.coerceAtLeast(MinHitTarget))
-                    .padding(horizontal = tokens.space.l, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    style = tokens.type.control,
-                    color = if (selected) tokens.colors.onAccent else tokens.colors.ink2,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
+    minTargetHeight: Dp = MinHitTarget,
+) = TrellisSegmented(segments, selectedIndex, onSelect, modifier, minTargetHeight)
 
 /**
  * 宿主自己的外壳组件。
@@ -189,7 +138,7 @@ internal fun chromeButtonPaint(
 ): ButtonPaint {
     if (!enabled) {
         return ButtonPaint(
-            background = if (filled) scheme.surfaceVariant else Color.Transparent,
+            background = scheme.surfaceVariant,
             text = tokens.ink3,
         )
     }
@@ -197,17 +146,16 @@ internal fun chromeButtonPaint(
     val background = when {
         filled && pressed -> accent.copy(alpha = 0.82f)
         filled && hovered -> accent.copy(alpha = 0.92f)
-        !filled && pressed -> accent.copy(alpha = 0.12f)
-        !filled && hovered -> accent.copy(alpha = 0.06f)
+        !filled && pressed -> lerp(tokens.surfaceRaised, tokens.ink, 0.12f)
+        !filled && hovered -> lerp(tokens.surfaceRaised, tokens.ink, 0.06f)
         filled -> accent
-        // 去掉描边后，无填充按钮靠一层很淡的强调底保持「这是可点的」。
-        else -> accent.copy(alpha = 0.07f)
+        else -> tokens.surfaceRaised
     }
     val text = when {
         destructive && filled -> scheme.onError
         destructive -> accent
         filled -> scheme.onPrimary
-        else -> accent
+        else -> tokens.ink
     }
     return ButtonPaint(background = background, text = text)
 }
@@ -222,6 +170,8 @@ internal fun ChromeButton(
     mono: Boolean = false,
     /** 破坏性操作（彻底删除、清空）：底色用 error，别再和「取消」长得一模一样。 */
     destructive: Boolean = false,
+    accessibilityLabel: String? = null,
+    minHeight: Dp = ControlHeight,
 ) {
     // 自己处理交互态：`clickable` 的涟漪在方角细边的语言里太软，
     // 而且鼠标产品更需要「悬停就变色、按下再压一档」这种即时反馈。
@@ -239,29 +189,27 @@ internal fun ChromeButton(
         scheme = MaterialTheme.colorScheme,
         tokens = tokens.colors,
     )
-    // C16 + 单行规则：按钮都是单行文字，所以两端是**半圆**（胶囊形），
-    // 和 chip、动作片、滑动胶囊同一套；不再各处写死 4dp。
-    // 同时去掉 1dp 描边：无填充的按钮改用淡强调底表达「可点」，靠明暗而不是线。
-    val shape = RoundedCornerShape(trellisRadius(ContentShape.SingleLine, tokens.radius))
+    val singleGlyph = isSingleButtonGlyph(label)
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = ControlHeight)
-            .trellisContact(shape)
-            .clip(shape)
-            .background(paint.background)
-            .chromeFocusRing(focused)
+            .then(if (singleGlyph) Modifier.size(minHeight) else Modifier.defaultMinSize(minHeight = minHeight))
+            .trellisButtonSurface(paint.background, enabled, focused, raised = true)
+            .then(if (accessibilityLabel == null) Modifier else Modifier.semantics { contentDescription = accessibilityLabel })
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
+                role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = tokens.space.l, vertical = tokens.space.s),
+            .then(if (singleGlyph) Modifier else Modifier.padding(horizontal = tokens.space.l, vertical = tokens.space.s)),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
+            style = if (singleGlyph && accessibilityLabel != null) tokens.type.title else MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            modifier = if (accessibilityLabel == null) Modifier else Modifier.clearAndSetSemantics {},
             color = paint.text,
             fontFamily = if (mono) AppFonts.mono else null,
         )
@@ -553,7 +501,7 @@ internal fun ChromeActionChip(
     enabled: Boolean = true,
     /** 破坏性/停止类动作：文字用 danger，载体保持白。 */
     danger: Boolean = false,
-    /** 图标型动作（如 ×）：不收水平内边距，做成近似方形。 */
+    /** 多字符操作在紧凑布局中减少水平内边距。 */
     compact: Boolean = false,
 ) {
     val tokens = LocalTrellisTokens.current
@@ -561,41 +509,33 @@ internal fun ChromeActionChip(
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
-    // 单行组件统一「两端半圆」：具体数值来自模板，不在组件里写死。
-    val shape = RoundedCornerShape(trellisRadius(ContentShape.SingleLine, tokens.radius))
+    val singleGlyph = isSingleButtonGlyph(label)
+    val fill = when {
+        !enabled -> tokens.colors.sunken
+        pressed -> tokens.colors.accentSoft
+        hovered -> tokens.colors.accentSoft.copy(alpha = 0.7f)
+        else -> tokens.colors.surfaceRaised
+    }
     // 视觉 28dp、命中区 ≥40dp（和 ChromeChip 同一套做法）：按钮不该在 44dp 的条目里显得笨重。
     val hit = tokens.rows.active.coerceAtLeast(MinHitTarget)
     val pad = ((hit - 26.dp) * 0.5f).coerceAtLeast(0.dp)
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = hit)
+            .defaultMinSize(minWidth = hit, minHeight = hit)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
                 onClick = onClick,
             )
-            .chromeFocusRing(focused, tokens.radius.control)
             .padding(vertical = pad),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .defaultMinSize(minHeight = 26.dp)
-                .trellisContact(shape)
-                .clip(shape)
-                .background(
-                    when {
-                        !enabled -> tokens.colors.sunken
-                        pressed -> tokens.colors.accentSoft
-                        hovered -> tokens.colors.accentSoft.copy(alpha = 0.7f)
-                        else -> tokens.colors.surface
-                    },
-                )
-                .padding(
-                    horizontal = if (compact) 6.dp else 10.dp,
-                    vertical = 2.dp,
-                ),
+                .then(if (singleGlyph) Modifier.size(26.dp) else Modifier.defaultMinSize(minHeight = 26.dp))
+                .trellisButtonSurface(fill, enabled, focused, raised = true)
+                .then(if (singleGlyph) Modifier else Modifier.padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 2.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -632,7 +572,6 @@ internal fun ChromeChip(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(trellisRadius(ContentShape.SingleLine, tokens.radius))
     // 未选中的 chip 也是功能控件，必须有载体：用扁平档的凹槽色，
     // 不能用 Transparent——否则它和旁边的说明文字长得一样。
     val background = when {
@@ -655,12 +594,9 @@ internal fun ChromeChip(
                 enabled = enabled,
                 onClick = onClick,
             )
-            .chromeFocusRing(focused, tokens.radius.pill)
             .padding(vertical = pad)
             .defaultMinSize(minHeight = 28.dp)
-            .trellisContact(shape)
-            .clip(shape)
-            .background(background)
+            .trellisButtonSurface(background, enabled, focused, raised = true)
             // 不再画 1dp 边：选中态本身就是浅强调底，边界靠底色差表达（拒绝一切线）。
             .padding(horizontal = tokens.space.m, vertical = tokens.space.xs),
         contentAlignment = Alignment.Center,

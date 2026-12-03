@@ -63,6 +63,13 @@
 `describe_screen` 与 `open_tab` 保留 —— 前者只读界面，后者只是切页，都不需要安卓权限；
 截屏/点击这类能力不存在，留在清单里只会让模型空跑一轮。
 
+## 移动与桌面共用的实现
+
+- 应用装配走同一个 `AppRuntime.createForLaunch`，默认使用树计划。手机的「我的 → 学习计划」可选择旧计划，下次启动生效，原数据仍留在各自的库中。待办、计划、笔记、对话、分类规则和专注计时继续写各自已有的领域存储。移动端按运行时选择旧计划或树计划，树计划页的结构、投入统计和计时来自桌面共用的计划实现。
+- ActivityWatch 原始事件、归因和专注有效区间使用同一个 `activity.db`。两端在同一驱动入口打开数据库，桌面加载 SQLite JDBC，Android 加载 SQLDroid。活动页的「开始专注」直接打开移动计时面板，暂停、继续、结束和取消由共同运行时处理。
+- 移动壳从 `AppTheme` 读取与桌面同源的主题配色、主题包、分层与组件令牌，正文保留手机字号。卡片用发丝线；按钮和滑动胶囊使用共享实现，移动段位和按钮留出 48dp 触控区。底部导航沿用桌面线性图标，树计划在窄屏通过选择面板切换。
+- 跨设备同步服务目前处理笔记和计划文档两个文件域。结构化计划、待办和活动记录仍写入本机数据库。
+
 ## 4. 构建 / 预览 / 验收
 
 ```powershell
@@ -130,8 +137,7 @@
 
 1. **知识网络的画布在手机上只是总览**：默认「结构」树才是主要形态；大图（数百概念）在
    canvas 上仍需缩放操作，且窄屏下标签会按 `zoom >= 0.75` 才显示。
-2. **Markdown 编辑器**：手机用「阅读 + 编辑」两态（`PhoneField`），不是桌面的整篇投影编辑器；
-   `{{…}}` 折叠、gutter 标记、斜杠菜单、`[[` 补全在手机上都没有。
+2. **Markdown 编辑器**：手机保留阅读与编辑两态，编辑正文复用共享的 Compose Markdown 编辑器和概念标注，编辑时自动保存。移动端的系统文件导入与桌面仍有差异。
 3. **活动采集**：安卓上仍要靠局域网里的 ActivityWatch（设置 → 活动数据源），没有本机采集
    —— 那要 `UsageStatsManager` + `PACKAGE_USAGE_STATS` 引导授权 + 前台服务，是另一个量级的工程。
 4. **自动化只到 JVM 层**：`PhoneScreenContractTest`（入口清单）、`PhoneRenderSmokeTest`
@@ -145,7 +151,7 @@
    `keystore.properties`（明文口令）。`.gitignore` 已经排除两者，但上架前必须换成自己的密钥，
    并把口令移出版本控制 —— 任何人拿到仓库都能出可安装的 release 包。
 8. **Android 侧协议/SQL 仍缺真机回归**：LLM 请求体、调研 POST、活动库 `INSERT OR IGNORE + UPDATE`
-   已经按 minSdk 26 的 SQLite 语法改过，但本机没有 Android SDK，未做 Android 8/9 真机验证；
+   沿用 minSdk 26 兼容的 SQLite 语法并在 SDK 35 上通过构建，尚需 Android 真机回归；
    `HttpLlmClient` 协议目前由 `:ai:jvmTest` 的共享 `LlmProtocolTest` 间接覆盖。
 9. **无障碍只做了一部分**：`contentDescription` 共 12 处（ChatPage / MePage / PhoneKit / PlanPage），
    `TodayPage`、`KnowledgePage`、`KnowledgeGraphPage`、`PluginsPage` 还没标；TalkBack 实测、

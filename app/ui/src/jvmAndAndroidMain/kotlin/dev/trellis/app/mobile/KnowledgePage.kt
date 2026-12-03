@@ -21,6 +21,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +41,9 @@ import dev.trellis.app.desktop.KnowledgeRevealTarget
 import dev.trellis.app.desktop.KnowledgeNote
 import dev.trellis.app.desktop.KnowledgeStore
 import dev.trellis.app.desktop.MarkdownText
+import dev.trellis.app.desktop.MarkdownDocumentEditor
+import dev.trellis.app.desktop.normalizeSyntaxSymbols
+import kotlinx.coroutines.delay
 import dev.trellis.app.desktop.NoteSummary
 import dev.trellis.app.desktop.alignAiFills
 import dev.trellis.app.desktop.applyAiFills
@@ -268,12 +273,13 @@ private fun NoteDetail(
         if (base.title == title && base.body == body) return true
         val identities = metaStore.identities()
         val next = synchronizeConceptMembership(
-            base.copy(title = title, body = body, updatedAt = runtime.clock.nowMs()),
+            base.copy(title = title, body = normalizeSyntaxSymbols(body), updatedAt = runtime.clock.nowMs()),
             identities,
         )
         val ok = store.save(next)
         if (ok) {
             loaded = next
+            body = next.body
             message = "已保存"
         } else {
             message = "保存失败：写不进 " + store.notesDir.absolutePath
@@ -281,24 +287,53 @@ private fun NoteDetail(
         return ok
     }
 
+    val saveOnExit by rememberUpdatedState { if (editing) save() }
+    DisposableEffect(noteId) {
+        onDispose { saveOnExit() }
+    }
+    LaunchedEffect(noteId, editing, title, body) {
+        if (editing) {
+            delay(500)
+            save()
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.padding(horizontal = Gap.l)) {
             SubPageBar(
                 title = if (editing) "编辑" else "笔记",
                 onBack = {
-                    if (editing) save()
-                    onBack()
+                    if (!editing || save()) onBack()
                 },
                 action = {
                     Row {
                         if (!editing) {
                             PhoneButton("编辑", { editing = true }, filled = false)
                         } else {
-                            PhoneButton("完成", { save(); editing = false })
+                            PhoneButton("完成", { if (save()) editing = false })
                         }
                     }
                 },
             )
+        }
+
+        if (editing) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Gap.l),
+                verticalArrangement = Arrangement.spacedBy(Gap.s)) {
+                PhoneField(title, { title = it }, placeholder = "标题")
+                MarkdownDocumentEditor(
+                    noteId = noteId,
+                    body = body,
+                    onBodyChange = { body = it },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    conceptNames = loaded?.concepts.orEmpty(),
+                    onEditingFinished = { save() },
+                )
+                if (message?.startsWith("保存失败") == true) {
+                    Text(message.orEmpty(), color = MaterialTheme.colorScheme.error)
+                }
+            }
+            return@Column
         }
 
         LazyColumn(
@@ -307,20 +342,7 @@ private fun NoteDetail(
             verticalArrangement = Arrangement.spacedBy(Gap.m),
         ) {
             item {
-                if (editing) {
-                    PhoneField(
-                        value = title,
-                        onValueChange = { title = it },
-                        placeholder = "标题",
-                        singleLine = false,
-                        minLines = 1,
-                    )
-                } else {
-                    Text(
-                        displayTitle(title),
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                }
+                Text(displayTitle(title), style = MaterialTheme.typography.headlineSmall)
                 val current = loaded
                 if (current != null) {
                     Spacer(Modifier.height(Gap.xs))
@@ -355,28 +377,12 @@ private fun NoteDetail(
                 }
             }
 
-            if (editing) {
-                item {
-                    PhoneField(
-                        value = body,
-                        onValueChange = { body = it },
-                        placeholder = "正文。整行写「标签：。。。」可以留一个空位，AI 整理时会补上。",
-                        singleLine = false,
-                        minLines = 12,
-                    )
-                }
-            } else {
-                item {
-                    if (body.isBlank()) {
-                        EmptyState("这一篇还是空的", "点右上「编辑」写点什么")
-                    } else {
-                        CardBox {
-                            MarkdownText(
-                                text = body,
-                                conceptNames = loaded?.concepts.orEmpty(),
-                                showLinkUrl = false,
-                            )
-                        }
+            item {
+                if (body.isBlank()) {
+                    EmptyState("这一篇还是空的", "点右上「编辑」写点什么")
+                } else {
+                    CardBox {
+                        MarkdownText(text = body, conceptNames = loaded?.concepts.orEmpty(), showLinkUrl = false)
                     }
                 }
             }

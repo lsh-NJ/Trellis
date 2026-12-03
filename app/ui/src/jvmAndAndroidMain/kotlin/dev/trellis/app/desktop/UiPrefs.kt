@@ -87,6 +87,8 @@ data class UiPrefs(
      * 作为退路保留到 WebView 对齐后删除。
      */
     val editorMode: String = MARKDOWN_EDITOR_WEBVIEW,
+    /** 回退到原学习计划数据库的本机偏好，下次启动生效。 */
+    val useLegacyLearningPlans: Boolean = false,
 ) {
     fun normalized(): UiPrefs = copy(
         palette = palette.takeIf { it in PALETTES } ?: "default",
@@ -220,6 +222,7 @@ internal class UiPrefsStore(home: File) {
             skin = str("skin") ?: SKIN_CLASSIC,
             notifyAutoCompletion = obj["notifyAutoCompletion"]?.jsonPrimitive?.booleanOrNull ?: false,
             editorMode = str("editorMode") ?: MARKDOWN_EDITOR_WEBVIEW,
+            useLegacyLearningPlans = obj["useLegacyLearningPlans"]?.jsonPrimitive?.booleanOrNull ?: false,
         ).normalized()
     }
 
@@ -240,6 +243,7 @@ internal class UiPrefsStore(home: File) {
             put("skin", clean.skin)
             put("notifyAutoCompletion", clean.notifyAutoCompletion)
             put("editorMode", clean.editorMode)
+            put("useLegacyLearningPlans", clean.useLegacyLearningPlans)
         }
         runCatching {
             file.parentFile?.mkdirs()

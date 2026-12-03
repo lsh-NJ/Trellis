@@ -74,8 +74,10 @@ class ShadowContractTest {
     @Test
     fun controlsUseContactShadowButCardGroupsDoNot() {
         val chrome = source("Chrome.kt")
-        assertTrue("trellisContact(shape)" in chrome, "Chrome 的按钮/chip 必须挂接触影")
+        assertTrue("trellisButtonSurface(" in chrome, "Chrome 按钮和动作片应共用按钮表面")
         val kit = source("TrellisKit.kt")
+        val surface = kit.substringAfter("internal fun Modifier.trellisButtonSurface(").substringBefore("@Composable")
+        assertTrue("if (enabled && raised) Modifier.trellisContact(CircleShape)" in surface, "只有可用的立体按钮绘制接触影")
         // 卡片分组函数体里不许出现影的调用（这里用入口片段做粗断言，防止有人顺手加环境影）。
         val cardGroup = kit.substringAfter("internal fun TrellisCardGroup(").substringBefore("@Composable")
         assertTrue(

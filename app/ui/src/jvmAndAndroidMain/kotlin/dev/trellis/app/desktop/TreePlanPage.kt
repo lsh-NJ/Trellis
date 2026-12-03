@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,8 +77,9 @@ import kotlinx.coroutines.launch
  * 数据仍来自 TreePlanSnapshot；计时在本版接计划根/主题/行动三种目标。
  */
 @Composable
-internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
+internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, compactLayout: Boolean = false) {
     var showCreate by remember { mutableStateOf(false) }
+    var showPlanPicker by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
     var addKind by remember { mutableStateOf<TreePlanAddKind?>(null) }
     var addParent by remember { mutableStateOf<TreeThemeId?>(null) }
@@ -109,36 +112,98 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
         }
     }
 
+    val planList: @Composable () -> Unit = {
+        TreePlanSidebar(
+            runtime = runtime,
+            search = search,
+            onSearch = { search = it },
+            showArchived = showArchived,
+            onToggleArchived = { showArchived = !showArchived },
+            onCreate = { showPlanPicker = false; showCreate = true },
+            onSelect = { id ->
+                showPlanPicker = false
+                scope.launch { runtime.selectTreePlan(id) }
+            },
+        )
+    }
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val wide = maxWidth >= 1180.dp
-        Row(Modifier.fillMaxSize()) {
-            TreePlanSidebar(
-                runtime = runtime,
-                search = search,
-                onSearch = { search = it },
-                showArchived = showArchived,
-                onToggleArchived = { showArchived = !showArchived },
-                onCreate = { showCreate = true },
-                onSelect = { id -> scope.launch { runtime.selectTreePlan(id) } },
-            )
-            ListSidebarSplitter()
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                if (snapshot == null || stats == null) {
-                    TreePlanEmpty(onCreate = { showCreate = true })
-                } else {
-                    val startTimer: (PlanNodeRef, String) -> Unit = { ref, title ->
-                        if (!snapshot.plan.isArchived) {
-                            if (runtime.openTreeActionTimer(snapshot.plan.id, ref, title)) {
-                                // 计划页的计时只走右栏内联卡，不再弹独立计时窗。
-                                runtime.hideTimerWindow()
-                                runtime.startTimer()
-                            } else if (runtime.treePlanMessage == null) {
-                                runtime.treePlanMessage = "上一段计时还没结束：先结束并记入，或取消它，再开新的。"
+        val wide = !compactLayout && maxWidth >= 1180.dp
+        Column(Modifier.fillMaxSize()) {
+            if (compactLayout) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ChromeButton("切换计划", { showPlanPicker = true }, filled = false, minHeight = 48.dp)
+                    ChromeTextLink("＋ 新建计划", onClick = { showCreate = true })
+                }
+            }
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (!compactLayout) {
+                    planList()
+                    ListSidebarSplitter()
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    if (snapshot == null || stats == null) {
+                        TreePlanEmpty(onCreate = { showCreate = true })
+                    } else {
+                        val startTimer: (PlanNodeRef, String) -> Unit = { ref, title ->
+                            if (!snapshot.plan.isArchived) {
+                                if (runtime.openTreeActionTimer(snapshot.plan.id, ref, title)) {
+                                    // 计划页的计时只走右栏内联卡，不再弹独立计时窗。
+                                    runtime.hideTimerWindow()
+                                    runtime.startTimer()
+                                } else if (runtime.treePlanMessage == null) {
+                                    runtime.treePlanMessage = "上一段计时还没结束：先结束并记入，或取消它，再开新的。"
+                                }
                             }
                         }
-                    }
-                    if (wide) {
-                        Row(Modifier.fillMaxSize()) {
+                        if (wide) {
+                            Row(Modifier.fillMaxSize()) {
+                                TreePlanMain(
+                                    runtime = runtime,
+                                    snapshot = snapshot,
+                                    stats = stats,
+                                    selected = effectiveSelected,
+                                    runningRef = runningRef,
+                                    onSelect = { selected = it },
+                                    onStartTimer = startTimer,
+                                    onArchive = { archived ->
+                                        scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
+                                    },
+                                    onAddTheme = { addKind = TreePlanAddKind.Theme },
+                                    onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
+                                    onEditDoc = { showDocEditor = true },
+                                    onAddMilestone = { showMilestone = true },
+                                    onAddWorkLog = { showWorkLog = true },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TreePlanRail(
+                                    runtime = runtime,
+                                    snapshot = snapshot,
+                                    stats = stats,
+                                    selected = effectiveSelected,
+                                    onSelect = { selected = it },
+                                    onStartTimer = startTimer,
+                                    onEditDoc = { showDocEditor = true },
+                                    onAddMilestone = { showMilestone = true },
+                                    onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
+                                    onAddActionUnder = { themeId -> addParent = themeId; addKind = TreePlanAddKind.Action },
+                                    onAddWorkLog = { showWorkLog = true },
+                                    onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
+                                    onQuickLog = { minutes, note ->
+                                        scope.launch {
+                                            runtime.addTreePlanWorkLog(
+                                                planId = snapshot.plan.id,
+                                                node = effectiveSelected,
+                                                minutes = minutes,
+                                                source = TreeWorkSource.MANUAL,
+                                                note = note.ifBlank { "补记" },
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.width(324.dp).fillMaxHeight(),
+                                )
+                            }
+                        } else {
                             TreePlanMain(
                                 runtime = runtime,
                                 snapshot = snapshot,
@@ -151,24 +216,13 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                     scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
                                 },
                                 onAddTheme = { addKind = TreePlanAddKind.Theme },
-                                onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
+                                onAddAction = { addKind = TreePlanAddKind.Action },
                                 onEditDoc = { showDocEditor = true },
                                 onAddMilestone = { showMilestone = true },
                                 onAddWorkLog = { showWorkLog = true },
-                                modifier = Modifier.weight(1f),
-                            )
-                            TreePlanRail(
-                                runtime = runtime,
-                                snapshot = snapshot,
-                                stats = stats,
-                                selected = effectiveSelected,
-                                onSelect = { selected = it },
-                                onStartTimer = startTimer,
-                                onEditDoc = { showDocEditor = true },
-                                onAddMilestone = { showMilestone = true },
-                                onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
-                                onAddActionUnder = { themeId -> addParent = themeId; addKind = TreePlanAddKind.Action },
-                                onAddWorkLog = { showWorkLog = true },
+                                compactTimer = true,
+                            horizontalPadding = if (compactLayout) 16.dp else 28.dp,
+                            compactHeader = compactLayout,
                                 onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
                                 onQuickLog = { minutes, note ->
                                     scope.launch {
@@ -181,45 +235,22 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
                                         )
                                     }
                                 },
-                                modifier = Modifier.width(324.dp).fillMaxHeight(),
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
-                    } else {
-                        TreePlanMain(
-                            runtime = runtime,
-                            snapshot = snapshot,
-                            stats = stats,
-                            selected = effectiveSelected,
-                            runningRef = runningRef,
-                            onSelect = { selected = it },
-                            onStartTimer = startTimer,
-                            onArchive = { archived ->
-                                scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
-                            },
-                            onAddTheme = { addKind = TreePlanAddKind.Theme },
-                            onAddAction = { addKind = TreePlanAddKind.Action },
-                            onEditDoc = { showDocEditor = true },
-                            onAddMilestone = { showMilestone = true },
-                            onAddWorkLog = { showWorkLog = true },
-                            compactTimer = true,
-                            onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
-                            onQuickLog = { minutes, note ->
-                                scope.launch {
-                                    runtime.addTreePlanWorkLog(
-                                        planId = snapshot.plan.id,
-                                        node = effectiveSelected,
-                                        minutes = minutes,
-                                        source = TreeWorkSource.MANUAL,
-                                        note = note.ifBlank { "补记" },
-                                    )
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
                     }
                 }
             }
         }
+    }
+
+    if (showPlanPicker) {
+        AlertDialog(
+            onDismissRequest = { showPlanPicker = false },
+            title = { Text("学习计划") },
+            text = { Box(Modifier.heightIn(max = 420.dp)) { planList() } },
+            confirmButton = { ChromeTextLink("关闭", onClick = { showPlanPicker = false }) },
+        )
     }
 
     if (showCreate) {
@@ -469,6 +500,8 @@ private fun TreePlanMain(
     onAddMilestone: () -> Unit,
     onAddWorkLog: () -> Unit,
     compactTimer: Boolean = false,
+    horizontalPadding: Dp = 28.dp,
+    compactHeader: Boolean = false,
     onStopTimer: (String) -> Unit = {},
     onQuickLog: (Int, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
@@ -479,7 +512,7 @@ private fun TreePlanMain(
 
     LazyColumn(
         modifier = modifier.fillMaxHeight(),
-        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = t.space.l, bottom = t.space.xl),
+        contentPadding = PaddingValues(start = horizontalPadding, end = horizontalPadding, top = t.space.l, bottom = t.space.xl),
         verticalArrangement = Arrangement.spacedBy(t.space.l),
     ) {
         item {
@@ -487,6 +520,7 @@ private fun TreePlanMain(
                 plan = plan,
                 summary = snapshot.summary,
                 planColor = runtime.focusPlanColor(plan.id.value),
+                compact = compactHeader,
                 onEditDoc = onEditDoc,
                 onArchive = { onArchive(!plan.isArchived) },
             )
@@ -510,7 +544,7 @@ private fun TreePlanMain(
                 )
             }
         }
-        item { TreeMetrics(stats = stats, summary = snapshot.summary) }
+        item { TreeMetrics(stats = stats, summary = snapshot.summary, compact = compactHeader) }
         if (compactTimer) {
             item {
                 TreeRhythmCard(
@@ -562,8 +596,23 @@ private fun TreePlanHeader(
     planColor: androidx.compose.ui.graphics.Color,
     onEditDoc: () -> Unit,
     onArchive: () -> Unit,
+    compact: Boolean = false,
 ) {
     val t = LocalTrellisTokens.current
+    if (compact) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlanColorDot(planColor)
+                Text(plan.title, style = t.type.page)
+            }
+            if (plan.goal.isNotBlank()) Text(plan.goal, style = t.type.body, color = t.colors.ink2)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChromeButton("计划文档", onEditDoc, filled = false, minHeight = 48.dp)
+                ChromeButton(if (plan.isArchived) "恢复跟踪" else "归档计划", onArchive, filled = false, minHeight = 48.dp)
+            }
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -685,8 +734,24 @@ private fun TreeNoteField(value: String, onValueChange: (String) -> Unit, placeh
 }
 
 @Composable
-private fun TreeMetrics(stats: TreePlanStats, summary: TreePlanSummary) {
+private fun TreeMetrics(stats: TreePlanStats, summary: TreePlanSummary, compact: Boolean = false) {
     val t = LocalTrellisTokens.current
+    if (compact) {
+        TrellisCardGroup(outlined = true) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row {
+                    TreeMetricCell("累计投入", treeTodayMinutes(stats.totalMinutes), "", Modifier.weight(1f))
+                    TreeMetricCell("本周投入", treeTodayMinutes(stats.weekMinutes), "", Modifier.weight(1f))
+                }
+                TrellisDivider()
+                Row {
+                    TreeMetricCell("今天投入", treeTodayMinutes(stats.todayMinutes), "", Modifier.weight(1f))
+                    TreeMetricCell("已完成行动", "${summary.doneActionCount} / ${summary.actionCount}", "", Modifier.weight(1f))
+                }
+            }
+        }
+        return
+    }
     TrellisCardGroup(outlined = true) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = t.space.l, vertical = t.space.m),
@@ -719,7 +784,7 @@ private fun TreeMetricCell(label: String, value: String, hint: String, modifier:
     Column(modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Text(label, style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold, maxLines = 1)
         Text(value, style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        Text(hint, style = t.type.caption, color = t.colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (hint.isNotBlank()) Text(hint, style = t.type.caption, color = t.colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

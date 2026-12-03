@@ -1,13 +1,19 @@
 package dev.trellis.app.desktop
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -18,11 +24,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -45,10 +53,14 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -478,97 +490,114 @@ internal fun TrellisCardRow(
 // 2. 滑动胶囊
 // ---------------------------------------------------------------------------
 
-/**
- * 分段选择器：**一块凹槽 + 一块凸起的胶囊**，没有描边。
- *
- * 深浅两套的差别全在「谁更亮、阴影往哪打」：
- *  - 浅色底：槽比底暗（凹陷），内阴影往槽里打；胶囊比槽亮（凸起），外阴影投在槽里；
- *  - 深色底：暗底上再暗就没有层次，所以槽比底亮（用浅色块做分割），阴影往外投；
- *    胶囊再比槽亮一档，阴影投回槽里。
- */
+/** 单选分段，选中胶囊的两端以不同速度抵达同一个目标。 */
 @Composable
 internal fun TrellisSegmented(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    minTargetHeight: Dp = MinHitTarget,
 ) {
-    val t = LocalTrellisTokens.current
-    val dark = t.colors.bg.luminance() < 0.5f
-    val shape = RoundedCornerShape(t.radius.pill)
-    // 槽与胶囊之间要留出可见的缝：样张里胶囊高度约是槽的 0.7，所以 38 的槽给 6 的内边距。
-    val pad = 6.dp
-    val trackFill = if (dark) t.colors.surface else t.colors.sunken
-    // 深色下画面整体偏暗，胶囊要提得更明显才「凸得起来」；浅色下白胶囊 vs 灰槽已经够。
-    val pillFill = if (dark) lerp(t.colors.surface, Color.White, 0.26f) else t.colors.surfaceRaised
-
-    // 槽**不铺满整行**：按每段文字的实际宽度 + 内边距算，整条槽跟着收缩。
-    // 铺满时每段都被拉得很宽，读起来像工具栏，而不是「在这几个里选一个」。
-    val measurer = rememberTextMeasurer()
+    if (options.isEmpty()) return
+    val tokens = LocalTrellisTokens.current
+    val insets = 3.dp
     val density = LocalDensity.current
-    val segmentWidths = options.map { label ->
-        val textWidth = measurer.measure(label, style = t.type.control).size.width
-        with(density) { (textWidth.toDp() + segmentPadding * 2).coerceAtLeast(minSegmentWidth) }
+    val measurer = rememberTextMeasurer()
+    val selectedStyle = tokens.type.control.copy(fontWeight = FontWeight.SemiBold)
+    val segmentWidth = options.maxOf { label ->
+        val text = measurer.measure(label, style = selectedStyle, maxLines = 1)
+        with(density) { (text.size.width.toDp() + 28.dp).coerceAtLeast(48.dp) }
     }
-    val trackWidth = segmentWidths.fold(0.dp) { acc, w -> acc + w }
+    val labelHeight = with(density) {
+        measurer.measure("简 Aa", style = selectedStyle, maxLines = 1).size.height.toDp()
+    }
+    val targetHeight = maxOf(minTargetHeight, labelHeight + 12.dp)
+    val dark = tokens.colors.bg.luminance() < 0.5f
+    val trackFill = if (dark) tokens.colors.surfaceBase else tokens.colors.sunken
+    val pillFill = if (dark) lerp(tokens.colors.surfaceRaised, tokens.colors.ink, 0.18f) else tokens.colors.surfaceRaised
 
-    Row(
-        modifier = modifier
-            .height(38.dp)
-            // 槽不带任何阴影：它只是一块比页面底色深（浅色）或浅（深色）的平块。
-            // 层级由「槽 vs 底」「胶囊 vs 槽」的明暗差表达，再加胶囊自己那层投影就够。
-            .clip(shape)
+    BoxWithConstraints(
+        modifier
+            .width(segmentWidth * options.size + insets * 2)
+            .heightIn(min = targetHeight + insets * 2)
+            .clip(CircleShape)
             .background(trackFill)
-            .padding(pad),
+            .selectableGroup()
+            .padding(insets),
     ) {
-        Box(Modifier.width(trackWidth).fillMaxHeight()) {
-            val offsetX by animateDpAsState(
-                targetValue = segmentWidths.take(selectedIndex).fold(0.dp) { acc, w -> acc + w },
-                animationSpec = spring(dampingRatio = 0.55f, stiffness = 380f),
-                label = "segmented",
-            )
-            // 胶囊：比槽更亮 + 阴影投进槽
+        val width = maxWidth / options.size
+        val index = selectedIndex.coerceIn(options.indices)
+        val transition = updateTransition(index, label = "滑动胶囊")
+        val start by transition.animateDp(
+            transitionSpec = { capsuleEdgeMotion(leading = targetState < initialState) },
+            label = "起始边缘",
+        ) { width * it }
+        val end by transition.animateDp(
+            transitionSpec = { capsuleEdgeMotion(leading = targetState > initialState) },
+            label = "结束边缘",
+        ) { width * (it + 1) }
+
+        val left = start.coerceIn(0.dp, (maxWidth - width).coerceAtLeast(0.dp))
+        val right = end.coerceIn(left + width / 2, maxWidth)
+        Box(
+            Modifier.matchParentSize(),
+        ) {
             Box(
-                Modifier
-                    .offset(x = offsetX)
-                    .width(segmentWidths.getOrElse(selectedIndex) { segmentWidths.first() })
+                Modifier.offset(x = left)
+                    .width(right - left)
                     .fillMaxHeight()
-                    .trellisRaised(t.elevation.pill, shape)
-                    .clip(shape)
-                    .background(pillFill),
+                    .trellisButtonSurface(pillFill, enabled = true, focused = false, raised = true),
             )
-            Row(Modifier.fillMaxSize()) {
-                options.forEachIndexed { index, label ->
-                    Box(
-                        modifier = Modifier
-                            .width(segmentWidths[index])
-                            .fillMaxHeight()
-                            .clip(shape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { onSelect(index) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = t.type.control,
-                            color = if (index == selectedIndex) t.colors.ink else t.colors.ink3,
-                            fontWeight = if (index == selectedIndex) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
+        }
+
+        Row(Modifier.fillMaxWidth().heightIn(min = targetHeight)) {
+            options.forEachIndexed { item, label ->
+                val selected = index == item
+                val interaction = remember(item, label) { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
+                val focused by interaction.collectIsFocusedAsState()
+                val pressed by interaction.collectIsPressedAsState()
+                val tint = when {
+                    pressed -> tokens.colors.pressTint
+                    hovered -> tokens.colors.hoverTint
+                    else -> Color.Transparent
+                }
+                Box(
+                    Modifier.weight(1f)
+                        .height(targetHeight)
+                        .trellisButtonSurface(tint, enabled = true, focused = focused, raised = false)
+                        .hoverable(interaction)
+                        .selectable(
+                            selected = selected,
+                            interactionSource = interaction,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onSelect(item) },
                         )
-                    }
+                        .semantics { stateDescription = if (selected) "已选中" else "未选中" }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = if (selected) selectedStyle else tokens.type.control,
+                        color = if (selected) tokens.colors.ink else tokens.colors.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
     }
 }
 
-/** 分段文字左右各留的空白。 */
-private val segmentPadding = 16.dp
-
-/** 单段最小宽度：两个字（如「小」「日」）也不至于缩成一个点。 */
-private val minSegmentWidth = 56.dp
+/** 前缘先加速伸向目标，后缘轻微延后并较慢收齐。 */
+private fun capsuleEdgeMotion(leading: Boolean) = tween<Dp>(
+    durationMillis = if (leading) 215 else 260,
+    delayMillis = if (leading) 0 else 35,
+    easing = CubicBezierEasing(0.24f, 0f, 0.28f, 1f),
+)
 
 // ---------------------------------------------------------------------------
 // 3. 警告 / 提示模块
@@ -642,6 +671,25 @@ internal fun TrellisNoticeText(text: String) {
 
 internal enum class TrellisButtonKind { Primary, Tonal, Solid, Ghost, Danger }
 
+/** 单个字形用等宽等高的画布，多字符用同高的胶囊。 */
+internal fun isSingleButtonGlyph(label: String): Boolean =
+    label.codePointCount(0, label.length) == 1
+
+@Composable
+internal fun Modifier.trellisButtonSurface(
+    fill: Color,
+    enabled: Boolean,
+    focused: Boolean,
+    raised: Boolean,
+): Modifier {
+    val tokens = LocalTrellisTokens.current
+    return this
+        .then(if (enabled && raised) Modifier.trellisContact(CircleShape) else Modifier)
+        .clip(CircleShape)
+        .background(fill)
+        .then(if (enabled && focused) Modifier.trellisFocusRing(tokens.colors.accent, CircleShape) else Modifier)
+}
+
 /**
  * 胶囊按钮：五种层级，全部无描边。
  *
@@ -660,8 +708,9 @@ internal fun TrellisButton(
     val t = LocalTrellisTokens.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(t.radius.pill)
+    val singleGlyph = isSingleButtonGlyph(label)
     val base = when (kind) {
         TrellisButtonKind.Primary -> t.colors.accent
         TrellisButtonKind.Tonal -> t.colors.accent.copy(alpha = 0.14f)
@@ -677,29 +726,23 @@ internal fun TrellisButton(
         TrellisButtonKind.Danger -> Color.White
     }
     val fill = when {
-        !enabled -> t.colors.sunken
+        !enabled -> if (kind == TrellisButtonKind.Ghost) Color.Transparent else t.colors.sunken
+        pressed && kind == TrellisButtonKind.Ghost -> t.colors.pressTint
+        hovered && kind == TrellisButtonKind.Ghost -> t.colors.hoverTint
+        pressed -> blendTowards(base, contentColor, 0.12f)
         hovered -> blendTowards(base, contentColor, 0.06f)
         else -> base
     }
     Box(
         modifier = modifier
-            .height(height)
-            .then(
-                if (kind == TrellisButtonKind.Solid || !enabled) {
-                    Modifier.trellisRaised(t.elevation.card, shape)
-                } else {
-                    Modifier
-                },
-            )
-            .clip(shape)
-            .background(fill)
-            .then(if (focused) Modifier.trellisFocusRing(t.colors.accent, shape) else Modifier)
+            .then(if (singleGlyph) Modifier.size(height) else Modifier.height(height))
+            .trellisButtonSurface(fill, enabled, focused, raised = kind != TrellisButtonKind.Ghost && kind != TrellisButtonKind.Tonal)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
             ) { onClick() }
-            .padding(horizontal = t.space.l),
+            .then(if (singleGlyph) Modifier else Modifier.padding(horizontal = t.space.l)),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -724,12 +767,7 @@ internal fun Modifier.trellisFocusRing(color: Color, shape: Shape): Modifier =
             is Outline.Generic -> path.addPath(outline.path)
         }
         clipPath(path) {
-            drawRect(color = color, topLeft = Offset.Zero, size = Size(size.width, 2.dp.toPx()))
-            drawRect(
-                color = color,
-                topLeft = Offset(0f, size.height - 2.dp.toPx()),
-                size = Size(size.width, 2.dp.toPx()),
-            )
+            drawPath(path, color, style = Stroke(width = 4.dp.toPx()))
         }
     }
 

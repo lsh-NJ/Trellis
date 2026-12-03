@@ -32,6 +32,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import dev.trellis.app.desktop.AppRuntime
+import dev.trellis.app.desktop.TAB_PLAN
+import dev.trellis.app.desktop.computeTreePlanStats
 import dev.trellis.domain.Task
 import dev.trellis.domain.TaskStatus
 import dev.trellis.kernel.slot.Slots
@@ -117,7 +119,7 @@ fun TodayPage(runtime: AppRuntime) {
 
         // 本周进度：放在插件头卡之后、任务列表之前 —— 先回答「这周推到哪了」，
         // 再回答「现在该做什么」。没有计划时卡片自己给一句引导，不消失。
-        item { WeekCard(runtime) }
+        item { if (runtime.planTreeEnabled) TreeWeekCard(runtime) else WeekCard(runtime) }
 
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -329,6 +331,29 @@ fun PageHead(title: String, subtitle: String? = null, trailing: (@Composable () 
             }
         }
         trailing?.invoke()
+    }
+}
+
+@Composable
+private fun TreeWeekCard(runtime: AppRuntime) {
+    val snapshot = runtime.treePlanSnapshot
+    CardBox {
+        SectionLabel("学习计划", action = "查看" to { runtime.currentTab = TAB_PLAN })
+        Spacer(Modifier.height(Gap.s))
+        if (snapshot == null) {
+            Text("还没有学习计划", style = MaterialTheme.typography.bodyMedium)
+        } else {
+            val today = runtime.clock.today()
+            val zone = runtime.clock.zone
+            val stats = remember(snapshot, today, zone) { computeTreePlanStats(snapshot, today, zone) }
+            Text(snapshot.plan.title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(Gap.s))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
+                BigStat("${stats.todayMinutes} 分钟", "今天投入", Modifier.weight(1f))
+                BigStat("${stats.weekMinutes} 分钟", "本周投入", Modifier.weight(1f))
+                BigStat("${stats.weekPresence} 天", "本周在场", Modifier.weight(1f))
+            }
+        }
     }
 }
 

@@ -1,7 +1,11 @@
 package dev.trellis.app.mobile
 
 import androidx.compose.ui.graphics.Color
+import dev.trellis.app.desktop.UiPrefs
 import dev.trellis.app.desktop.contrastRatio
+import dev.trellis.app.desktop.darkSchemeFor
+import dev.trellis.app.desktop.extraColorsOf
+import dev.trellis.app.desktop.schemeFor
 import dev.trellis.ui.ExtraColors
 import kotlin.test.Test
 import kotlin.test.assertNotEquals
@@ -28,6 +32,10 @@ class PhoneThemeContrastTest {
             what + " 的对比度只有 " + "%.2f".format(ratio) + "（要求 ≥ " + minimum + "）",
         )
     }
+
+    private fun phoneScheme(dark: Boolean) = if (dark) darkSchemeFor(UiPrefs()) else schemeFor(UiPrefs())
+
+    private fun phoneExtraColors(dark: Boolean) = extraColorsOf(null, dark, phoneScheme(dark))
 
     private fun assertReadable(dark: Boolean) {
         val label = if (dark) "暗色" else "浅色"

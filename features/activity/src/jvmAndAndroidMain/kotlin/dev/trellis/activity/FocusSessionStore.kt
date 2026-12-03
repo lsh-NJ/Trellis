@@ -211,7 +211,7 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
             it.setString(4, session.subtitle)
             it.setString(5, session.planId)
             it.setLong(6, session.startedAt)
-            it.setObject(7, session.intervals.last().toMs)
+            session.intervals.last().toMs?.let { end -> it.setLong(7, end) } ?: it.setNull(7, java.sql.Types.BIGINT)
             it.setLong(8, session.lastSeenMs)
             it.setString(9, session.status)
             it.setLong(10, session.startedAt)
@@ -222,7 +222,7 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
                 insert.setString(1, session.id)
                 insert.setInt(2, index)
                 insert.setLong(3, interval.fromMs)
-                insert.setObject(4, interval.toMs)
+                interval.toMs?.let { end -> insert.setLong(4, end) } ?: insert.setNull(4, java.sql.Types.BIGINT)
                 insert.executeUpdate()
             }
         }

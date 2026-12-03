@@ -1253,11 +1253,8 @@ class AppRuntime private constructor() {
                     problem?.let { planMessage = "计时/屏幕使用对账没记上：" + it }
                     return
                 }
-                saveAutoCompletionLedger(ledger)
-                refreshPlan()
-                tick++
                 val titles = done.joinToString("、") { (entry, _) -> "「" + entry.title + "」" }
-                planMessage = if (done.size == 1) {
+                val completionMessage = if (done.size == 1) {
                     val (entry, source) = done.first()
                     if (source == "activity") {
                         "「" + entry.title + "」屏幕使用 " + entry.actualMinutes + " 分钟" +
@@ -1269,6 +1266,11 @@ class AppRuntime private constructor() {
                 } else {
                     titles + "已自动勾上，可在「AI 自动完成」里撤销"
                 }
+                refreshPlan()
+                // 账本条目发布后，界面应能同时读到该批次的来源说明。
+                planMessage = completionMessage
+                saveAutoCompletionLedger(ledger)
+                tick++
                 if (uiPrefs.notifyAutoCompletion) {
                     notifyWithTarget(
                         "Trellis · 计划自动完成",
@@ -8543,10 +8545,23 @@ class AppRuntime private constructor() {
 
     companion object {
 
+        private fun defaultHome(): File =
+            System.getenv("TRELLIS_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
+                ?: File(System.getProperty("user.home"), ".trellis")
+
+        /** 桌面与 Android 的正式启动入口，测试可直接用 [create] 指定计划后端。 */
+        suspend fun createForLaunch(home: File = defaultHome()): AppRuntime {
+            val tree = when (System.getenv("TRELLIS_PLAN_TREE")?.trim()) {
+                "0" -> false
+                "1" -> true
+                else -> !UiPrefsStore(home).load().useLegacyLearningPlans
+            }
+            return create(home, planTreeEnabled = tree)
+        }
+
         /** [home] 可注入，测试就不必污染真实的家目录。 */
         suspend fun create(
-            home: File = System.getenv("TRELLIS_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
-                ?: File(System.getProperty("user.home"), ".trellis"),
+            home: File = defaultHome(),
             /**
              * 只给测试用：往内置插件里再塞几个。
              *
@@ -8554,7 +8569,7 @@ class AppRuntime private constructor() {
              * 又没有任何真实用途，已经移到这里之外的测试夹具里了。
              */
             extraBuiltins: List<Plugin> = emptyList(),
-            /** Step 3 接入前先用 dev flag 看新计划页；默认仍走旧计划页。 */
+            /** 供测试和预览注入计划后端，正式入口见 [createForLaunch]。 */
             planTreeEnabled: Boolean = System.getenv("TRELLIS_PLAN_TREE")?.trim() == "1",
         ): AppRuntime {
             val runtime = AppRuntime()

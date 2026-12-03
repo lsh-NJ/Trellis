@@ -111,11 +111,11 @@
 - `planTreeEnabled` 时：旧 `planEditTools` / `planWorkflow` / `goalTools` 不再注册，旧计划流程分段门禁直接绕过；关闭时旧工具表原样保留。
 - 直接工具测试：读空计划 → 写文档确认闸门 → 建主题/行动/里程碑 → 读回验证。
 
-### Step 7 · 切换与缺口处理（桌面已完成；移动端/活动归因待后续）
+### Step 7 · 切换与缺口处理（两端已切换；树计划活动归因待后续）
 - `Main.kt` 默认 `planTreeEnabled=true`；`TRELLIS_PLAN_TREE=0` 可临时回退旧页（旧页只作开发回退）。
 - 新模块启动不再刷新旧计划，也不再跑旧节奏/自动完成；`maybeRunWeeklyPlanWeek`、`maybeRunMorningRearrange`、`time auto-complete`、旧计划文档孤儿清理都做了 `planTreeEnabled` 守卫。
 - 活动页在树模式下隐藏旧「任务时间」视图和「归到任务」入口；活动 → 新 action 的归因链路仍待接。
-- 手机端 Plan 页暂未切换，仍走旧页；这是已知缺口，桌面切换不受影响。
+- 两端共用 `AppRuntime.createForLaunch`，默认树计划。移动端以单列显示共享计划页，并提供切换计划面板。旧计划可在「我的 → 学习计划」启用，下次启动读取原库。
 - 旧 `plans/plan.db` 不迁移、不主动删除；新模块只读/写 `plans/plan-tree.db`。
 
 ### Step 8 · 清理

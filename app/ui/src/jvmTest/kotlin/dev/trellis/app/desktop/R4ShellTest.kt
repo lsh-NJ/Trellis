@@ -167,9 +167,11 @@ class R4ShellTest {
         assertTrue(chrome.contains("role = Role.Checkbox"), "勾选框缺 Checkbox 角色")
         assertTrue(chrome.contains("stateDescription = if (checked)"), "勾选框缺 stateDescription")
         // 分段：selectable + Role.Tab（单选语义）。
-        assertTrue(chrome.contains("selectable("), "分段还在用无 role 的 clickable")
-        assertTrue(chrome.contains("role = Role.Tab"), "分段缺 Tab 角色")
-        assertTrue(chrome.contains("stateDescription = if (selected)"), "分段缺 stateDescription")
+        val kit = stripComments(source("src/jvmAndAndroidMain/kotlin/dev/trellis/app/desktop/TrellisKit.kt"))
+        assertTrue(chrome.contains("TrellisSegmented(segments, selectedIndex, onSelect, modifier, minTargetHeight)"))
+        assertTrue(kit.contains("selectable("), "分段还在用无 role 的 clickable")
+        assertTrue(kit.contains("role = Role.Tab"), "分段缺 Tab 角色")
+        assertTrue(kit.contains("stateDescription = if (selected)"), "分段缺 stateDescription")
     }
 
     // ------------------------------------------------------------------ A-32 导航忙碌态
@@ -267,6 +269,14 @@ class R4ShellTest {
         )
         assertEquals(scheme.primary, enabledPaint.background)
         assertEquals(scheme.onPrimary, enabledPaint.text)
+    }
+
+    @Test
+    fun singleGlyphButtonsUseTheCircularFootprint() {
+        assertTrue(isSingleButtonGlyph("←"))
+        assertTrue(isSingleButtonGlyph("𠀀"))
+        assertFalse(isSingleButtonGlyph("返回"))
+        assertFalse(isSingleButtonGlyph(""))
     }
 
     // ------------------------------------------------------------------ B-11 分组层级

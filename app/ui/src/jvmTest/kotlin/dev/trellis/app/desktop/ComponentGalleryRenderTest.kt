@@ -2,6 +2,7 @@ package dev.trellis.app.desktop
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,12 +11,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.io.File
+import javax.imageio.ImageIO
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertTrue
@@ -135,4 +138,53 @@ class ComponentGalleryRenderTest {
             }
         }
     }
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun capsuleStretchesDuringTravelAndSettlesToOneSegment() {
+        val selected = mutableStateOf(1)
+        val prefs = UiPrefs(skin = SKIN_MIST)
+        val scene = ImageComposeScene(width = 752, height = 144, density = Density(2f)) {
+            AppTheme(prefs = prefs, themeScheme = schemeFor(prefs), dark = false,
+                chrome = ChromeStyle(), extra = dev.trellis.ui.ExtraColors()) {
+                Box(Modifier.fillMaxSize().background(LocalTrellisTokens.current.colors.surfaceBase).padding(10.dp)) {
+                    TrellisSegmented(listOf("跟随系统", "简体中文", "English"), selected.value,
+                        onSelect = { selected.value = it }, modifier = Modifier.width(356.dp))
+                }
+            }
+        }
+        try {
+            fun render(ms: Long) = scene.render(ms * 1_000_000).encodeToData()!!.bytes
+            val initial = render(0)
+            val sampleY = 43
+            val fill = ImageIO.read(initial.inputStream()).getRGB(376, sampleY)
+            fun capsuleRun(bytes: ByteArray): IntRange {
+                val row = ImageIO.read(bytes.inputStream())
+                val filled = (0 until row.width).filter { row.getRGB(it, sampleY) == fill }
+                return filled.first()..filled.last()
+            }
+            val start = capsuleRun(initial)
+            selected.value = 2
+            for (ms in 16L..128L step 16) scene.render(ms * 1_000_000)
+            val stretched = capsuleRun(render(144))
+            for (ms in 160L..512L step 16) scene.render(ms * 1_000_000)
+            val end = capsuleRun(render(528))
+            assertTrue(stretched.first > start.first && stretched.last > start.last, "起点 $start，移动 $stretched，终点 $end")
+            assertTrue(stretched.count() > start.count() + 16, "前缘应比后缘更早抵达")
+            assertTrue(end.first > stretched.first, "移动 $stretched，终点 $end")
+            assertTrue(kotlin.math.abs(end.count() - start.count()) <= 2, "落位后恢复为单段宽度")
+            selected.value = 0
+            for (ms in 544L..656L step 16) scene.render(ms * 1_000_000)
+            val returning = capsuleRun(render(672))
+            for (ms in 688L..1040L step 16) scene.render(ms * 1_000_000)
+            val settled = capsuleRun(render(1056))
+            assertTrue(returning.first < end.first && returning.last < end.last, "起点 $end，移动 $returning，终点 $settled")
+            assertTrue(returning.count() > end.count() + 16, "向左移动时也应先伸前缘")
+            assertTrue(settled.first < start.first)
+            assertTrue(kotlin.math.abs(settled.count() - start.count()) <= 2)
+            File("build/ui-shot-sliding-capsule.png").writeBytes(initial)
+        } finally {
+            scene.close()
+        }
+    }
+
 }

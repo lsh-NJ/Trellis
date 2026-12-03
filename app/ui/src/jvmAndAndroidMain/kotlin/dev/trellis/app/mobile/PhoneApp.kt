@@ -6,6 +6,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,6 +25,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
@@ -39,10 +44,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.trellis.app.desktop.AppRuntime
 import dev.trellis.app.desktop.FocusMode
+import dev.trellis.app.desktop.LocalTrellisTokens
+import dev.trellis.app.desktop.NavChatIcon
+import dev.trellis.app.desktop.NavKnowledgeIcon
+import dev.trellis.app.desktop.NavPlanIcon
+import dev.trellis.app.desktop.NavTasksIcon
+import dev.trellis.app.desktop.TreePlanScreen
 import dev.trellis.app.desktop.GoalScreen
 import dev.trellis.app.desktop.PlanDocPage
 import dev.trellis.app.desktop.PracticeScreen
@@ -161,7 +173,7 @@ fun PhoneApp(
     /** 只给预览器用：进来就停在某个二级页（插件 / 活动 / 诊断）。 */
     startSubPage: PhoneSubPage? = null,
 ) {
-    PhoneTheme(runtime.uiPrefs.appearance, runtime.uiPrefs.fontScale) {
+    PhoneTheme(runtime) {
         var tab by remember { mutableIntStateOf(startTab.coerceIn(0, PhoneTab.entries.size - 1)) }
         var sub by remember { mutableStateOf(startSubPage) }
         var runtimeTabSynced by remember { mutableStateOf(false) }
@@ -322,12 +334,12 @@ fun PhoneApp(
             }
         }
 
-        BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
             // 页面内容限宽：平板上拉到 1000dp 也不该让一行字横穿整屏。
             val contentMax = 560.dp
 
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = Color.Transparent,
                 bottomBar = {
                     PhoneBottomBar(
                         current = tab,
@@ -369,7 +381,11 @@ fun PhoneApp(
                         } else {
                             when (PhoneTab.entries[tab]) {
                                 PhoneTab.Today -> TodayPage(runtime)
-                                PhoneTab.Plan -> PlanPage(runtime)
+                                PhoneTab.Plan -> if (runtime.planTreeEnabled) {
+                                    TreePlanScreen(runtime, compactLayout = true)
+                                } else {
+                                    PlanPage(runtime)
+                                }
                                 PhoneTab.Chat -> ChatPage(runtime)
                                 PhoneTab.Knowledge -> KnowledgePage(runtime, startTab = startKnowledgeTab, startGraphMode = startGraphMode, startNoteId = startNoteId)
                                 PhoneTab.Me -> MePage(
@@ -385,7 +401,7 @@ fun PhoneApp(
 
                     // 计时器：手机上不另外开窗（那是桌面的做法），做成底部悬浮条。
                     AnimatedVisibility(
-                        visible = runtime.timerVisible && sub == null,
+                        visible = runtime.timerVisible,
                         enter = slideInVertically { it },
                         exit = slideOutVertically { it },
                         modifier = Modifier.align(Alignment.BottomCenter),
@@ -411,8 +427,8 @@ private fun SubPageHost(
             onPickArchive = onPickPluginArchive,
             onBack = onBack,
         )
-        PhoneSubPage.Activity -> WrappedPage("活动", onBack) {
-            dev.trellis.app.desktop.ActivityScreen(runtime)
+        PhoneSubPage.Activity -> ReusedDesktopPage {
+            dev.trellis.app.desktop.ActivityScreen(runtime, onBack = onBack)
         }
         PhoneSubPage.Diagnostics -> WrappedPage("诊断", onBack) {
             dev.trellis.app.desktop.DiagnosticsScreen(runtime)
@@ -464,50 +480,40 @@ private fun WrappedPage(title: String, onBack: () -> Unit, content: @Composable 
 
 @Composable
 private fun PhoneBottomBar(current: Int, hasUnreadChat: Boolean, onSelect: (Int) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(LocalCardColor.current)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)))
+    val tokens = LocalTrellisTokens.current
+    Column(Modifier.fillMaxWidth().background(tokens.colors.surfaceBase), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth().height(tokens.hairline).background(tokens.colors.rule))
         Row(
-            Modifier
-                .fillMaxWidth()
-                .height(58.dp),
+            Modifier.widthIn(max = 560.dp).fillMaxWidth().selectableGroup().padding(horizontal = Gap.s, vertical = Gap.xs),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Gap.xs),
         ) {
             PhoneTab.entries.forEachIndexed { index, item ->
                 val selected = index == current
+                val color = if (selected) tokens.colors.accent else tokens.colors.ink2
+                val icon = when (item) {
+                    PhoneTab.Today -> NavTasksIcon
+                    PhoneTab.Plan -> NavPlanIcon
+                    PhoneTab.Chat -> NavChatIcon
+                    PhoneTab.Knowledge -> NavKnowledgeIcon
+                    PhoneTab.Me -> Icons.Outlined.Settings
+                }
                 Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                        .clickable { onSelect(index) },
+                    Modifier.weight(1f).clip(CircleShape)
+                        .background(if (selected) tokens.colors.accentSoft else Color.Transparent)
+                        .selectable(selected, role = Role.Tab, onClick = { onSelect(index) })
+                        .padding(vertical = Gap.s),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            item.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        // 管家主动说的那句还没看：一个小圆点，比「未读 1」省地方。
+                    Box {
+                        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
                         if (item == PhoneTab.Chat && hasUnreadChat) {
-                            Spacer(Modifier.width(4.dp))
-                            Box(
-                                Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.error),
-                            )
+                            Box(Modifier.align(Alignment.TopEnd).size(5.dp).background(tokens.colors.danger, CircleShape))
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        Modifier
-                            .size(width = if (selected) 16.dp else 0.dp, height = 2.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
-                    )
+                    Text(item.label, style = tokens.type.meta, color = color, maxLines = 1,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
         }
@@ -518,19 +524,20 @@ private fun PhoneBottomBar(current: Int, hasUnreadChat: Boolean, onSelect: (Int)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimerBar(runtime: AppRuntime) {
-    var open by remember { mutableStateOf(false) }
+    var open by remember(runtime.timerTaskTitle) { mutableStateOf(!runtime.timerStarted) }
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val label = when (runtime.timerMode) {
-        FocusMode.Stopwatch -> clockText(runtime.timerElapsedSeconds)
-        else -> if (runtime.timerFinished) "时间到"
-        else clockText((runtime.timerTotalSeconds - runtime.timerElapsedSeconds).coerceAtLeast(0))
+    val label = when {
+        !runtime.timerStarted -> "待开始"
+        runtime.timerFinished -> "时间到"
+        runtime.timerMode == FocusMode.Stopwatch -> clockText(runtime.timerElapsedSeconds)
+        else -> clockText((runtime.timerTotalSeconds - runtime.timerElapsedSeconds).coerceAtLeast(0))
     }
 
     Row(
         Modifier
             .padding(bottom = Gap.m)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primary)
             .clickable { open = true }
             .padding(horizontal = 18.dp, vertical = 12.dp),
@@ -560,56 +567,76 @@ private fun TimerBar(runtime: AppRuntime) {
 
     if (open) {
         ModalBottomSheet(
-            onDismissRequest = { open = false },
+            onDismissRequest = {
+                if (runtime.timerClosePromptVisible) runtime.cancelTimerClose()
+                open = false
+            },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.background,
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = Gap.xl).padding(bottom = Gap.xxl)) {
                 SheetHeading(
-                    if (runtime.timerFinished) "这一轮结束了" else "正在计时",
-                    // 用 m:ss 而不是「几分钟」：不到一分钟时分钟档只会显示「—」，
-                    // 看着像计时器没走。
-                    runtime.timerTaskTitle + " · 已过 " + clockText(runtime.timerElapsedSeconds),
+                    when {
+                        runtime.timerClosePromptVisible -> "结束本次专注？"
+                        !runtime.timerStarted -> "开始专注"
+                        runtime.timerFinished -> "这一轮结束了"
+                        runtime.timerRunning -> "正在计时"
+                        else -> "计时已暂停"
+                    },
+                    runtime.timerTaskTitle,
                 )
                 Spacer(Modifier.height(Gap.l))
-                Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                    if (runtime.timerMode == FocusMode.Countdown) {
-                        PhoneButton("+5 分", { runtime.extendTimer(5) }, modifier = Modifier.weight(1f), filled = false)
+                if (runtime.timerClosePromptVisible) {
+                    PhoneButton("结束并记入", {
+                        scope.launch { runtime.confirmCloseTimerAndLog(); open = false }
+                    }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(Gap.s))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
+                        PhoneButton("继续计时", runtime::cancelTimerClose, filled = false, modifier = Modifier.weight(1f))
+                        if (runtime.timerNodeTarget == null) {
+                            PhoneButton("丢弃本次", { runtime.confirmCloseTimerDiscard(); open = false },
+                                filled = false, danger = true, modifier = Modifier.weight(1f))
+                        }
                     }
-                    PhoneButton(
-                        if (runtime.timerRunning) "暂停" else "继续",
-                        { runtime.toggleTimerPause() },
-                        modifier = Modifier.weight(1f),
-                        filled = false,
-                    )
-                    PhoneButton("重新开始", { runtime.restartTimer() }, modifier = Modifier.weight(1f), filled = false)
-                }
-                Spacer(Modifier.height(Gap.s))
-                Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                    PhoneButton(
-                        "结束并记下",
-                        {
-                            scope.launch {
-                                runtime.stopTimerAndLog()
-                                open = false
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    PhoneButton(
-                        "不记了",
-                        { runtime.closeTimer(); open = false },
-                        modifier = Modifier.weight(1f),
-                        filled = false,
-                    )
-                }
-                Spacer(Modifier.height(Gap.s))
-                if (!runtime.llmConfigured()) {
-                    Text(
-                        "计时结束会把这一段时间记到任务投入里；记不下时去「我的 → 模型」检查配置。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                } else if (!runtime.timerStarted) {
+                    Segmented(listOf("倒计时", "正计时"), if (runtime.timerMode == FocusMode.Countdown) 0 else 1, {
+                        runtime.chooseTimerMode(if (it == 0) FocusMode.Countdown else FocusMode.Stopwatch)
+                    })
+                    if (runtime.timerMode == FocusMode.Countdown) {
+                        Spacer(Modifier.height(Gap.s))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            PhoneButton("−", { runtime.bumpTimerMinutes(-5) }, filled = false, accessibilityLabel = "减少五分钟")
+                            Text("${runtime.timerMinutes} 分钟", style = MaterialTheme.typography.titleMedium)
+                            PhoneButton("＋", { runtime.bumpTimerMinutes(5) }, filled = false, accessibilityLabel = "增加五分钟")
+                        }
+                    }
+                    Spacer(Modifier.height(Gap.s))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
+                        PhoneButton("开始", { runtime.startTimer(); open = false }, modifier = Modifier.weight(1f))
+                        PhoneButton("取消", { runtime.requestCloseTimer(); open = false }, filled = false)
+                    }
+                } else {
+                    Text("已专注 " + clockText(runtime.timerElapsedSeconds), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(Gap.s))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
+                        if (runtime.timerMode == FocusMode.Countdown) {
+                            PhoneButton("+5 分", { runtime.extendTimer(5) }, modifier = Modifier.weight(1f), filled = false)
+                        }
+                        PhoneButton(
+                            if (runtime.timerFinished) "再来一轮" else if (runtime.timerRunning) "暂停" else "继续",
+                            { if (runtime.timerFinished) runtime.restartTimer() else runtime.toggleTimerPause() },
+                            modifier = Modifier.weight(1f),
+                            filled = false,
+                        )
+                    }
+                    Spacer(Modifier.height(Gap.s))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
+                        PhoneButton("结束并记入", {
+                            scope.launch { runtime.stopTimerAndLog(); open = false }
+                        }, modifier = Modifier.weight(1f))
+                        PhoneButton("关闭", { runtime.requestCloseTimer(); if (!runtime.timerVisible) open = false },
+                            modifier = Modifier.weight(1f), filled = false)
+                    }
                 }
             }
         }

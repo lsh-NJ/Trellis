@@ -185,7 +185,7 @@ private fun MobileHost(
 
     LaunchedEffect(Unit) {
         try {
-            val created = AppRuntime.create(home)
+            val created = AppRuntime.createForLaunch(home)
             // 先把引用交给 Activity，再让它出现在界面上：这样即使首帧渲染很慢，
             // 生命周期回调也不会对着一个还没登记的运行时空转。
             onRuntimeReady(created)

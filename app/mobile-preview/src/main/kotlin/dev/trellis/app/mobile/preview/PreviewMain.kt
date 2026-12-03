@@ -47,10 +47,20 @@ fun main() {
         seedLearningPlan(home)
     }
 
-    val runtime = runBlocking { AppRuntime.create(home) }
+    val runtime = runBlocking { AppRuntime.createForLaunch(home) }
 
     if (System.getenv("TRELLIS_SEED") == "1") {
-        runBlocking { seedIfEmpty(runtime) }
+        runBlocking {
+            seedIfEmpty(runtime)
+            if (runtime.planTreeEnabled && runtime.treePlanAll.isEmpty()) {
+                val plan = runtime.createTreePlan("网络原理", "能解释传输层协议如何建立连接")
+                if (plan != null) {
+                    val theme = runtime.createTreeTheme(plan, null, "传输层")
+                    runtime.createTreeAction(plan, theme, "画出三次握手")
+                    runtime.createTreeAction(plan, theme, "对比 TCP 和 UDP")
+                }
+            }
+        }
     }
     // 外观走同一个入口（它会顺便落盘并 bump tick，界面才会刷新）。
     val appearance = System.getenv("TRELLIS_APPEARANCE")?.takeIf { it.isNotBlank() }
@@ -101,6 +111,7 @@ internal val pages = listOf(
     // 第二轮新增的桌面页复用：目标页要看到「里程碑 N/M」，练习页至少验证空态与页头。
     Shot("10-goals", 1, subPage = PhoneSubPage.Goals),
     Shot("11-practice", 2, subPage = PhoneSubPage.Practice),
+    Shot("12-activity", 4, subPage = PhoneSubPage.Activity),
 )
 
 internal data class Shot(

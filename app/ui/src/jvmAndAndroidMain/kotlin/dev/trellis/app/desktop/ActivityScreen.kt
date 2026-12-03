@@ -5,10 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -58,9 +54,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -99,7 +92,7 @@ import java.time.format.DateTimeFormatter
  * 未分类记录不占主视线，收在页面底部的折叠块里。
  */
 @Composable
-internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) {
+internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val today = runtime.clock.today()
     val zone = runtime.clock.zone
@@ -201,6 +194,7 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier) 
         // 也把「贴边」的视觉线对不齐。正文宽度只由外壳定义。
         ActivityHeader(
             runtime = runtime,
+            onBack = onBack,
             mode = mode,
             onMode = { mode = it },
             selectedDay = selectedDay,
@@ -389,6 +383,7 @@ internal enum class ActivityMode { Day, Week, Range, Rules, Task }
 @Composable
 private fun ActivityHeader(
     runtime: AppRuntime,
+    onBack: (() -> Unit)?,
     mode: ActivityMode,
     onMode: (ActivityMode) -> Unit,
     selectedDay: LocalDate,
@@ -404,23 +399,27 @@ private fun ActivityHeader(
 ) {
     val tokens = LocalTrellisTokens.current
     Column {
-        ChromePageHeader(
-            title = "活动",
-            // F-35：日/任务视图的日期已经在下面日期行里，副标题不再重复一遍「今天…」，
-            // 否则紧挨着的「今天」会出现两次；范围/规则视图照旧给区间或视图名。
-            subtitle = listOfNotNull(
-                activitySubtitle(mode, selectedDay, rangeStart, rangeEnd).ifBlank { null },
-                syncLabel(runtime),
-            ).joinToString(" · "),
-            // 「同步」不是视图，是页级动作：放页头右侧，不和四个视图并列（否则等于没有主次）。
-            actions = {
-                ChromeTextLink("同步", onClick = onSync)
-                if (mode == ActivityMode.Rules && !runtime.planTreeEnabled) {
-                    ChromeTextLink("任务时间", onClick = { onMode(ActivityMode.Task) })
-                }
-                ChromeTextLink("分类规则", onClick = { onMode(if (mode == ActivityMode.Rules) ActivityMode.Day else ActivityMode.Rules) })
-            },
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (onBack != null) ChromeButton("←", onBack, filled = false, accessibilityLabel = "返回", minHeight = 48.dp)
+            ChromePageHeader(
+                modifier = Modifier.weight(1f),
+                title = "活动",
+                // F-35：日/任务视图的日期已经在下面日期行里，副标题不再重复一遍「今天…」，
+                // 否则紧挨着的「今天」会出现两次；范围/规则视图照旧给区间或视图名。
+                subtitle = listOfNotNull(
+                    activitySubtitle(mode, selectedDay, rangeStart, rangeEnd).ifBlank { null },
+                    syncLabel(runtime),
+                ).joinToString(" · "),
+                // 「同步」不是视图，是页级动作：放页头右侧，不和四个视图并列（否则等于没有主次）。
+                actions = {
+                    ChromeTextLink("同步", onClick = onSync)
+                    if (mode == ActivityMode.Rules && !runtime.planTreeEnabled) {
+                        ChromeTextLink("任务时间", onClick = { onMode(ActivityMode.Task) })
+                    }
+                    ChromeTextLink("分类规则", onClick = { onMode(if (mode == ActivityMode.Rules) ActivityMode.Day else ActivityMode.Rules) })
+                },
+            )
+        }
 
         Spacer(Modifier.height(12.dp))
 
@@ -429,6 +428,8 @@ private fun ActivityHeader(
             segments = listOf("日", "周", "范围"),
             selectedIndex = modes.indexOf(mode),
             onSelect = { onMode(modes[it]) },
+            modifier = if (onBack != null) Modifier.fillMaxWidth() else Modifier,
+            minTargetHeight = if (onBack != null) 48.dp else MinHitTarget,
         ) else ChromeTextLink("返回活动", onClick = { onMode(ActivityMode.Day) })
 
         Spacer(Modifier.height(12.dp))
@@ -481,28 +482,12 @@ private fun ActivityHeader(
 
 @Composable
 private fun ActivityDateArrow(previous: Boolean, description: String, onClick: () -> Unit) {
-    val tokens = LocalTrellisTokens.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
-    val diameter = 40.dp
-    val background = when {
-        pressed -> tokens.colors.accent.copy(alpha = 0.16f)
-        hovered -> tokens.colors.accent.copy(alpha = 0.08f)
-        else -> Color.Transparent
-    }
-    Box(
-        modifier = Modifier.size(diameter)
-            .clip(CircleShape)
-            .background(background)
-            .chromeFocusRing(focused, corner = diameter / 2)
-            .semantics { contentDescription = description }
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(if (previous) "‹" else "›", style = tokens.type.title, color = tokens.colors.accent)
-    }
+    ChromeButton(
+        label = if (previous) "←" else "→",
+        onClick = onClick,
+        filled = false,
+        accessibilityLabel = description,
+    )
 }
 
 /**

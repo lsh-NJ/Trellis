@@ -3,12 +3,10 @@ package dev.trellis.app.mobile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,8 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -46,6 +42,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.trellis.app.desktop.ChromeButton
+import dev.trellis.app.desktop.LocalTrellisTokens
+import dev.trellis.app.desktop.TrellisCardGroup
+import dev.trellis.app.desktop.TrellisSegmented
 
 /**
  * 手机端的零件库。
@@ -56,7 +56,7 @@ import androidx.compose.ui.unit.sp
  * 先在库里找，找不到再新写；新写的东西如果会被第二页用到，就搬回这里。
  */
 
-/** 卡片：12dp 圆角、1dp 描边、无投影。 */
+/** 手机内容卡与桌面使用同一套表面和发丝线。 */
 @Composable
 fun CardBox(
     modifier: Modifier = Modifier,
@@ -64,17 +64,12 @@ fun CardBox(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(LocalCardColor.current)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(padding),
-        content = content,
-    )
+    TrellisCardGroup(
+        modifier = modifier.then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)),
+        outlined = true,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(padding), content = content)
+    }
 }
 
 /** 栏目名：等宽小标 +（可选）右侧动作。 */
@@ -113,42 +108,10 @@ fun PhoneButton(
     filled: Boolean = true,
     enabled: Boolean = true,
     danger: Boolean = false,
+    accessibilityLabel: String? = null,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val accent = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    val bg = when {
-        !enabled -> Color.Transparent
-        filled && pressed -> accent.copy(alpha = 0.8f)
-        filled -> accent
-        pressed -> accent.copy(alpha = 0.12f)
-        else -> Color.Transparent
-    }
-    val fg = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        filled -> MaterialTheme.colorScheme.onPrimary
-        else -> accent
-    }
-    Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = Touch)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
-            .border(
-                1.dp,
-                when {
-                    !enabled -> MaterialTheme.colorScheme.outline
-                    filled -> bg
-                    else -> accent.copy(alpha = 0.45f)
-                },
-                RoundedCornerShape(10.dp),
-            )
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1)
-    }
+    ChromeButton(label, onClick, modifier, enabled = enabled, filled = filled,
+        destructive = danger, accessibilityLabel = accessibilityLabel, minHeight = Touch)
 }
 
 /** 输入框：聚焦时描边转主色。 */
@@ -165,19 +128,20 @@ fun PhoneField(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val tokens = LocalTrellisTokens.current
+    val shape = if (singleLine) CircleShape else RoundedCornerShape(tokens.radius.card)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = Touch)
-            .clip(RoundedCornerShape(10.dp))
-            .background(LocalCardColor.current)
+            .clip(shape)
+            .background(tokens.colors.sunken)
             .border(
-                if (focused) 1.5.dp else 1.dp,
-                if (focused) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
-                RoundedCornerShape(10.dp),
+                if (focused) 1.5.dp else tokens.hairline,
+                if (focused) tokens.colors.accent else tokens.colors.rule,
+                shape,
             )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         singleLine = singleLine,
@@ -261,47 +225,10 @@ fun Pill(text: String, tone: Tone = Tone.Neutral) {
     }
 }
 
-/** 分段控件：2–4 个互斥选项，比下拉菜单少一次点击。 */
+/** 共用滑动胶囊，手机段位保留 48dp 触控高度。 */
 @Composable
 fun Segmented(items: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        items.forEachIndexed { index, label ->
-            val active = index == selected
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (active) MaterialTheme.colorScheme.primary
-                        else Color.Transparent,
-                    )
-                    // selectable 而不是 clickable：TalkBack 才会读出「选中」状态，
-                    // 否则它只说「按钮」，用户不知道现在停在哪一段。
-                    .selectable(
-                        selected = active,
-                        role = Role.Tab,
-                        onClick = { onSelect(index) },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (active) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+    TrellisSegmented(items, selected, onSelect, modifier.fillMaxWidth(), minTargetHeight = Touch)
 }
 
 /**
@@ -357,23 +284,7 @@ fun SubPageBar(title: String, onBack: () -> Unit, action: (@Composable () -> Uni
         Modifier.fillMaxWidth().height(Touch),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(Touch)
-                .clip(RoundedCornerShape(10.dp))
-                // 一个「←」对读屏是没有意义的（会被读成省略号或干脆不读），
-                // 所以按钮自己带名字，箭头只是画给人看的。
-                .semantics { contentDescription = "返回" }
-                .clickable(onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                "←",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clearAndSetSemantics { },
-            )
-        }
+        PhoneButton("←", onClick = onBack, filled = false, accessibilityLabel = "返回")
         Spacer(Modifier.width(Gap.xs))
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f), maxLines = 1)
         action?.invoke()
