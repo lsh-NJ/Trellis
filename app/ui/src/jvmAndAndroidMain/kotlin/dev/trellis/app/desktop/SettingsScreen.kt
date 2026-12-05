@@ -79,6 +79,7 @@ import dev.trellis.user.UserRole
 import dev.trellis.ui.SlotArea
 import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -418,6 +419,8 @@ internal val realLlmProbe: LlmProbe = { config ->
                 .completeText(listOf(LlmMessage(LlmRole.User, "只回复 ok")))
         }
         null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (t: Throwable) {
         llmProbeFailureMessage(t)
     }
@@ -427,8 +430,7 @@ internal val realLlmProbe: LlmProbe = { config ->
 internal fun llmProbeFailureMessage(error: Throwable): String {
     val detail = (error.message ?: "").lowercase()
     return when {
-        error is java.net.http.HttpTimeoutException ||
-            error is java.net.SocketTimeoutException ||
+        error is java.net.SocketTimeoutException ||
             detail.contains("timed out") || detail.contains("timeout") ->
             "连接超时：网络太慢，或地址填成了不可达的域名。"
         error is java.net.UnknownHostException ||
@@ -465,6 +467,8 @@ internal suspend fun saveLlmConfigChecked(
 ): LlmSaveResult {
     val failure = try {
         probe(config)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (t: Throwable) {
         // 校验器自己崩了也不能把文件写下去。
         llmProbeFailureMessage(t)
@@ -531,18 +535,9 @@ private fun ModelSection(runtime: AppRuntime, showHeader: Boolean = true) {
     var probing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // 「仍要保存」的直接写盘：离线/内网环境用户明确知道校验过不去，仍应先存下；
-    // verified=false 让界面把它标红，并提示可以「测试连接」重试。
-    fun forceSave(config: LlmConfig): LlmSaveResult = try {
-        LlmConfigLoader.save(runtime.home, config)
-        LlmSaveResult(true, "已保存（未通过校验）：" + llmConfigSummary(config), verified = false)
-    } catch (t: Throwable) {
-        LlmSaveResult(false, "写 llm.json 失败：" + (t.message ?: t.javaClass.simpleName))
-    }
-
     /** 校验并保存；success 时关对话框，失败把原因原样交回对话框。 */
     suspend fun commit(config: LlmConfig, force: Boolean): LlmSaveResult {
-        val result = if (force) forceSave(config) else saveLlmConfigChecked(runtime.home, config)
+        val result = saveLlmConfig(runtime.home, config, force)
         note = LlmNote(result.message, error = !result.ok || !result.verified)
         if (result.ok) {
             importing = false
@@ -614,15 +609,9 @@ private fun ModelSection(runtime: AppRuntime, showHeader: Boolean = true) {
     }
 
     if (importing) {
-        LlmConfigDialog(
-            title = "导入模型 API",
-            importMode = true,
-            initialEndpoint = fileConfig?.endpoint ?: LlmConfigLoader.DEFAULT_ENDPOINT,
-            initialModel = fileConfig?.model ?: LlmConfigLoader.DEFAULT_MODEL,
-            currentKey = fileConfig?.apiKey,
-            onDismiss = { importing = false },
-            onSubmit = { config, force -> commit(config, force) },
-        )
+        ModelImportDialog(runtime, onDismiss = { importing = false }) {
+            note = LlmNote(it.message, error = !it.ok || !it.verified)
+        }
     }
 
     if (editing && fileConfig != null) {
@@ -669,10 +658,38 @@ private fun ModelSection(runtime: AppRuntime, showHeader: Boolean = true) {
     }
 }
 
+@Composable
+internal fun ModelImportDialog(
+    runtime: AppRuntime,
+    onDismiss: () -> Unit,
+    onResult: (LlmSaveResult) -> Unit,
+) {
+    val current = LlmConfigLoader.fromFile(runtime.home)
+    LlmConfigDialog(
+        title = "导入模型 API",
+        importMode = true,
+        initialEndpoint = current?.endpoint ?: LlmConfigLoader.DEFAULT_ENDPOINT,
+        initialModel = current?.model ?: LlmConfigLoader.DEFAULT_MODEL,
+        currentKey = null,
+        onDismiss = onDismiss,
+        onSubmit = { config, force -> saveLlmConfig(runtime.home, config, force).also(onResult) },
+    )
+}
+
+private suspend fun saveLlmConfig(home: File, config: LlmConfig, force: Boolean): LlmSaveResult {
+    if (!force) return saveLlmConfigChecked(home, config)
+    return try {
+        LlmConfigLoader.save(home, config)
+        LlmSaveResult(true, "已保存（未通过校验）：" + llmConfigSummary(config), verified = false)
+    } catch (t: Exception) {
+        LlmSaveResult(false, "写 llm.json 失败：" + (t.message ?: t.javaClass.simpleName))
+    }
+}
+
 /**
  * 导入/编辑对话框：两种模式共用。
  *
- * 导入模式只有一块粘贴框（[LlmImport] 认 key / JSON / 一行三段）；
+ * 导入模式支持预设、自定义 Base URL 和模型，以及粘贴 key / JSON / 一行三段。
  * 编辑模式只给 endpoint 与 model 两栏，key 沿用文件里那份（不显示全文）。
  * 提交时先校验，失败停在对话框里给原因 + 「仍要保存」。
  */
@@ -687,7 +704,6 @@ private fun LlmConfigDialog(
     onSubmit: suspend (LlmConfig, Boolean) -> LlmSaveResult,
 ) {
     var raw by remember { mutableStateOf("") }
-    var preset by remember { mutableStateOf(LlmImport.PRESETS.first()) }
     var endpoint by remember { mutableStateOf(initialEndpoint) }
     var model by remember { mutableStateOf(initialModel) }
     var busy by remember { mutableStateOf(false) }
@@ -698,7 +714,7 @@ private fun LlmConfigDialog(
 
     fun submit(force: Boolean) {
         val config = if (importMode) {
-            val parsed = LlmImport.parse(raw, preset.endpoint, preset.model)
+            val parsed = LlmImport.parse(raw, endpoint, model)
             val parsedConfig = parsed.config
             if (parsedConfig == null) {
                 error = parsed.error ?: "这段没法识别成一份配置。"
@@ -734,20 +750,29 @@ private fun LlmConfigDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (importMode) {
                     Text(
-                        "粘贴 API key，或服务商给的一整段配置。校验通过才会写进 llm.json。" +
-                            "本地模型（Ollama 等）不用 key，只贴地址就行。",
+                        "粘贴 API Key 或完整配置。完整配置中的地址和模型优先。设备本机的模型服务可留空 Key。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         LlmImport.PRESETS.forEach { option ->
                             ChromeChip(
                                 label = option.name,
-                                selected = option == preset,
-                                onClick = { preset = option },
+                                selected = endpoint == option.endpoint && model == option.model,
+                                onClick = {
+                                    endpoint = option.endpoint
+                                    model = option.model
+                                    error = null
+                                },
                             )
                         }
                     }
@@ -781,19 +806,21 @@ private fun LlmConfigDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    ChromeTextField(
-                        value = endpoint,
-                        onValueChange = { endpoint = it; error = null },
-                        placeholder = "https://api.deepseek.com/v1/chat/completions",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    ChromeTextField(
-                        value = model,
-                        onValueChange = { model = it; error = null },
-                        placeholder = "deepseek-chat",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
+                Text("Base URL", style = MaterialTheme.typography.labelMedium)
+                ChromeTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it; error = null },
+                    placeholder = "https://api.example.com/v1",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("模型", style = MaterialTheme.typography.labelMedium)
+                ChromeTextField(
+                    value = model,
+                    onValueChange = { model = it; error = null },
+                    placeholder = "deepseek-chat",
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 if (busy) {
                     Text(
                         "正在校验连接…（无网络时会超时，不会写坏现有配置）",
@@ -822,7 +849,7 @@ private fun LlmConfigDialog(
                 enabled = !busy && (
                     if (importMode) {
                         // F-23：选了本地预设时，不粘任何东西也可以（地址来自预设、key 可空）。
-                        raw.isNotBlank() || LlmImport.isLocalEndpoint(preset.endpoint)
+                        raw.isNotBlank() || LlmImport.isLocalEndpoint(endpoint)
                     } else {
                         endpoint.isNotBlank() && model.isNotBlank()
                     }

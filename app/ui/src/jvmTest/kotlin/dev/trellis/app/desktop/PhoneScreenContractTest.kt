@@ -198,7 +198,7 @@ class PhoneScreenContractTest {
             // 我的
             Entry("updateUiPrefs", "外观与字号"),
             Entry("applyTheme", "主题包"),
-            Entry("importLlmConfig", "导入模型配置"),
+            Entry("ModelImportDialog", "打开双端共用的模型配置导入对话框"),
             Entry("grantAndReload", "插件能力授权"),
             Entry("saveActivitySource", "活动数据源"),
             Entry("parseSimulatedDate", "时间调试"),

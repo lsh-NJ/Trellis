@@ -25,6 +25,14 @@ class LlmImportTest {
     }
 
     @Test
+    fun aBareKeyUsesTheCustomBaseUrlAndModel() {
+        val result = LlmImport.parse("sk-1234567890abcdef", "https://gateway.example/v1/", "custom-model")
+        assertTrue(result.ok, result.error ?: "")
+        assertEquals("https://gateway.example/v1/chat/completions", result.config?.endpoint)
+        assertEquals("custom-model", result.config?.model)
+    }
+
+    @Test
     fun aFullJsonOverridesThePreset() {
         val raw = """{"endpoint":"https://api.moonshot.cn/v1/chat/completions","apiKey":"sk-moon-123456","model":"moonshot-v1-8k"}"""
         val result = LlmImport.parse(raw, preset.endpoint, preset.model)
@@ -36,7 +44,7 @@ class LlmImportTest {
     @Test
     fun serviceAliasesAreAccepted() {
         // 服务商控制台导出的字段名五花八门：baseUrl / key / token 都得认。
-        val raw = """{"baseUrl":"https://api.openai.com/v1","key":"sk-alias-123456"}"""
+        val raw = """{"base_url":"https://api.openai.com/v1","key":"sk-alias-123456"}"""
         val result = LlmImport.parse(raw, preset.endpoint, preset.model)
         assertEquals("sk-alias-123456", result.config?.apiKey)
         // 只到 /v1 的地址要补成能直接 POST 的完整地址。

@@ -36,6 +36,8 @@ import dev.trellis.activity.ActivitySettings
 import dev.trellis.app.desktop.AppRuntime
 import dev.trellis.app.desktop.DataWipe
 import dev.trellis.app.desktop.HostPlatform
+import dev.trellis.app.desktop.LlmSaveResult
+import dev.trellis.app.desktop.ModelImportDialog
 import dev.trellis.app.desktop.StewardRuntime
 import dev.trellis.app.desktop.WipeResult
 import dev.trellis.app.desktop.WipeScope
@@ -56,6 +58,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun MePage(runtime: AppRuntime, onOpen: (PhoneSubPage) -> Unit) {
     var importOpen by remember { mutableStateOf(false) }
+    var importResult by remember { mutableStateOf<LlmSaveResult?>(null) }
     var activityOpen by remember { mutableStateOf(false) }
     var accountOpen by remember { mutableStateOf(false) }
     var syncOpen by remember { mutableStateOf(false) }
@@ -184,6 +187,15 @@ fun MePage(runtime: AppRuntime, onOpen: (PhoneSubPage) -> Unit) {
                     }
                     PhoneButton("导入配置", { importOpen = true }, filled = !runtime.llmConfigured())
                 }
+                importResult?.takeIf { it.ok }?.let { result ->
+                    Spacer(Modifier.height(Gap.s))
+                    Text(
+                        result.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (result.verified) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         }
 
@@ -288,13 +300,7 @@ fun MePage(runtime: AppRuntime, onOpen: (PhoneSubPage) -> Unit) {
     }
 
     if (importOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { importOpen = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.background,
-        ) {
-            ImportConfigSheet(runtime) { importOpen = false }
-        }
+        ModelImportDialog(runtime, onDismiss = { importOpen = false }) { importResult = it }
     }
 
     if (activityOpen) {
@@ -723,45 +729,6 @@ private fun EntryRow(label: String, value: String, onClick: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.clearAndSetSemantics { },
         )
-    }
-}
-
-/** 粘贴一段配置就导入：这是手机上唯一可行的配置方式（没有环境变量、没有家目录）。 */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ImportConfigSheet(runtime: AppRuntime, onDone: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val current = runtime.llmConfig()
-    var raw by remember { mutableStateOf("") }
-    var endpoint by remember { mutableStateOf(current?.endpoint ?: "") }
-    var model by remember { mutableStateOf(current?.model ?: "") }
-    var message by remember { mutableStateOf<String?>(null) }
-
-    Column(Modifier.fillMaxWidth().padding(horizontal = Gap.xl).padding(bottom = Gap.xxl)) {
-        SheetHeading(
-            "导入模型配置",
-            "把服务商文档里的那段 JSON / 命令行粘进来，或者直接填下面两项。",
-        )
-        Spacer(Modifier.height(Gap.l))
-        PhoneField(raw, { raw = it }, placeholder = "粘贴配置（含 apiKey）", singleLine = false, minLines = 3)
-        Spacer(Modifier.height(Gap.s))
-        PhoneField(endpoint, { endpoint = it }, placeholder = "endpoint，例如 https://api.deepseek.com/v1/chat/completions")
-        Spacer(Modifier.height(Gap.s))
-        PhoneField(model, { model = it }, placeholder = "model，例如 deepseek-chat")
-        Spacer(Modifier.height(Gap.l))
-        val result = message
-        if (result != null) {
-            Text(result, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(Gap.s))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-            PhoneButton("导入", {
-                val outcome = runtime.importLlmConfig(raw, endpoint, model)
-                message = outcome.message
-                scope.launch { runtime.refresh() }
-            }, modifier = Modifier.weight(1f), enabled = raw.isNotBlank() || endpoint.isNotBlank())
-            PhoneButton("完成", { onDone() }, modifier = Modifier.weight(1f), filled = false)
-        }
     }
 }
 
