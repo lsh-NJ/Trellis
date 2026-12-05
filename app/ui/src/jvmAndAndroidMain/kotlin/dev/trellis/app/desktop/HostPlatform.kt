@@ -25,6 +25,9 @@ expect object HostPlatform {
     /** 是不是桌面。给「同一句话在两个平台上说法不同」的地方用（配置指引、快捷键提示）。 */
     val isDesktop: Boolean
 
+    /** 单调计时源。Android 需要把设备深度休眠也算进专注时长。 */
+    internal fun focusElapsedRealtimeMs(): Long?
+
     fun copyToClipboard(text: String)
 
     /** 敲一个键。返回值是给人看的说明（成功或失败原因）。 */

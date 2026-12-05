@@ -674,6 +674,10 @@ class AppRuntime private constructor() {
     var timerRunning by mutableStateOf(false)
         private set
 
+    internal var focusElapsedRealtimeMs: () -> Long? = HostPlatform::focusElapsedRealtimeMs
+    private var timerSampleMs: Long? = null
+    private var timerElapsedAtResumeSeconds = 0
+
     var timerFinished by mutableStateOf(false)
         private set
 
@@ -890,6 +894,7 @@ class AppRuntime private constructor() {
     fun requestCloseTimer() {
         // 确认卡片已经开着：不要再重置「打开前是否在跑」的标记。
         if (timerClosePromptVisible) return
+        refreshTimerFromClock()
         if (timerElapsedSeconds > 0) {
             timerRunningBeforeClosePrompt = timerRunning
             updateFocusClock(false)
@@ -906,6 +911,7 @@ class AppRuntime private constructor() {
         val resume = timerRunningBeforeClosePrompt && !timerFinished
         timerRunningBeforeClosePrompt = false
         if (resume) {
+            markTimerResumed()
             timerRunning = true
             updateFocusClock(true)
         }
@@ -967,6 +973,7 @@ class AppRuntime private constructor() {
         timerTotalSeconds = if (timerMode == FocusMode.Countdown) timerMinutes * 60 else 0
         timerElapsedSeconds = 0
         timerFinished = false
+        markTimerResumed()
         timerRunning = true
         if (treeTimerTarget == null) startNodeSession()
         startFocusRecord()
@@ -978,23 +985,55 @@ class AppRuntime private constructor() {
     }
 
     fun toggleTimerPause() {
+        refreshTimerFromClock()
         if (timerFinished) return
         if (timerElapsedSeconds >= timerTotalSeconds && timerMode == FocusMode.Countdown && timerTotalSeconds > 0) return
         timerRunning = !timerRunning
+        if (timerRunning) markTimerResumed()
         updateFocusClock(timerRunning)
     }
 
     /** 倒计时加时：总时长变长，接着跑；C-24 起加时也夹在 180 分钟上限内。 */
     fun extendTimer(minutes: Int) {
         if (timerMode != FocusMode.Countdown) return
-        timerTotalSeconds = extendedTimerSeconds(timerTotalSeconds, minutes)
+        refreshTimerFromClock()
+        val totalSeconds = extendedTimerSeconds(timerTotalSeconds, minutes)
+        if (totalSeconds <= timerElapsedSeconds) return
+        timerTotalSeconds = totalSeconds
         timerFinished = false
+        if (!timerRunning) markTimerResumed()
         timerRunning = true
         updateFocusClock(true)
     }
 
-    /** 每秒被窗口里的协程调一次。倒计时到 0 就停住、置 finished，并发一条到点通知（C-25）。 */
-    fun timerTick(seconds: Int = 1) {
+    private fun markTimerResumed() {
+        timerSampleMs = focusElapsedRealtimeMs()
+        timerElapsedAtResumeSeconds = timerElapsedSeconds
+    }
+
+    /** Android 的刷新回调可以晚到，实际经过的时间由含休眠的单调时钟计算。 */
+    private fun refreshTimerFromClock() {
+        if (!timerRunning) return
+        val sample = timerSampleMs ?: return
+        val now = focusElapsedRealtimeMs() ?: return
+        val elapsedMs = (now - sample).coerceAtLeast(0)
+        val seconds = (elapsedMs / 1_000).coerceAtMost((Int.MAX_VALUE - timerElapsedSeconds).toLong()).toInt()
+        if (seconds == 0) return
+        timerSampleMs = sample + seconds * 1_000L
+        // 到点后才恢复执行时，专注账本仍以这一段的计划截止时刻为终点。
+        val finishAtMs = activeFocus?.intervals?.last()?.fromMs?.plus(
+            (timerTotalSeconds - timerElapsedAtResumeSeconds) * 1_000L,
+        )
+        timerTick(seconds, finishAtMs)
+    }
+
+    fun timerTick() {
+        if (timerSampleMs == null) timerTick(1) else refreshTimerFromClock()
+    }
+
+    fun timerTick(seconds: Int) = timerTick(seconds, null)
+
+    private fun timerTick(seconds: Int, finishAtMs: Long?) {
         if (!timerRunning) return
         val step = advanceTimer(timerElapsedSeconds, seconds, timerTotalSeconds, timerMode)
         timerElapsedSeconds = step.elapsedSeconds
@@ -1007,7 +1046,7 @@ class AppRuntime private constructor() {
             }
         }
         if (step.finished) {
-            updateFocusClock(false, now)
+            updateFocusClock(false, finishAtMs ?: now)
             timerFinished = true
             timerRunning = false
             // C-25：到点提醒。提示音每次都响（前台也能提醒），系统通知只在不在前台时发，
@@ -1035,6 +1074,7 @@ class AppRuntime private constructor() {
      * 计划节点记完后再看一眼累计计时：够预估时长就自动勾上（[autoCompleteNodeFromTimer]）。
      */
     suspend fun stopTimerAndLog(note: String = "计时") {
+        refreshTimerFromClock()
         val minutes = minutesToLog(timerElapsedSeconds)
         timerRunning = false
         finishFocusRecord(commit = true)
@@ -2501,6 +2541,7 @@ class AppRuntime private constructor() {
      */
     fun onWindowFocused() {
         windowFocused = true
+        refreshTimerFromClock()
         triggerStewardCheck()
         // 回到前台顺手拉一次多端同步；同步服务没配置时为 null，直接跳过。
         syncService?.let { syncScope.launch { syncNow() } }

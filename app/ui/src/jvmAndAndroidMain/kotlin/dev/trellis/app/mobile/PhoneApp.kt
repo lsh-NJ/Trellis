@@ -310,15 +310,11 @@ fun PhoneApp(
             }
         }
 
-        // 计时器每秒推进一次。
-        //
-        // 桌面上这件事由 `TimerWindow` 自己的 LaunchedEffect 做（窗口关掉就自然停）；
-        // 手机上计时器是底部悬浮条，没有独立窗口，所以驱动必须放在根界面。
-        // 少了这段的表现很隐蔽：计时器能开、能显示，但数字一直是 0:00。
+        // 每秒刷新悬浮条。Android 的实际时长由运行时从单调时钟读取。
         LaunchedEffect(runtime.timerRunning) {
             while (runtime.timerRunning) {
                 delay(1_000)
-                runtime.timerTick(1)
+                runtime.timerTick()
             }
         }
 

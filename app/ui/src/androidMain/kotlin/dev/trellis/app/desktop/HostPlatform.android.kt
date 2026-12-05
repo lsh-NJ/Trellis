@@ -27,6 +27,8 @@ actual object HostPlatform {
 
     actual val isDesktop: Boolean = false
 
+    internal actual fun focusElapsedRealtimeMs(): Long? = android.os.SystemClock.elapsedRealtime()
+
     actual fun copyToClipboard(text: String) {
         val ctx = context ?: return
         runCatching {

@@ -19,6 +19,8 @@ actual object HostPlatform {
      */
     actual val isDesktop: Boolean = System.getenv("TRELLIS_FORCE_MOBILE") != "1"
 
+    internal actual fun focusElapsedRealtimeMs(): Long? = null
+
     actual fun copyToClipboard(text: String) {
         runCatching {
             val selection = java.awt.datatransfer.StringSelection(text)

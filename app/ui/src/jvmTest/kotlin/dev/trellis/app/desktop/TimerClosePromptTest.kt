@@ -121,4 +121,60 @@ class TimerClosePromptTest {
         assertEquals(0, minutesToLog(0))
         assertEquals(1, minutesToLog(1))
     }
+
+    @Test
+    fun foregroundRefreshCatchesUpAndSkipsExplicitlyPausedTime() = runTest {
+        val runtime = AppRuntime.create(tempHome())
+        var realtimeMs = 10_000L
+        runtime.focusElapsedRealtimeMs = { realtimeMs }
+        try {
+            runtime.addTask("正计时")
+            runtime.openTimer(runtime.tasks.single())
+            runtime.chooseTimerMode(FocusMode.Stopwatch)
+            runtime.startTimer()
+
+            realtimeMs += 90_500
+            runtime.onWindowFocused()
+            runtime.timerTick()
+            assertEquals(90, runtime.timerElapsedSeconds)
+            realtimeMs += 500
+            runtime.toggleTimerPause()
+            assertEquals(91, runtime.timerElapsedSeconds)
+
+            realtimeMs += 600_000
+            runtime.onWindowFocused()
+            assertEquals(91, runtime.timerElapsedSeconds)
+            runtime.toggleTimerPause()
+            realtimeMs += 30_000
+            runtime.stopTimerAndLog()
+            assertEquals(121, runtime.timerElapsedSeconds)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun countdownRecoveredAfterSleepClosesFocusAtDeadline() = runTest {
+        val runtime = AppRuntime.create(tempHome())
+        var realtimeMs = 10_000L
+        runtime.focusElapsedRealtimeMs = { realtimeMs }
+        try {
+            runtime.addTask("倒计时")
+            runtime.openTimer(runtime.tasks.single())
+            runtime.chooseTimerMode(FocusMode.Countdown)
+            runtime.chooseTimerMinutes(5)
+            runtime.startTimer()
+
+            realtimeMs += 420_750
+            runtime.onWindowFocused()
+            runtime.timerTick()
+            assertTrue(runtime.timerFinished)
+            assertFalse(runtime.timerRunning)
+            assertEquals(300, runtime.timerElapsedSeconds)
+            val interval = checkNotNull(runtime.activeFocus).intervals.single()
+            assertEquals(interval.fromMs + 300_000, interval.toMs)
+        } finally {
+            runtime.shutdown()
+        }
+    }
 }
