@@ -601,7 +601,8 @@ internal class SqliteLearningPlanService(
     override fun startSession(env: CommandEnvelope, occurrenceId: String, source: String) =
         cmdStartSession(env, occurrenceId, source)
 
-    override fun endSession(env: CommandEnvelope, sessionId: String) = cmdEndSession(env, sessionId)
+    override fun endSession(env: CommandEnvelope, sessionId: String, elapsedSeconds: Int?) =
+        cmdEndSession(env, sessionId, elapsedSeconds)
 
     override fun addTodo(env: CommandEnvelope, title: String, estimateMinutes: Int?) =
         cmdAddTodo(env, title, estimateMinutes)

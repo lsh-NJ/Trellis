@@ -27,6 +27,8 @@ expect object HostPlatform {
 
     /** 单调计时源。Android 需要把设备深度休眠也算进专注时长。 */
     internal fun focusElapsedRealtimeMs(): Long?
+    internal fun focusBootCount(): Int?
+
 
     fun copyToClipboard(text: String)
 

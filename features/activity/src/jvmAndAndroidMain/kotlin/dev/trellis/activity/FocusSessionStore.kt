@@ -9,6 +9,17 @@ import java.time.OffsetDateTime
 
 data class FocusInterval(val fromMs: Long, val toMs: Long? = null)
 
+data class FocusTimerCheckpoint(
+    val totalSeconds: Int,
+    val selectedMinutes: Int,
+    val elapsedSeconds: Int,
+    val elapsedAtResumeSeconds: Int,
+    val sampleMs: Long?,
+    val bootCount: Int?,
+    val finished: Boolean,
+    val pendingNote: String? = null,
+)
+
 data class FocusSession(
     val id: String,
     val taskRef: String,
@@ -19,6 +30,7 @@ data class FocusSession(
     val lastSeenMs: Long,
     val status: String = "open",
     val startedAt: Long = intervals.first().fromMs,
+    val timer: FocusTimerCheckpoint? = null,
 )
 
 class FocusSessionStore(private val database: File, private val legacyDatabase: File) : AutoCloseable {
@@ -44,8 +56,8 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
         try {
             access { db ->
                 transaction(db) {
-                    for (table in listOf("focus_interval", "focus_session")) {
-                        val key = if (table == "focus_interval") "session_id" else "id"
+                    for (table in listOf("focus_timer", "focus_interval", "focus_session")) {
+                        val key = if (table == "focus_session") "id" else "session_id"
                         db.prepareStatement("DELETE FROM $table WHERE $key = ?").use {
                             it.setString(1, id)
                             it.executeUpdate()
@@ -80,6 +92,50 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
         }
         channel.close()
         return null
+    }
+
+    /** 恢复时接管仍然打开的计时会话，防止另一个实例同时操作。 */
+    @Synchronized
+    fun takeOpenTimer(): FocusSession? {
+        if (owner == null) owner = checkNotNull(tryOwn()) { "已有另一个 Trellis 实例在记录专注" }
+        try {
+            return access { db ->
+                db.createStatement().use { sql ->
+                    sql.executeQuery(
+                        """SELECT s.*, i.started_at AS interval_from, i.ended_at AS interval_to,
+                                  t.total_seconds, t.selected_minutes, t.elapsed_seconds, t.elapsed_at_resume,
+                                  t.sample_ms, t.boot_count, t.finished, t.pending_note
+                           FROM focus_session s JOIN focus_timer t ON t.session_id = s.id
+                           JOIN focus_interval i ON i.session_id = s.id
+                           WHERE s.status = 'open' ORDER BY s.started_at DESC, s.id, i.ordinal""",
+                    ).use read@{ rows ->
+                        if (!rows.next()) return@read null
+                        val id = rows.getString("id")
+                        val timer = FocusTimerCheckpoint(
+                            rows.getInt("total_seconds"), rows.getInt("selected_minutes"), rows.getInt("elapsed_seconds"),
+                            rows.getInt("elapsed_at_resume"), rows.getLong("sample_ms").takeUnless { rows.wasNull() },
+                            rows.getInt("boot_count").takeUnless { rows.wasNull() }, rows.getInt("finished") != 0,
+                            rows.getString("pending_note"),
+                        )
+                        val first = FocusSession(
+                            id, rows.getString("task_ref"), rows.getString("title"), rows.getString("subtitle"),
+                            rows.getString("plan_id"), emptyList(), rows.getLong("last_seen_at"),
+                            rows.getString("status"), rows.getLong("started_at"), timer,
+                        )
+                        val intervals = buildList {
+                            do {
+                                val start = rows.getLong("interval_from")
+                                val end = rows.getLong("interval_to").takeUnless { rows.wasNull() }
+                                add(FocusInterval(start, end))
+                            } while (rows.next() && rows.getString("id") == id)
+                        }
+                        first.copy(intervals = intervals)
+                    }
+                }
+            }.also { activeId = it?.id }
+        } finally {
+            if (activeId == null) close()
+        }
     }
 
     @Synchronized
@@ -139,10 +195,12 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
         db.createStatement().use { sql ->
             sql.executeUpdate("""UPDATE focus_interval SET ended_at = MAX(started_at, (
                 SELECT last_seen_at FROM focus_session WHERE id = session_id))
-                WHERE ended_at IS NULL AND session_id IN (SELECT id FROM focus_session WHERE status = 'open')""")
+                WHERE ended_at IS NULL AND session_id IN (
+                    SELECT id FROM focus_session WHERE status = 'open'
+                    AND id NOT IN (SELECT session_id FROM focus_timer))""")
             sql.executeUpdate("""UPDATE focus_session SET status = 'recovered', ended_at = (
                 SELECT MAX(ended_at) FROM focus_interval WHERE session_id = focus_session.id)
-                WHERE status = 'open'""")
+                WHERE status = 'open' AND id NOT IN (SELECT session_id FROM focus_timer)""")
         }
     }
 
@@ -155,6 +213,11 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
             sql.executeUpdate("""CREATE TABLE IF NOT EXISTS focus_interval (
                 session_id TEXT NOT NULL REFERENCES focus_session(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL,
                 started_at INTEGER NOT NULL, ended_at INTEGER, PRIMARY KEY (session_id, ordinal))""")
+            sql.executeUpdate("""CREATE TABLE IF NOT EXISTS focus_timer (
+                session_id TEXT PRIMARY KEY REFERENCES focus_session(id) ON DELETE CASCADE,
+                total_seconds INTEGER NOT NULL, selected_minutes INTEGER NOT NULL, elapsed_seconds INTEGER NOT NULL,
+                elapsed_at_resume INTEGER NOT NULL, sample_ms INTEGER, boot_count INTEGER,
+                finished INTEGER NOT NULL, pending_note TEXT)""")
             sql.executeUpdate("CREATE INDEX IF NOT EXISTS idx_focus_interval_time ON focus_interval(started_at, ended_at)")
             sql.executeUpdate("CREATE TABLE IF NOT EXISTS focus_migration (id TEXT PRIMARY KEY)")
             val migrated = sql.executeQuery("SELECT id FROM focus_migration WHERE id = 'legacy'").use { it.next() }
@@ -216,6 +279,24 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
             it.setString(9, session.status)
             it.setLong(10, session.startedAt)
             it.executeUpdate()
+        }
+        db.prepareStatement("DELETE FROM focus_timer WHERE session_id = ?").use {
+            it.setString(1, session.id)
+            it.executeUpdate()
+        }
+        session.timer?.let { timer ->
+            db.prepareStatement("INSERT INTO focus_timer VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").use {
+                it.setString(1, session.id)
+                it.setInt(2, timer.totalSeconds)
+                it.setInt(3, timer.selectedMinutes)
+                it.setInt(4, timer.elapsedSeconds)
+                it.setInt(5, timer.elapsedAtResumeSeconds)
+                timer.sampleMs?.let { sample -> it.setLong(6, sample) } ?: it.setNull(6, java.sql.Types.BIGINT)
+                timer.bootCount?.let { boot -> it.setInt(7, boot) } ?: it.setNull(7, java.sql.Types.INTEGER)
+                it.setInt(8, if (timer.finished) 1 else 0)
+                it.setString(9, timer.pendingNote)
+                it.executeUpdate()
+            }
         }
         db.prepareStatement("INSERT INTO focus_interval VALUES (?, ?, ?, ?)").use { insert ->
             session.intervals.forEachIndexed { index, interval ->

@@ -125,8 +125,13 @@ internal class KvPlanService(
     }
 
     override suspend fun save(task: Task): Task = writeLock.withLock {
-        write(taskKey(task.id), Task.serializer(), task)
-        task
+        val missingCredits = this.task(task.id)?.creditedFocusSessions.orEmpty() - task.creditedFocusSessions.keys
+        val saved = task.copy(
+            spentMinutes = task.spentMinutes + missingCredits.values.sum(),
+            creditedFocusSessions = task.creditedFocusSessions + missingCredits,
+        )
+        write(taskKey(task.id), Task.serializer(), saved)
+        saved
     }
 
     override suspend fun setStatus(id: TaskId, status: TaskStatus): Task? {
@@ -165,10 +170,20 @@ internal class KvPlanService(
         return updated
     }
 
-    override suspend fun logTime(id: TaskId, minutes: Int): Task? = writeLock.withLock {
+    override suspend fun logTime(id: TaskId, minutes: Int): Task? = appendTime(id, minutes, null)
+
+    override suspend fun logFocusTime(id: TaskId, minutes: Int, focusSessionId: String): Task? =
+        appendTime(id, minutes, focusSessionId)
+
+    private suspend fun appendTime(id: TaskId, minutes: Int, focusSessionId: String?): Task? = writeLock.withLock {
         require(minutes > 0) { "追加的时间必须是正数" }
         val current = task(id) ?: return@withLock null
-        val updated = current.copy(spentMinutes = current.spentMinutes + minutes)
+        if (focusSessionId != null && focusSessionId in current.creditedFocusSessions) return@withLock current
+        val updated = current.copy(
+            spentMinutes = current.spentMinutes + minutes,
+            creditedFocusSessions = if (focusSessionId == null) current.creditedFocusSessions
+                else current.creditedFocusSessions + (focusSessionId to minutes),
+        )
         write(taskKey(id), Task.serializer(), updated)
         updated
     }

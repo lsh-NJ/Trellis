@@ -2,6 +2,9 @@ package dev.trellis.app.desktop
 
 import dev.trellis.kernel.storage.StorageBackend
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.MapSerializer
@@ -39,9 +42,23 @@ class FileStorageBackend(private val file: File) : StorageBackend {
         }
     }
 
-    private fun persist() {
-        file.parentFile?.mkdirs()
-        file.writeText(json.encodeToString(serializer, data), Charsets.UTF_8)
+    private fun persist(next: Map<String, Map<String, String>>) {
+        val parent = file.absoluteFile.parentFile
+        parent.mkdirs()
+        val temporary = File.createTempFile("trellis-store-", ".tmp", parent)
+        try {
+            temporary.outputStream().use {
+                it.write(json.encodeToString(serializer, next).toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
+            try {
+                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            temporary.delete()
+        }
     }
 
     override suspend fun read(namespace: String, key: String): String? = lock.withLock {
@@ -49,15 +66,16 @@ class FileStorageBackend(private val file: File) : StorageBackend {
     }
 
     override suspend fun write(namespace: String, key: String, value: String) = lock.withLock {
-        data.getOrPut(namespace) { mutableMapOf() }[key] = value
-        persist()
-        Unit
+        val updated = data[namespace].orEmpty().toMutableMap().apply { put(key, value) }
+        persist(data + (namespace to updated))
+        data[namespace] = updated
     }
 
     override suspend fun delete(namespace: String, key: String) = lock.withLock {
-        data[namespace]?.remove(key)
-        persist()
-        Unit
+        val updated = data[namespace]?.toMutableMap() ?: return@withLock
+        if (updated.remove(key) == null) return@withLock
+        persist(data + (namespace to updated))
+        data[namespace] = updated
     }
 
     override suspend fun keys(namespace: String, prefix: String): List<String> = lock.withLock {
@@ -65,8 +83,9 @@ class FileStorageBackend(private val file: File) : StorageBackend {
     }
 
     override suspend fun clearNamespace(namespace: String): Int = lock.withLock {
-        val removed = data.remove(namespace)?.size ?: 0
-        persist()
+        val removed = data[namespace]?.size ?: return@withLock 0
+        persist(data - namespace)
+        data.remove(namespace)
         removed
     }
 

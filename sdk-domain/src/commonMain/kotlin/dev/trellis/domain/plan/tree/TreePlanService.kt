@@ -61,6 +61,8 @@ interface TreePlanService : AutoCloseable {
         minutes: Int,
         source: TreeWorkSource,
         note: String = "",
+        focusSessionId: String? = null,
+        loggedAtMs: Long? = null,
     ): TreeWorkLog
 
     suspend fun deleteWorkLog(workLogId: TreeWorkLogId)

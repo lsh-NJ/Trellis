@@ -45,6 +45,7 @@ interface PlanService {
 
     /** 追加投入的时间（时间追踪）。 */
     suspend fun logTime(id: TaskId, minutes: Int): Task?
+    suspend fun logFocusTime(id: TaskId, minutes: Int, focusSessionId: String): Task?
 
     /** 写下任务结束后的总结。 */
     suspend fun summarize(id: TaskId, note: String): Task?

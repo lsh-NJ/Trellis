@@ -29,6 +29,14 @@ actual object HostPlatform {
 
     internal actual fun focusElapsedRealtimeMs(): Long? = android.os.SystemClock.elapsedRealtime()
 
+    internal actual fun focusBootCount(): Int? {
+        val resolver = context?.contentResolver ?: return null
+        return runCatching {
+            android.provider.Settings.Global.getInt(resolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+        }.getOrNull()?.takeIf { it >= 0 }
+    }
+
+
     actual fun copyToClipboard(text: String) {
         val ctx = context ?: return
         runCatching {

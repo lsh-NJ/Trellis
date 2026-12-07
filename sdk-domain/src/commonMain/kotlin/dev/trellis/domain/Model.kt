@@ -54,6 +54,7 @@ data class Task(
     val note: String = "",
     val createdAt: Long,
     val completedAt: Long? = null,
+    val creditedFocusSessions: Map<String, Int> = emptyMap(),
 ) {
     val isDone: Boolean get() = status == TaskStatus.DONE
 }

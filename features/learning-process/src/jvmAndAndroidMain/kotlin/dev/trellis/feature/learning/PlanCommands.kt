@@ -1996,7 +1996,9 @@ internal fun SqliteLearningPlanService.cmdStartSession(
     }
 }
 
-internal fun SqliteLearningPlanService.cmdEndSession(env: CommandEnvelope, sessionId: String): CommandResult<Unit> = write(env) {
+internal fun SqliteLearningPlanService.cmdEndSession(
+    env: CommandEnvelope, sessionId: String, elapsedSeconds: Int?,
+): CommandResult<Unit> = write(env) {
     val startedAt = connection.prepareStatement(
         "SELECT s.started_at, o.id, pv.plan_id FROM session s " +
             "JOIN occurrence o ON o.id = s.occurrence_id " +
@@ -2008,7 +2010,9 @@ internal fun SqliteLearningPlanService.cmdEndSession(env: CommandEnvelope, sessi
             if (rs.next()) Triple(rs.getString(1), rs.getString(2), rs.getString(3)) else null
         }
     } ?: return@write fail(ErrorCode.E_NOT_FOUND, "找不到这段正在跑的计时。")
-    val now = nowIso()
+    val now = elapsedSeconds?.let {
+        java.time.OffsetDateTime.parse(startedAt.first).plusSeconds(it.coerceAtLeast(0).toLong()).toString()
+    } ?: nowIso()
     connection.prepareStatement("UPDATE session SET ended_at = ? WHERE id = ? AND ended_at IS NULL").use { ps ->
         ps.setString(1, now); ps.setString(2, sessionId); ps.executeUpdate()
     }

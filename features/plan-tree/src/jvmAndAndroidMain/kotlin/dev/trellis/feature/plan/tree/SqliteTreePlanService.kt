@@ -352,16 +352,20 @@ internal class SqliteTreePlanService(
         minutes: Int,
         source: TreeWorkSource,
         note: String,
+        focusSessionId: String?,
+        loggedAtMs: Long?,
     ): TreeWorkLog = write { c ->
+        val id = TreeWorkLogId(focusSessionId?.let { "wlg_focus_" + it } ?: newId("wlg_"))
+        queryWorkLog(c, id)?.let { return@write it }
         requirePlan(c, planId)
         node?.let { requireNode(c, planId, it) }
         if (minutes <= 0) throw PlanTreeException("工作记录时长必须大于 0 分钟")
         val log = TreeWorkLog(
-            id = TreeWorkLogId(newId("wlg_")),
+            id = id,
             planId = planId,
             node = node,
             minutes = minutes,
-            loggedAt = nowMs(),
+            loggedAt = loggedAtMs ?: nowMs(),
             source = source,
             note = cleanNote(note),
         )

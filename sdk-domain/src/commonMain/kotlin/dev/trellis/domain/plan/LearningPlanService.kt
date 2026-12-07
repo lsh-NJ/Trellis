@@ -325,7 +325,7 @@ interface LearningPlanService {
 
     fun startSession(env: CommandEnvelope, occurrenceId: String, source: String = "manual"): CommandResult<SessionRef>
 
-    fun endSession(env: CommandEnvelope, sessionId: String): CommandResult<Unit>
+    fun endSession(env: CommandEnvelope, sessionId: String, elapsedSeconds: Int? = null): CommandResult<Unit>
 
     // ---------------- 待办 ----------------
 

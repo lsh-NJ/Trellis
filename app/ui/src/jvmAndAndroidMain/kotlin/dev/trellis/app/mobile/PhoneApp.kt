@@ -524,6 +524,7 @@ private fun TimerBar(runtime: AppRuntime) {
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val label = when {
+        runtime.timerPendingCredit -> "待记入"
         !runtime.timerStarted -> "待开始"
         runtime.timerFinished -> "时间到"
         runtime.timerMode == FocusMode.Stopwatch -> clockText(runtime.timerElapsedSeconds)
@@ -582,9 +583,26 @@ private fun TimerBar(runtime: AppRuntime) {
                     runtime.timerTaskTitle,
                 )
                 Spacer(Modifier.height(Gap.l))
-                if (runtime.timerClosePromptVisible) {
+                runtime.timerRecoveryMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(Gap.s))
+                }
+                runtime.focusMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.height(Gap.s))
+                }
+                if (runtime.timerPendingCredit) {
+                    Text("已专注 " + clockText(runtime.timerElapsedSeconds), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(Gap.s))
+                    PhoneButton(
+                        if (runtime.timerCreditInProgress) "正在记入…" else "重新记入",
+                        { scope.launch { runtime.stopTimerAndLog(); if (!runtime.timerVisible) open = false } },
+                        enabled = !runtime.timerCreditInProgress,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (runtime.timerClosePromptVisible) {
                     PhoneButton("结束并记入", {
-                        scope.launch { runtime.confirmCloseTimerAndLog(); open = false }
+                        scope.launch { runtime.confirmCloseTimerAndLog(); if (!runtime.timerVisible) open = false }
                     }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(Gap.s))
                     Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
@@ -628,7 +646,7 @@ private fun TimerBar(runtime: AppRuntime) {
                     Spacer(Modifier.height(Gap.s))
                     Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                         PhoneButton("结束并记入", {
-                            scope.launch { runtime.stopTimerAndLog(); open = false }
+                            scope.launch { runtime.stopTimerAndLog(); if (!runtime.timerVisible) open = false }
                         }, modifier = Modifier.weight(1f))
                         PhoneButton("关闭", { runtime.requestCloseTimer(); if (!runtime.timerVisible) open = false },
                             modifier = Modifier.weight(1f), filled = false)

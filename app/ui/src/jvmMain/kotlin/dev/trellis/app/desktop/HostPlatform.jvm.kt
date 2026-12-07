@@ -20,6 +20,8 @@ actual object HostPlatform {
     actual val isDesktop: Boolean = System.getenv("TRELLIS_FORCE_MOBILE") != "1"
 
     internal actual fun focusElapsedRealtimeMs(): Long? = null
+    internal actual fun focusBootCount(): Int? = null
+
 
     actual fun copyToClipboard(text: String) {
         runCatching {
