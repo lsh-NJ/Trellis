@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,13 +22,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +50,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,6 +59,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.trellis.app.mobile.Gap
+import dev.trellis.app.mobile.PhoneField
+import dev.trellis.app.mobile.SheetHeading
 import dev.trellis.domain.plan.tree.PlanNodeKind
 import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeAction
@@ -81,8 +92,6 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
     var showCreate by remember { mutableStateOf(false) }
     var showPlanPicker by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
-    var addKind by remember { mutableStateOf<TreePlanAddKind?>(null) }
-    var addParent by remember { mutableStateOf<TreeThemeId?>(null) }
     var showMilestone by remember { mutableStateOf(false) }
     var showWorkLog by remember { mutableStateOf(false) }
     var showDocEditor by remember { mutableStateOf(false) }
@@ -102,6 +111,57 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
     }
     val effectiveSelected = selected?.takeIf { treeNodeExists(it, snapshot) }
         ?: plan?.let { PlanNodeRef(PlanNodeKind.PLAN, it.id.value) }
+    var draft by remember(plan?.id) { mutableStateOf<TreeNodeDraft?>(null) }
+    var savingNode by remember(plan?.id) { mutableStateOf(false) }
+    var chooseLocation by remember(plan?.id) { mutableStateOf(false) }
+    var collapsed by remember(plan?.id) { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun newNode(kind: TreePlanAddKind, parent: TreeThemeId?) {
+        if (snapshot == null || snapshot.plan.isArchived || savingNode) return
+        if (parent != null && snapshot.themes.none { it.id == parent }) return
+        collapsed = collapsed - treeThemePath(parent, snapshot.themes).map { it.id.value }.toSet()
+        draft = TreeNodeDraft(kind, parent, title = draft?.title.orEmpty())
+    }
+
+    fun saveNode() {
+        val pending = draft ?: return
+        if (snapshot == null || snapshot.plan.isArchived || savingNode || pending.title.isBlank()) return
+        savingNode = true
+        scope.launch {
+            try {
+                val ref = when (pending.kind) {
+                    TreePlanAddKind.Theme ->
+                        runtime.createTreeTheme(snapshot.plan.id, pending.parent, pending.title.trim())
+                            ?.let { PlanNodeRef(PlanNodeKind.THEME, it.value) }
+                    TreePlanAddKind.Action ->
+                        runtime.createTreeAction(snapshot.plan.id, pending.parent, pending.title.trim())
+                            ?.let { PlanNodeRef(PlanNodeKind.ACTION, it.value) }
+                }
+                if (ref != null) {
+                    selected = ref
+                    draft = null
+                } else {
+                    draft = pending.copy(error = runtime.treePlanMessage ?: "创建失败")
+                }
+            } finally {
+                savingNode = false
+            }
+        }
+    }
+
+    val editor: @Composable (Int) -> Unit = { depth ->
+        draft?.let { pending ->
+            TreeNodeInlineEditor(
+                draft = pending,
+                depth = depth,
+                saving = savingNode,
+                onTitle = { draft = pending.copy(title = it, error = null) },
+                onLocation = { chooseLocation = true },
+                onSave = ::saveNode,
+                onCancel = { draft = null },
+            )
+        }
+    }
     val runningRef = runtime.treeTimerTarget?.node
 
     // 页头回执：4 秒后自动收起，别让它变成常驻噪音。
@@ -112,19 +172,11 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
         }
     }
 
-    val planList: @Composable () -> Unit = {
-        TreePlanSidebar(
-            runtime = runtime,
-            search = search,
-            onSearch = { search = it },
-            showArchived = showArchived,
-            onToggleArchived = { showArchived = !showArchived },
-            onCreate = { showPlanPicker = false; showCreate = true },
-            onSelect = { id ->
-                showPlanPicker = false
-                scope.launch { runtime.selectTreePlan(id) }
-            },
-        )
+    val selectPlan: (TreePlanId) -> Unit = { id ->
+        if (!savingNode) {
+            showPlanPicker = false
+            scope.launch { runtime.selectTreePlan(id) }
+        }
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = !compactLayout && maxWidth >= 1180.dp
@@ -138,7 +190,15 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
             }
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 if (!compactLayout) {
-                    planList()
+                    TreePlanSidebar(
+                        runtime = runtime,
+                        search = search,
+                        onSearch = { search = it },
+                        showArchived = showArchived,
+                        onToggleArchived = { showArchived = !showArchived },
+                        onCreate = { showCreate = true },
+                        onSelect = selectPlan,
+                    )
                     ListSidebarSplitter()
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -156,6 +216,14 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                 }
                             }
                         }
+                        val selectedParent = treeCreationParent(effectiveSelected, snapshot)
+                        val addTheme = { newNode(TreePlanAddKind.Theme, selectedParent) }
+                        val addAction = { newNode(TreePlanAddKind.Action, selectedParent) }
+                        val toggleBranch: (String) -> Unit = { id ->
+                            if (draft == null || treeThemePath(draft?.parent, snapshot.themes).none { it.id.value == id }) {
+                                collapsed = if (id in collapsed) collapsed - id else collapsed + id
+                            }
+                        }
                         if (wide) {
                             Row(Modifier.fillMaxSize()) {
                                 TreePlanMain(
@@ -169,8 +237,13 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                     onArchive = { archived ->
                                         scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
                                     },
-                                    onAddTheme = { addKind = TreePlanAddKind.Theme },
-                                    onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
+                                    onAddTheme = addTheme,
+                                    onAddAction = addAction,
+                                    onAddUnder = ::newNode,
+                                    collapsed = collapsed,
+                                    onToggleCollapse = toggleBranch,
+                                    draft = draft,
+                                    editor = editor,
                                     onEditDoc = { showDocEditor = true },
                                     onAddMilestone = { showMilestone = true },
                                     onAddWorkLog = { showWorkLog = true },
@@ -185,8 +258,8 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                     onStartTimer = startTimer,
                                     onEditDoc = { showDocEditor = true },
                                     onAddMilestone = { showMilestone = true },
-                                    onAddAction = { addParent = null; addKind = TreePlanAddKind.Action },
-                                    onAddActionUnder = { themeId -> addParent = themeId; addKind = TreePlanAddKind.Action },
+                                    onAddAction = addAction,
+                                    onAddActionUnder = { newNode(TreePlanAddKind.Action, it) },
                                     onAddWorkLog = { showWorkLog = true },
                                     onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
                                     onQuickLog = { minutes, note ->
@@ -215,14 +288,19 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                 onArchive = { archived ->
                                     scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
                                 },
-                                onAddTheme = { addKind = TreePlanAddKind.Theme },
-                                onAddAction = { addKind = TreePlanAddKind.Action },
+                                onAddTheme = addTheme,
+                                onAddAction = addAction,
+                                onAddUnder = ::newNode,
+                                collapsed = collapsed,
+                                onToggleCollapse = toggleBranch,
+                                draft = draft,
+                                editor = editor,
                                 onEditDoc = { showDocEditor = true },
                                 onAddMilestone = { showMilestone = true },
                                 onAddWorkLog = { showWorkLog = true },
                                 compactTimer = true,
-                            horizontalPadding = if (compactLayout) 16.dp else 28.dp,
-                            compactHeader = compactLayout,
+                                horizontalPadding = if (compactLayout) 16.dp else 28.dp,
+                                compactHeader = compactLayout,
                                 onStopTimer = { note -> scope.launch { runtime.stopTimerAndLog(note) } },
                                 onQuickLog = { minutes, note ->
                                     scope.launch {
@@ -245,11 +323,10 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
     }
 
     if (showPlanPicker) {
-        AlertDialog(
-            onDismissRequest = { showPlanPicker = false },
-            title = { Text("学习计划") },
-            text = { Box(Modifier.heightIn(max = 420.dp)) { planList() } },
-            confirmButton = { ChromeTextLink("关闭", onClick = { showPlanPicker = false }) },
+        TreePlanPickerSheet(
+            runtime = runtime,
+            onDismiss = { showPlanPicker = false },
+            onSelect = selectPlan,
         )
     }
 
@@ -257,14 +334,16 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
         TreePlanCreateDialog(runtime = runtime, onDismiss = { showCreate = false })
     }
     val dialogSnapshot = runtime.treePlanSnapshot
-    val dialogKind = addKind
-    if (dialogKind != null && dialogSnapshot != null) {
-        TreePlanNodeDialog(
-            runtime = runtime,
+    val pending = draft
+    if (chooseLocation && pending != null && dialogSnapshot != null) {
+        TreeNodeLocationDialog(
             snapshot = dialogSnapshot,
-            kind = dialogKind,
-            initialThemeId = addParent,
-            onDismiss = { addKind = null; addParent = null },
+            initialParent = pending.parent,
+            onDismiss = { chooseLocation = false },
+            onApply = { parent ->
+                chooseLocation = false
+                newNode(pending.kind, parent)
+            },
         )
     }
     if (showDocEditor && dialogSnapshot != null) {
@@ -303,14 +382,6 @@ private fun TreePlanSidebar(
     onSelect: (TreePlanId) -> Unit,
 ) {
     val t = LocalTrellisTokens.current
-    val active = runtime.treePlanAll.filter { !it.plan.isArchived }
-    val archived = runtime.treePlanAll.filter { it.plan.isArchived }
-    val archivedVisible = showArchived || archived.any { it.plan.id == runtime.treePlanFocusId }
-    fun matches(s: TreePlanSummary): Boolean =
-        search.isBlank() ||
-            s.plan.title.contains(search, ignoreCase = true) ||
-            s.plan.goal.contains(search, ignoreCase = true)
-
     ListSidebar(
         modifier = Modifier
             .padding(start = 28.dp, top = 12.dp, bottom = 12.dp)
@@ -359,41 +430,98 @@ private fun TreePlanSidebar(
         }
         Spacer(Modifier.height(t.space.s))
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            item {
-                TreeSidebarLabel("进行中 · " + active.size)
-            }
-            val filteredActive = active.filter(::matches)
-            if (filteredActive.isEmpty()) {
-                item { TreeSidebarEmpty(if (active.isEmpty()) "还没有计划" else "没有匹配的计划") }
-            } else {
-                items(filteredActive, key = { it.plan.id.value }) { summary ->
-                    TreePlanSidebarRow(
-                        summary = summary,
-                        planColor = runtime.focusPlanColor(summary.plan.id.value),
-                        selected = summary.plan.id == runtime.treePlanFocusId,
-                        onClick = { onSelect(summary.plan.id) },
-                    )
-                }
-            }
-            if (archived.isNotEmpty()) {
-                item {
-                    TreeSidebarLabel(
-                        text = "已归档 · " + archived.size,
-                        onClick = onToggleArchived,
-                    )
-                }
-                if (archivedVisible) {
-                    items(archived.filter(::matches), key = { it.plan.id.value }) { summary ->
-                        TreePlanSidebarRow(
-                            summary = summary,
-                            planColor = runtime.focusPlanColor(summary.plan.id.value),
-                            selected = summary.plan.id == runtime.treePlanFocusId,
-                            onClick = { onSelect(summary.plan.id) },
-                        )
-                    }
-                }
-            }
+            treePlanPickerRows(runtime, search, showArchived, onToggleArchived, onSelect)
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TreePlanPickerSheet(runtime: AppRuntime, onDismiss: () -> Unit, onSelect: (TreePlanId) -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(topStart = tokens.radius.overlay, topEnd = tokens.radius.overlay),
+    ) {
+        TreePlanPickerContent(runtime, onSelect)
+    }
+}
+
+@Composable
+internal fun TreePlanPickerContent(runtime: AppRuntime, onSelect: (TreePlanId) -> Unit) {
+    var search by remember { mutableStateOf("") }
+    var showArchived by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().padding(start = Gap.xl, end = Gap.xl, bottom = Gap.xl),
+        verticalArrangement = Arrangement.spacedBy(Gap.m),
+    ) {
+        SheetHeading("切换计划")
+        PhoneField(search, { search = it }, placeholder = "搜索计划")
+        LazyColumn(
+            Modifier.fillMaxWidth().heightIn(max = 420.dp),
+            verticalArrangement = Arrangement.spacedBy(Gap.xs),
+        ) {
+            treePlanPickerRows(
+                runtime, search, showArchived, { showArchived = !showArchived }, onSelect, rowHeight = 52.dp,
+            )
+        }
+    }
+}
+
+private fun LazyListScope.treePlanPickerRows(
+    runtime: AppRuntime,
+    search: String,
+    showArchived: Boolean,
+    onToggleArchived: () -> Unit,
+    onSelect: (TreePlanId) -> Unit,
+    rowHeight: Dp = 0.dp,
+) {
+    val query = search.trim()
+    val all = runtime.treePlanAll
+    val matched = all.filter {
+        query.isEmpty() || it.plan.title.contains(query, ignoreCase = true) || it.plan.goal.contains(query, ignoreCase = true)
+    }
+    val active = matched.filterNot { it.plan.isArchived }
+    val archived = matched.filter { it.plan.isArchived }
+    val archivedVisible = query.isNotEmpty() || showArchived || archived.any { it.plan.id == runtime.treePlanFocusId }
+
+    if (matched.isEmpty()) {
+        item { TreeSidebarEmpty(if (all.isEmpty()) "还没有计划" else "没有匹配的计划") }
+    }
+    if (active.isNotEmpty()) {
+        item { TreeSidebarLabel("进行中 · " + active.size) }
+        treePlanRows(active, runtime, rowHeight, onSelect)
+    }
+    if (archived.isNotEmpty()) {
+        item {
+            TreeSidebarLabel(
+                text = (if (archivedVisible) "⌄  " else "›  ") + "已归档 · " + archived.size,
+                onClick = onToggleArchived.takeIf {
+                    query.isEmpty() && archived.none { entry -> entry.plan.id == runtime.treePlanFocusId }
+                },
+            )
+        }
+        if (archivedVisible) treePlanRows(archived, runtime, rowHeight, onSelect)
+    }
+}
+
+private fun LazyListScope.treePlanRows(
+    plans: List<TreePlanSummary>,
+    runtime: AppRuntime,
+    rowHeight: Dp,
+    onSelect: (TreePlanId) -> Unit,
+) {
+    items(plans, key = { it.plan.id.value }) { summary ->
+        TreePlanSidebarRow(
+            summary = summary,
+            planColor = runtime.focusPlanColor(summary.plan.id.value),
+            selected = summary.plan.id == runtime.treePlanFocusId,
+            minHeight = rowHeight,
+            onClick = { onSelect(summary.plan.id) },
+        )
     }
 }
 
@@ -428,6 +556,7 @@ private fun TreePlanSidebarRow(
     summary: TreePlanSummary,
     planColor: androidx.compose.ui.graphics.Color,
     selected: Boolean,
+    minHeight: Dp,
     onClick: () -> Unit,
 ) {
     val t = LocalTrellisTokens.current
@@ -436,6 +565,8 @@ private fun TreePlanSidebarRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = minHeight)
+            .semantics { this.selected = selected }
             .clip(shape)
             .background(if (selected) t.colors.accentSoft.copy(alpha = 0.5f) else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(onClick = onClick)
@@ -496,6 +627,11 @@ private fun TreePlanMain(
     onArchive: (Boolean) -> Unit,
     onAddTheme: () -> Unit,
     onAddAction: () -> Unit,
+    onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
+    collapsed: Set<String>,
+    onToggleCollapse: (String) -> Unit,
+    draft: TreeNodeDraft?,
+    editor: @Composable (Int) -> Unit,
     onEditDoc: () -> Unit,
     onAddMilestone: () -> Unit,
     onAddWorkLog: () -> Unit,
@@ -508,10 +644,18 @@ private fun TreePlanMain(
 ) {
     val t = LocalTrellisTokens.current
     val plan = snapshot.plan
-    var collapsed by remember(plan.id) { mutableStateOf<Set<String>>(emptySet()) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(plan.id, draft?.kind, draft?.parent) {
+        if (draft != null && listState.layoutInfo.visibleItemsInfo.none { it.key == "topics" }) {
+            val topicsIndex = 2 + (if (plan.isArchived) 1 else 0) +
+                (if (runtime.treePlanMessage != null) 1 else 0) + (if (compactTimer) 2 else 0)
+            listState.scrollToItem(topicsIndex)
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxHeight(),
+        state = listState,
         contentPadding = PaddingValues(start = horizontalPadding, end = horizontalPadding, top = t.space.l, bottom = t.space.xl),
         verticalArrangement = Arrangement.spacedBy(t.space.l),
     ) {
@@ -554,7 +698,7 @@ private fun TreePlanMain(
                 )
             }
         }
-        item {
+        item(key = "topics") {
             TreeTopicsCard(
                 runtime = runtime,
                 snapshot = snapshot,
@@ -562,13 +706,14 @@ private fun TreePlanMain(
                 selected = selected,
                 runningRef = runningRef,
                 collapsed = collapsed,
-                onToggleCollapse = { id ->
-                    collapsed = if (id in collapsed) collapsed - id else collapsed + id
-                },
+                onToggleCollapse = onToggleCollapse,
                 onSelect = onSelect,
                 onStartTimer = onStartTimer,
                 onAddTheme = onAddTheme,
                 onAddAction = onAddAction,
+                onAddUnder = onAddUnder,
+                draft = draft,
+                editor = editor,
             )
         }
         item {
@@ -801,6 +946,9 @@ private fun TreeTopicsCard(
     onStartTimer: (PlanNodeRef, String) -> Unit,
     onAddTheme: () -> Unit,
     onAddAction: () -> Unit,
+    onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
+    draft: TreeNodeDraft?,
+    editor: @Composable (Int) -> Unit,
 ) {
     val t = LocalTrellisTokens.current
     val plan = snapshot.plan
@@ -831,6 +979,7 @@ private fun TreeTopicsCard(
                 running = runningRef?.kind == PlanNodeKind.PLAN,
                 onClick = { onSelect(PlanNodeRef(PlanNodeKind.PLAN, plan.id.value)) },
                 onTimer = { onStartTimer(PlanNodeRef(PlanNodeKind.PLAN, plan.id.value), plan.title) },
+                onAdd = if (plan.isArchived) null else { kind -> onAddUnder(kind, null) },
             )
             val themesByParent = snapshot.themes.groupBy { it.parentId?.value }
             val actionsByParent = snapshot.actions.groupBy { it.themeId?.value }
@@ -848,12 +997,27 @@ private fun TreeTopicsCard(
                     onToggleCollapse = onToggleCollapse,
                     onSelect = onSelect,
                     onStartTimer = onStartTimer,
+                    onAddUnder = onAddUnder,
+                    draft = draft,
+                    editor = editor,
                     onToggleAction = { action ->
                         scope.launch { runtime.setTreeActionDone(action.id, !action.done) }
                     },
                 )
             }
-            if (snapshot.themes.isEmpty()) {
+            if (draft?.kind == TreePlanAddKind.Theme && draft.parent == null) editor(0)
+            actionsByParent[null].orEmpty().forEach { action ->
+                val ref = PlanNodeRef(PlanNodeKind.ACTION, action.id.value)
+                TreeActionRow(
+                    action = action, depth = 0, stats = stats, selected = selected,
+                    running = runningRef == ref, archived = plan.isArchived,
+                    onClick = { onSelect(ref) },
+                    onToggle = { scope.launch { runtime.setTreeActionDone(action.id, !action.done) } },
+                    onStartTimer = { onStartTimer(ref, action.title) },
+                )
+            }
+            if (draft?.kind == TreePlanAddKind.Action && draft.parent == null) editor(0)
+            if (snapshot.themes.isEmpty() && snapshot.actions.isEmpty() && draft == null) {
                 Text(
                     "还没有主题。空计划也可以直接开始——在计划根上计时，需要组织内容时再慢慢加。",
                     style = t.type.meta,
@@ -874,6 +1038,7 @@ private fun TreeRootRow(
     running: Boolean,
     onClick: () -> Unit,
     onTimer: () -> Unit,
+    onAdd: ((TreePlanAddKind) -> Unit)?,
 ) {
     val t = LocalTrellisTokens.current
     Row(
@@ -918,6 +1083,7 @@ private fun TreeRootRow(
         }
         Spacer(Modifier.width(t.space.s))
         TreeTimerButton(running = running, onClick = onTimer)
+        if (onAdd != null) TreeBranchAddMenu(onAdd)
     }
 }
 
@@ -936,13 +1102,16 @@ private fun TreeThemeBranch(
     onSelect: (PlanNodeRef) -> Unit,
     onStartTimer: (PlanNodeRef, String) -> Unit,
     onToggleAction: (TreeAction) -> Unit,
+    onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
+    draft: TreeNodeDraft?,
+    editor: @Composable (Int) -> Unit,
 ) {
     val t = LocalTrellisTokens.current
     val id = theme.id.value
     val expanded = id !in collapsed
     val kids = themesByParent[id].orEmpty()
     val acts = actionsByParent[id].orEmpty()
-    val hasKids = kids.isNotEmpty() || acts.isNotEmpty()
+    val hasKids = kids.isNotEmpty() || acts.isNotEmpty() || draft?.parent == theme.id
     val selectedRow = selected?.kind == PlanNodeKind.THEME && selected.id == id
     val runningRow = runningRef?.kind == PlanNodeKind.THEME && runningRef.id == id
     Row(
@@ -995,6 +1164,7 @@ private fun TreeThemeBranch(
             running = runningRow,
             onClick = { onStartTimer(PlanNodeRef(PlanNodeKind.THEME, id), theme.title) },
         )
+        if (!archived) TreeBranchAddMenu { kind -> onAddUnder(kind, theme.id) }
     }
     if (expanded) {
         kids.forEach { child ->
@@ -1012,29 +1182,27 @@ private fun TreeThemeBranch(
                 onSelect = onSelect,
                 onStartTimer = onStartTimer,
                 onToggleAction = onToggleAction,
+                onAddUnder = onAddUnder,
+                draft = draft,
+                editor = editor,
             )
         }
-        if (acts.isNotEmpty()) {
-            Text(
-                "行动 · 待办 · 可勾完成；不影响计划",
-                style = t.type.caption,
-                color = t.colors.ink3,
-                modifier = Modifier.padding(start = t.space.xs + (depth * 18 + 26).dp, top = t.space.xs, bottom = 1.dp),
+        if (draft?.kind == TreePlanAddKind.Theme && draft.parent == theme.id) editor(depth + 1)
+        acts.forEach { action ->
+            val ref = PlanNodeRef(PlanNodeKind.ACTION, action.id.value)
+            TreeActionRow(
+                action = action,
+                depth = depth + 1,
+                stats = stats,
+                selected = selected,
+                running = runningRef == ref,
+                archived = archived,
+                onClick = { onSelect(ref) },
+                onToggle = { onToggleAction(action) },
+                onStartTimer = { onStartTimer(ref, action.title) },
             )
-            acts.forEach { action ->
-                TreeActionRow(
-                    action = action,
-                    depth = depth + 1,
-                    stats = stats,
-                    selected = selected,
-                    running = runningRef?.kind == PlanNodeKind.ACTION && runningRef.id == action.id.value,
-                    archived = archived,
-                    onClick = { onSelect(PlanNodeRef(PlanNodeKind.ACTION, action.id.value)) },
-                    onToggle = { onToggleAction(action) },
-                    onStartTimer = { onStartTimer(PlanNodeRef(PlanNodeKind.ACTION, action.id.value), action.title) },
-                )
-            }
         }
+        if (draft?.kind == TreePlanAddKind.Action && draft.parent == theme.id) editor(depth + 1)
     }
 }
 

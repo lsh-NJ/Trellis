@@ -1,7 +1,10 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +26,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,11 +39,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trellis.domain.plan.tree.PlanNodeKind
 import dev.trellis.domain.plan.tree.PlanNodeRef
@@ -288,160 +302,202 @@ private fun treeLogDateLabel(ms: Long): String {
     return date.monthValue.toString() + "月" + date.dayOfMonth + "日"
 }
 
-@Composable
-internal fun TreePlanNodeDialog(
-    runtime: AppRuntime,
-    snapshot: TreePlanSnapshot,
-    kind: TreePlanAddKind,
-    initialThemeId: TreeThemeId? = null,
-    onDismiss: () -> Unit,
-) {
-    val tokens = LocalTrellisTokens.current
-    var title by remember { mutableStateOf("") }
-    var currentThemeId by remember { mutableStateOf(initialThemeId) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val themesByParent = snapshot.themes.groupBy { it.parentId }
-    val children = themesByParent[currentThemeId].orEmpty()
-    val path = treeThemePath(currentThemeId, snapshot.themes)
-    val location = if (path.isEmpty()) {
-        "计划根"
-    } else {
-        "计划根 / " + path.joinToString(" / ") { it.title }
-    }
-    val noun = if (kind == TreePlanAddKind.Theme) "主题" else "行动"
+internal data class TreeNodeDraft(
+    val kind: TreePlanAddKind,
+    val parent: TreeThemeId?,
+    val title: String = "",
+    val error: String? = null,
+)
 
+internal fun treeCreationParent(selected: PlanNodeRef?, snapshot: TreePlanSnapshot): TreeThemeId? =
+    when (selected?.kind) {
+        PlanNodeKind.THEME -> snapshot.themes.firstOrNull { it.id.value == selected.id }?.id
+        PlanNodeKind.ACTION -> snapshot.actions.firstOrNull { it.id.value == selected.id }?.themeId
+        else -> null
+    }
+
+@Composable
+internal fun TreeBranchAddMenu(onAdd: (TreePlanAddKind) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TrellisButton(
+            label = "＋",
+            modifier = Modifier.semantics { contentDescription = "在此处新建" },
+            onClick = { open = true },
+            kind = TrellisButtonKind.Ghost,
+            height = 32.dp,
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("新建子主题") },
+                onClick = { open = false; onAdd(TreePlanAddKind.Theme) },
+            )
+            DropdownMenuItem(
+                text = { Text("新建行动") },
+                onClick = { open = false; onAdd(TreePlanAddKind.Action) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun TreeNodeInlineEditor(
+    draft: TreeNodeDraft,
+    depth: Int,
+    saving: Boolean,
+    onTitle: (String) -> Unit,
+    onLocation: () -> Unit,
+    onSave: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val focus = remember { FocusRequester() }
+    val reveal = remember { BringIntoViewRequester() }
+    LaunchedEffect(draft.kind, draft.parent) {
+        focus.requestFocus()
+        reveal.bringIntoView()
+    }
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(start = (depth.coerceAtMost(5) * 18).dp, top = t.space.xs, bottom = t.space.xs)
+            .bringIntoViewRequester(reveal),
+        verticalArrangement = Arrangement.spacedBy(t.space.xs),
+    ) {
+        ChromeTextField(
+            value = draft.title,
+            onValueChange = onTitle,
+            placeholder = if (draft.kind == TreePlanAddKind.Theme) "新主题名称" else "新行动名称",
+            enabled = !saving,
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { event ->
+                if (saving || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Enter -> { onSave(); true }
+                    Key.Escape -> { onCancel(); true }
+                    else -> false
+                }
+            },
+        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ChromeTextLink("更改位置", onLocation, enabled = !saving)
+            Spacer(Modifier.weight(1f))
+            ChromeTextLink("取消", onCancel, enabled = !saving)
+            TrellisButton(
+                label = if (saving) "创建中…" else "创建",
+                onClick = onSave,
+                enabled = draft.title.isNotBlank() && !saving,
+                kind = TrellisButtonKind.Primary,
+                height = 32.dp,
+            )
+        }
+        draft.error?.let { Text(it, style = t.type.meta, color = t.colors.danger) }
+    }
+}
+
+@Composable
+internal fun TreeNodeLocationDialog(
+    snapshot: TreePlanSnapshot,
+    initialParent: TreeThemeId?,
+    onDismiss: () -> Unit,
+    onApply: (TreeThemeId?) -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val path = remember(snapshot.themes, initialParent) { treeThemePath(initialParent, snapshot.themes) }
+    var expanded by remember { mutableStateOf(path.map { it.id }.toSet()) }
+    var selected by remember { mutableStateOf(initialParent) }
+    val children = remember(snapshot.themes) { snapshot.themes.groupBy { it.parentId } }
+    val selectedPath = treeThemePath(selected, snapshot.themes)
     AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        containerColor = tokens.colors.surfaceRaised,
-        shape = RoundedCornerShape(tokens.radius.overlay),
-        title = {
-            Text("新建" + noun, style = tokens.type.title, color = tokens.colors.ink)
-        },
+        onDismissRequest = onDismiss,
+        containerColor = t.colors.surfaceRaised,
+        title = { Text("选择创建位置", style = t.type.title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
+            Column(verticalArrangement = Arrangement.spacedBy(t.space.s)) {
                 Text(
-                    if (kind == TreePlanAddKind.Theme) {
-                        "主题像文件夹，可以继续嵌套，也可以放行动。"
-                    } else {
-                        "行动是叶子，可勾完成；完成不会改变主题或计划的状态。"
-                    },
-                    style = tokens.type.meta,
-                    color = tokens.colors.ink3,
+                    (listOf(snapshot.plan.title) + selectedPath.map { it.title }).joinToString(" / "),
+                    style = t.type.meta,
+                    color = t.colors.ink2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                ChromeTextField(
-                    value = title,
-                    onValueChange = { title = it; error = null },
-                    placeholder = noun + "名称",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    "位置：" + location,
-                    style = tokens.type.meta,
-                    color = tokens.colors.ink2,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
-                ) {
-                    Text(
-                        "计划根",
-                        style = tokens.type.meta,
-                        color = tokens.colors.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(tokens.radius.pill))
-                            .clickable { currentThemeId = null }
-                            .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
+                Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    TreeLocationRow(snapshot.plan.title, 0, selected == null, onSelect = { selected = null })
+                    TreeLocationBranches(
+                        parent = null, depth = 1, children = children, selected = selected, expanded = expanded,
+                        onSelect = { selected = it },
+                        onExpand = { id -> expanded = if (id in expanded) expanded - id else expanded + id },
                     )
-                    if (currentThemeId != null) {
-                        Text(
-                            "返回上一级",
-                            style = tokens.type.meta,
-                            color = tokens.colors.accent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(tokens.radius.pill))
-                                .clickable { currentThemeId = path.dropLast(1).lastOrNull()?.id }
-                                .padding(horizontal = tokens.space.s, vertical = tokens.space.xs),
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 160.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(tokens.space.xs),
-                ) {
-                    if (children.isEmpty()) {
-                        Text(
-                            "当前层级没有子主题；可以直接建在这里。",
-                            style = tokens.type.meta,
-                            color = tokens.colors.ink3,
-                            modifier = Modifier.padding(horizontal = tokens.space.s),
-                        )
-                    } else {
-                        children.forEach { child ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(tokens.radius.control))
-                                    .clickable { currentThemeId = child.id }
-                                    .padding(horizontal = tokens.space.s, vertical = tokens.space.s),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(child.title, style = tokens.type.control, color = tokens.colors.ink, modifier = Modifier.weight(1f))
-                                Text("进入 ›", style = tokens.type.meta, color = tokens.colors.ink3)
-                            }
-                        }
-                    }
-                }
-                error?.let {
-                    Text(it, style = tokens.type.meta, color = tokens.colors.danger)
                 }
             }
         },
         confirmButton = {
-            TrellisButton(
-                label = if (saving) "创建中…" else "创建",
-                onClick = {
-                    if (saving) return@TrellisButton
-                    saving = true
-                    scope.launch {
-                        val id = when (kind) {
-                            TreePlanAddKind.Theme -> runtime.createTreeTheme(
-                                planId = snapshot.plan.id,
-                                parentThemeId = currentThemeId,
-                                title = title,
-                            )
-                            TreePlanAddKind.Action -> runtime.createTreeAction(
-                                planId = snapshot.plan.id,
-                                themeId = currentThemeId,
-                                title = title,
-                            )
-                        }
-                        saving = false
-                        if (id != null) onDismiss() else error = runtime.treePlanMessage ?: ("新建" + noun + "失败")
-                    }
-                },
-                kind = TrellisButtonKind.Primary,
-                enabled = title.trim().isNotEmpty() && !saving,
-                height = 32.dp,
-            )
+            TrellisButton("使用此位置", { onApply(selected) }, kind = TrellisButtonKind.Primary, height = 32.dp)
         },
         dismissButton = {
-            TrellisButton(
-                label = "取消",
-                onClick = { if (!saving) onDismiss() },
-                kind = TrellisButtonKind.Ghost,
-                enabled = !saving,
-                height = 32.dp,
-            )
+            TrellisButton("取消", onDismiss, kind = TrellisButtonKind.Ghost, height = 32.dp)
         },
     )
 }
 
-private fun treeThemePath(themeId: TreeThemeId?, themes: List<TreeTheme>): List<TreeTheme> {
+@Composable
+private fun TreeLocationBranches(
+    parent: TreeThemeId?,
+    depth: Int,
+    children: Map<TreeThemeId?, List<TreeTheme>>,
+    selected: TreeThemeId?,
+    expanded: Set<TreeThemeId>,
+    onSelect: (TreeThemeId) -> Unit,
+    onExpand: (TreeThemeId) -> Unit,
+) {
+    children[parent].orEmpty().forEach { theme ->
+        val open = theme.id in expanded
+        TreeLocationRow(
+            title = theme.title,
+            depth = depth,
+            selected = selected == theme.id,
+            expanded = open,
+            onSelect = { onSelect(theme.id) },
+            onToggle = if (children[theme.id].isNullOrEmpty()) null else { { onExpand(theme.id) } },
+        )
+        if (open) TreeLocationBranches(theme.id, depth + 1, children, selected, expanded, onSelect, onExpand)
+    }
+}
+
+@Composable
+private fun TreeLocationRow(
+    title: String,
+    depth: Int,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    expanded: Boolean = false,
+    onToggle: (() -> Unit)? = null,
+) {
+    val t = LocalTrellisTokens.current
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(t.radius.small))
+            .then(if (selected) Modifier.background(t.colors.accentSoft) else Modifier)
+            .clickable(onClick = onSelect)
+            .padding(start = (depth.coerceAtMost(5) * 16).dp, end = t.space.s, top = 3.dp, bottom = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onToggle == null) Spacer(Modifier.width(38.dp)) else {
+            TrellisButton(
+                label = if (expanded) "⌄" else "›",
+                modifier = Modifier.semantics {
+                    contentDescription = (if (expanded) "折叠 " else "展开 ") + title
+                },
+                onClick = onToggle,
+                kind = TrellisButtonKind.Ghost,
+                height = 32.dp,
+            )
+        }
+        Text(title, style = t.type.control, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (selected) Text("✓", style = t.type.control, color = t.colors.accent)
+    }
+}
+
+internal fun treeThemePath(themeId: TreeThemeId?, themes: List<TreeTheme>): List<TreeTheme> {
     val result = mutableListOf<TreeTheme>()
     var cursor = themeId
     val guard = mutableSetOf<String>()

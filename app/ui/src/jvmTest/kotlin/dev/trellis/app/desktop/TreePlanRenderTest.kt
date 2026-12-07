@@ -1,15 +1,27 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
+import dev.trellis.app.mobile.PhoneTheme
 import dev.trellis.domain.plan.tree.PlanNodeKind
 import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeWorkSource
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 
@@ -30,6 +42,7 @@ class TreePlanRenderTest {
         height: Int = 1800,
         width: Int = 2880,
         dark: Boolean = false,
+        content: @Composable () -> Unit = { AppScreen(runtime) },
     ): ByteArray {
         val scene = ImageComposeScene(width = width, height = height, density = Density(2f)) {
             AppTheme(
@@ -39,7 +52,7 @@ class TreePlanRenderTest {
                 chrome = runtime.chromeStyle(),
                 extra = runtime.extraColors(false),
             ) {
-                AppScreen(runtime)
+                content()
             }
         }
         try {
@@ -52,6 +65,82 @@ class TreePlanRenderTest {
             return bytes
         } finally {
             scene.close()
+        }
+    }
+
+    @Test
+    fun rendersSingleSurfacePlanPickerAtPhoneWidth(): Unit = runBlocking {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            runtime.createTreePlan("ACM")
+            runtime.createTreePlan("AI 应用")
+            render(runtime, "build/ui-shot-plan-picker-phone.png", height = 570, width = 720) {
+                PhoneTheme(runtime) {
+                    Box(Modifier.background(MaterialTheme.colorScheme.background)) {
+                        TreePlanPickerContent(runtime, onSelect = {})
+                    }
+                }
+            }
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun creationUsesSelectedThemeOrActionParent() = runBlocking {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = requireNotNull(runtime.createTreePlan("算法"))
+            val theme = requireNotNull(runtime.createTreeTheme(planId, null, "图论"))
+            val nested = requireNotNull(runtime.createTreeTheme(planId, theme, "遍历"))
+            val action = requireNotNull(runtime.createTreeAction(planId, nested, "手写 BFS"))
+            val rootAction = requireNotNull(runtime.createTreeAction(planId, null, "复盘"))
+            val snapshot = requireNotNull(runtime.treePlanSnapshot)
+
+            assertNull(treeCreationParent(PlanNodeRef(PlanNodeKind.PLAN, planId.value), snapshot))
+            assertNull(treeCreationParent(PlanNodeRef(PlanNodeKind.ACTION, rootAction.value), snapshot))
+            assertEquals(theme, treeCreationParent(PlanNodeRef(PlanNodeKind.THEME, theme.value), snapshot))
+            assertEquals(nested, treeCreationParent(PlanNodeRef(PlanNodeKind.ACTION, action.value), snapshot))
+            assertEquals(listOf(theme, nested), treeThemePath(nested, snapshot.themes).map { it.id })
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun inlineCreateReceivesEnterAndEscapeAtPhoneWidth() = runBlocking {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        var saves = 0
+        var cancels = 0
+        val scene = ImageComposeScene(width = 640, height = 350, density = Density(2f)) {
+            AppTheme(
+                prefs = runtime.uiPrefs,
+                themeScheme = runtime.themeScheme(false),
+                dark = false,
+                chrome = runtime.chromeStyle(),
+                extra = runtime.extraColors(false),
+            ) {
+                TreeNodeInlineEditor(
+                    draft = TreeNodeDraft(TreePlanAddKind.Action, null, "手写 BFS"),
+                    depth = 5,
+                    saving = false,
+                    onTitle = {},
+                    onLocation = {},
+                    onSave = { saves++ },
+                    onCancel = { cancels++ },
+                )
+            }
+        }
+        try {
+            repeat(4) { scene.render() }
+            scene.sendKeyEvent(KeyEvent(key = Key.Enter, type = KeyEventType.KeyDown))
+            scene.sendKeyEvent(KeyEvent(key = Key.Escape, type = KeyEventType.KeyDown))
+            assertEquals(1, saves)
+            assertEquals(1, cancels)
+        } finally {
+            scene.close()
+            runtime.shutdown()
         }
     }
 
