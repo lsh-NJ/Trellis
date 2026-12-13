@@ -67,8 +67,8 @@ class ShadowContractTest {
         assertTrue(dark.colors.shadowContact.red < 0.05f && dark.colors.shadowContact.green < 0.05f, "深色影必须是纯黑")
         assertTrue(dark.colors.shadowContact.alpha >= 0.25f, "深色接触影要更重才能切开")
         // 浅色下顶部高光是白；深色下只留一丝，不能当描边用。
-        assertTrue(light.colors.shadowContactRim.alpha > 0.35f)
-        assertTrue(dark.colors.shadowContactRim.alpha <= 0.10f)
+        assertTrue(light.colors.shadowContactHighlight.alpha > 0.35f)
+        assertTrue(dark.colors.shadowContactHighlight.alpha <= 0.16f)
     }
 
     @Test
@@ -77,7 +77,7 @@ class ShadowContractTest {
         assertTrue("trellisButtonSurface(" in chrome, "Chrome 按钮和动作片应共用按钮表面")
         val kit = source("TrellisKit.kt")
         val surface = kit.substringAfter("internal fun Modifier.trellisButtonSurface(").substringBefore("@Composable")
-        assertTrue("if (enabled && raised) Modifier.trellisContact(CircleShape)" in surface, "只有可用的立体按钮绘制接触影")
+        assertTrue("if (enabled && raised) Modifier.trellisContact(" in surface, "只有可用的立体按钮绘制接触影")
         // 卡片分组函数体里不许出现影的调用（这里用入口片段做粗断言，防止有人顺手加环境影）。
         val cardGroup = kit.substringAfter("internal fun TrellisCardGroup(").substringBefore("@Composable")
         assertTrue(

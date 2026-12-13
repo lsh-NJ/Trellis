@@ -148,7 +148,7 @@
 
 ### 8.1 已定视觉决定
 
-- **影只恢复「接触影」**（B 档）：可点控件挂 `0 1.5px 2.5px · 墨 6% + 顶部 2dp 软高光`；内容块**不加环境影**，卡片继续靠色阶分家；浮层保留 `0 12px 32px · 16% + 0 2px 6px · 8%`。规范见 `docs/design/refactor/components.md` §6，契约见 `ShadowContractTest`。
+- **影只恢复「接触影」**（B 档）：可点控件挂 `0 1.5px 2.5px · 墨 6% + 曲面边缘反光`；内容块**不加环境影**，卡片继续靠色阶分家；浮层保留 `0 12px 32px · 16% + 0 2px 6px · 8%`。规范见 `docs/design/refactor/components.md` §6，契约见 `ShadowContractTest`。
 - 写入 token：`TokenShadow` / `ShadowSpec`，入口 `Modifier.trellisContact(shape)` / `trellisOverlay(shape)`。
 - 决策样张：`design/refactor/shadow-bench-prototype.png`（A 现状 / B 接触影 / C 环境影 / D 浮层影）；C 档已被否。
 - 0.5px 发丝线本轮未恢复，沿用 v3「去线」。

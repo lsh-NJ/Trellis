@@ -253,7 +253,7 @@ internal fun Modifier.trellisContact(shape: Shape): Modifier {
             shape = shape,
             layers = t.shadow.contact.layers,
         )
-        .trellisTopRim(shape, t.colors.shadowContactRim)
+        .trellisBevelLight(shape, t.colors.shadowContactHighlight)
 }
 
 /**
@@ -281,9 +281,10 @@ internal fun Modifier.trellisOverlay(shape: Shape): Modifier {
         )
 }
 
-/** 顶部 2dp 软高光：替代硬内描边，让控件顶面有一点点「被光扫到」。 */
-private fun Modifier.trellisTopRim(shape: Shape, color: Color): Modifier = drawWithContent {
+/** 只在圆角轮廓的内侧窄边上画反光，沿上沿和两肩渐隐。 */
+private fun Modifier.trellisBevelLight(shape: Shape, color: Color): Modifier = drawWithContent {
     drawContent()
+    if (size.height <= 0f || size.width <= 0f) return@drawWithContent
     val outline = shape.createOutline(size, layoutDirection, this)
     val path = Path().apply {
         when (outline) {
@@ -292,12 +293,15 @@ private fun Modifier.trellisTopRim(shape: Shape, color: Color): Modifier = drawW
             is Outline.Generic -> addPath(outline.path)
         }
     }
+    val light = Brush.verticalGradient(
+        0f to color,
+        0.42f to color.copy(alpha = color.alpha * 0.78f),
+        1f to color.copy(alpha = 0f),
+        endY = size.height * 0.84f,
+    )
     clipPath(path) {
-        drawRect(
-            brush = Brush.verticalGradient(listOf(color, Color.Transparent), 0f, 2.dp.toPx()),
-            topLeft = Offset.Zero,
-            size = Size(size.width, 2.dp.toPx()),
-        )
+        drawPath(path, light, alpha = 0.35f, style = Stroke(width = 3.2.dp.toPx()))
+        drawPath(path, light, alpha = 0.65f, style = Stroke(width = 1.8.dp.toPx()))
     }
 }
 
@@ -675,6 +679,10 @@ internal enum class TrellisButtonKind { Primary, Tonal, Solid, Ghost, Danger }
 internal fun isSingleButtonGlyph(label: String): Boolean =
     label.codePointCount(0, label.length) == 1
 
+/** 在同色卡面上仍可辨识的中性按钮面，随深浅主题取不同的明暗方向。 */
+internal fun secondaryButtonSurface(colors: TokenColors): Color =
+    lerp(colors.surfaceRaised, colors.ink, if (colors.surfaceRaised.luminance() < 0.4f) 0.14f else 0.09f)
+
 @Composable
 internal fun Modifier.trellisButtonSurface(
     fill: Color,
@@ -693,7 +701,7 @@ internal fun Modifier.trellisButtonSurface(
 /**
  * 胶囊按钮：五种层级，全部无描边。
  *
- * 「实心」只给 Primary；Solid 是比底更亮的浅块 + 投影（凸起），Tonal 是淡强调底，
+ * 「实心」只给 Primary；Solid 是带独立色阶与接触影的中性表面（凸起），Tonal 是淡强调底，
  * Ghost 只有文字。按下/悬停只改底色，不改尺寸。
  */
 @Composable
@@ -714,7 +722,7 @@ internal fun TrellisButton(
     val base = when (kind) {
         TrellisButtonKind.Primary -> t.colors.accent
         TrellisButtonKind.Tonal -> t.colors.accent.copy(alpha = 0.14f)
-        TrellisButtonKind.Solid -> t.colors.surfaceRaised
+        TrellisButtonKind.Solid -> secondaryButtonSurface(t.colors)
         TrellisButtonKind.Ghost -> Color.Transparent
         TrellisButtonKind.Danger -> t.colors.danger
     }
@@ -736,7 +744,10 @@ internal fun TrellisButton(
     Box(
         modifier = modifier
             .then(if (singleGlyph) Modifier.size(height) else Modifier.height(height))
-            .trellisButtonSurface(fill, enabled, focused, raised = kind != TrellisButtonKind.Ghost && kind != TrellisButtonKind.Tonal)
+            .trellisButtonSurface(
+                fill, enabled, focused,
+                raised = kind != TrellisButtonKind.Ghost && kind != TrellisButtonKind.Tonal,
+            )
             .clickable(
                 interactionSource = interaction,
                 indication = null,

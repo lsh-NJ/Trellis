@@ -146,10 +146,10 @@ internal fun chromeButtonPaint(
     val background = when {
         filled && pressed -> accent.copy(alpha = 0.82f)
         filled && hovered -> accent.copy(alpha = 0.92f)
-        !filled && pressed -> lerp(tokens.surfaceRaised, tokens.ink, 0.12f)
-        !filled && hovered -> lerp(tokens.surfaceRaised, tokens.ink, 0.06f)
+        !filled && pressed -> lerp(secondaryButtonSurface(tokens), tokens.ink, 0.12f)
+        !filled && hovered -> lerp(secondaryButtonSurface(tokens), tokens.ink, 0.06f)
         filled -> accent
-        else -> tokens.surfaceRaised
+        else -> secondaryButtonSurface(tokens)
     }
     val text = when {
         destructive && filled -> scheme.onError

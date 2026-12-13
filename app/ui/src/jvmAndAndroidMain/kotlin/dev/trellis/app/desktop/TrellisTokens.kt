@@ -188,8 +188,8 @@ internal data class TokenColors(
      * 深色用纯黑——深色底上墨绿会发灰。
      */
     val shadowContact: Color = ink.copy(alpha = 0.06f),
-    /** 接触影顶部 2dp 的软高光，替代一条硬内描边。 */
-    val shadowContactRim: Color = Color.White.copy(alpha = 0.48f),
+    /** 接触影配套的曲面边缘高光。 */
+    val shadowContactHighlight: Color = Color.White.copy(alpha = 0.42f),
     /** 浮层影：对话框、菜单、Toast。 */
     val shadowOverlay: Color = ink.copy(alpha = 0.16f),
     /** 浮层影的近端第二层，让浮层和底之间有一道更实的接触。 */
@@ -425,8 +425,8 @@ private fun tokenColors(
         shadowHighlight = if (dark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.55f),
         // v3.1：接触影比环境影重一点，因为它的作用范围只有控件近旁 2dp。
         shadowContact = if (dark) Color.Black.copy(alpha = 0.35f) else Color(0xFF1E2B36).copy(alpha = 0.06f),
-        // 深色底上不能用白高光当描边（会发灰光），只留一丝。
-        shadowContactRim = if (dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.48f),
+        // 高光沿曲面边缘渐隐，深色下控制峰值。
+        shadowContactHighlight = if (dark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.42f),
         shadowOverlay = if (dark) Color.Black.copy(alpha = 0.55f) else Color(0xFF1E2B36).copy(alpha = 0.16f),
         shadowOverlayNear = if (dark) Color.Black.copy(alpha = 0.30f) else Color(0xFF1E2B36).copy(alpha = 0.08f),
         rule = if (mist) mistRule else rule,
