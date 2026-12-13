@@ -125,10 +125,12 @@ internal class KvPlanService(
     }
 
     override suspend fun save(task: Task): Task = writeLock.withLock {
-        val missingCredits = this.task(task.id)?.creditedFocusSessions.orEmpty() - task.creditedFocusSessions.keys
+        val currentCredits = this.task(task.id)?.creditedFocusSessions.orEmpty()
+        val updatedCredits = task.creditedFocusSessions + currentCredits
         val saved = task.copy(
-            spentMinutes = task.spentMinutes + missingCredits.values.sum(),
-            creditedFocusSessions = task.creditedFocusSessions + missingCredits,
+            spentMinutes = (task.spentMinutes + updatedCredits.values.sum() - task.creditedFocusSessions.values.sum())
+                .coerceAtLeast(0),
+            creditedFocusSessions = updatedCredits,
         )
         write(taskKey(task.id), Task.serializer(), saved)
         saved
@@ -174,6 +176,20 @@ internal class KvPlanService(
 
     override suspend fun logFocusTime(id: TaskId, minutes: Int, focusSessionId: String): Task? =
         appendTime(id, minutes, focusSessionId)
+
+    override suspend fun setFocusTime(id: TaskId, minutes: Int, focusSessionId: String): Task? = writeLock.withLock {
+        require(minutes >= 0)
+        val current = task(id) ?: return@withLock null
+        val previous = current.creditedFocusSessions[focusSessionId] ?: 0
+        if (previous == minutes) return@withLock current
+        val updated = current.copy(
+            spentMinutes = (current.spentMinutes - previous + minutes).coerceAtLeast(0),
+            // A zero credit is a receipt for deletion, so a stale task editor cannot resurrect it.
+            creditedFocusSessions = current.creditedFocusSessions + (focusSessionId to minutes),
+        )
+        write(taskKey(id), Task.serializer(), updated)
+        updated
+    }
 
     private suspend fun appendTime(id: TaskId, minutes: Int, focusSessionId: String?): Task? = writeLock.withLock {
         require(minutes > 0) { "追加的时间必须是正数" }

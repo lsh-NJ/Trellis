@@ -211,86 +211,6 @@ internal fun TreePlanMilestoneDialog(runtime: AppRuntime, planId: TreePlanId, on
     )
 }
 
-@Composable
-internal fun TreePlanWorkDialog(runtime: AppRuntime, planId: TreePlanId, onDismiss: () -> Unit) {
-    val tokens = LocalTrellisTokens.current
-    var minutesText by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        containerColor = tokens.colors.surfaceRaised,
-        shape = RoundedCornerShape(tokens.radius.overlay),
-        title = {
-            Text("补记工作记录", style = tokens.type.title, color = tokens.colors.ink)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
-                Text(
-                    "记到整份计划；只记录投入，不勾行动。",
-                    style = tokens.type.meta,
-                    color = tokens.colors.ink3,
-                )
-                ChromeTextField(
-                    value = minutesText,
-                    onValueChange = { minutesText = it.filter { ch -> ch.isDigit() }; error = null },
-                    placeholder = "分钟数",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                ChromeTextField(
-                    value = note,
-                    onValueChange = { note = it; error = null },
-                    placeholder = "备注（可空）",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                error?.let {
-                    Text(it, style = tokens.type.meta, color = tokens.colors.danger)
-                }
-            }
-        },
-        confirmButton = {
-            TrellisButton(
-                label = if (saving) "记录中…" else "记录",
-                onClick = {
-                    if (saving) return@TrellisButton
-                    val minutes = minutesText.toIntOrNull()
-                    if (minutes == null || minutes <= 0) {
-                        error = "分钟数要大于 0"
-                        return@TrellisButton
-                    }
-                    saving = true
-                    scope.launch {
-                        val ok = runtime.addTreePlanWorkLog(
-                            planId = planId,
-                            node = null,
-                            minutes = minutes,
-                            source = TreeWorkSource.MANUAL,
-                            note = note,
-                        )
-                        saving = false
-                        if (ok) onDismiss() else error = runtime.treePlanMessage ?: "记录失败"
-                    }
-                },
-                kind = TrellisButtonKind.Primary,
-                enabled = minutesText.isNotBlank() && !saving,
-                height = 32.dp,
-            )
-        },
-        dismissButton = {
-            TrellisButton(
-                label = "取消",
-                onClick = { if (!saving) onDismiss() },
-                kind = TrellisButtonKind.Ghost,
-                enabled = !saving,
-                height = 32.dp,
-            )
-        },
-    )
-}
-
 internal fun treeWorkSourceLabel(log: TreeWorkLog): String = when (log.source) {
     TreeWorkSource.TIMER -> "计时"
     TreeWorkSource.MANUAL -> "补记"
@@ -464,13 +384,14 @@ private fun TreeLocationBranches(
 }
 
 @Composable
-private fun TreeLocationRow(
+internal fun TreeLocationRow(
     title: String,
     depth: Int,
     selected: Boolean,
     onSelect: () -> Unit,
     expanded: Boolean = false,
     onToggle: (() -> Unit)? = null,
+    kindLabel: String? = null,
 ) {
     val t = LocalTrellisTokens.current
     Row(
@@ -493,6 +414,7 @@ private fun TreeLocationRow(
             )
         }
         Text(title, style = t.type.control, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        kindLabel?.let { Text(it, Modifier.padding(horizontal = t.space.xs), style = t.type.caption, color = t.colors.ink3) }
         if (selected) Text("✓", style = t.type.control, color = t.colors.accent)
     }
 }

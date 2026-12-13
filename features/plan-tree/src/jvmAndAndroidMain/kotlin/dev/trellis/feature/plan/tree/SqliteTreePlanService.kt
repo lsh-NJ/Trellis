@@ -391,6 +391,48 @@ internal class SqliteTreePlanService(
         log
     }
 
+    override suspend fun workLog(id: TreeWorkLogId): TreeWorkLog? = read { queryWorkLog(it, id) }
+
+    override suspend fun workLogsOverlapping(fromMs: Long, toMs: Long): List<TreeWorkLog> = read { c ->
+        c.prepareStatement(
+            "SELECT * FROM plan_work_log WHERE logged_at > ? AND logged_at - minutes * 60000 < ? ORDER BY logged_at",
+        ).use { ps ->
+            ps.setLong(1, fromMs)
+            ps.setLong(2, toMs)
+            ps.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.toWorkLog()) } }
+        }
+    }
+
+    override suspend fun reviseFocusWorkLog(log: TreeWorkLog) = writeUnit { c ->
+        val existing = queryWorkLog(c, log.id)
+        if (existing != null && existing.planId != log.planId) throw PlanTreeException("记录不属于这个计划")
+        if (queryPlan(c, log.planId) == null) return@writeUnit
+        val node = if (existing != null) existing.node else log.node
+        if (existing == null) node?.let { requireNode(c, log.planId, it) }
+        require(log.minutes > 0)
+        c.prepareStatement(
+            """INSERT OR REPLACE INTO plan_work_log(id, plan_id, target_kind, target_id, minutes, logged_at, source, note)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        ).use { ps ->
+            ps.setString(1, log.id.value)
+            ps.setString(2, log.planId.value)
+            ps.setString(3, node?.kind?.name)
+            ps.setString(4, node?.id)
+            ps.setInt(5, log.minutes)
+            ps.setLong(6, log.loggedAt)
+            ps.setString(7, (existing?.source ?: log.source).name)
+            ps.setString(8, cleanNote(log.note))
+            ps.executeUpdate()
+        }
+    }
+
+    override suspend fun removeFocusWorkLog(workLogId: TreeWorkLogId) = writeUnit { c ->
+        c.prepareStatement("DELETE FROM plan_work_log WHERE id = ?").use { ps ->
+            ps.setString(1, workLogId.value)
+            ps.executeUpdate()
+        }
+    }
+
     override suspend fun deleteWorkLog(workLogId: TreeWorkLogId) = writeUnit { c ->
         val log = queryWorkLog(c, workLogId) ?: throw PlanTreeException("工作记录不存在")
         requirePlan(c, log.planId)

@@ -191,7 +191,8 @@ fun PhoneApp(
                     runtime.closePlanDocs()
                     runtime.currentTab = TAB_KNOWLEDGE
                 }
-                PhoneSubPage.Activity,
+                PhoneSubPage.Activity -> runtime.currentTab =
+                    if (tab == PhoneTab.Plan.ordinal) TAB_PLAN else TAB_SETTINGS
                 PhoneSubPage.Plugins,
                 PhoneSubPage.Diagnostics,
                 -> runtime.currentTab = TAB_SETTINGS
@@ -274,10 +275,13 @@ fun PhoneApp(
                 }
                 // 活动：openActivityDay 写 pendingActivityDay；普通 open_tab("活动") 只写 currentTab。
                 target == TAB_ACTIVITY || runtime.pendingActivityDay != null -> {
-                    if (sub != PhoneSubPage.Activity && sub != null) closeSubPage()
+                    if (sub != PhoneSubPage.Activity) {
+                        val fromPlan = runtime.pendingActivityDay != null && tab == PhoneTab.Plan.ordinal
+                        if (sub != null) closeSubPage()
+                        if (!fromPlan) tab = PhoneTab.Me.ordinal
+                        sub = PhoneSubPage.Activity
+                    }
                     runtime.currentTab = TAB_ACTIVITY
-                    tab = PhoneTab.Me.ordinal
-                    sub = PhoneSubPage.Activity
                 }
                 target == TAB_PLUGINS -> {
                     if (sub != PhoneSubPage.Plugins && sub != null) closeSubPage()

@@ -31,6 +31,9 @@ data class FocusSession(
     val status: String = "open",
     val startedAt: Long = intervals.first().fromMs,
     val timer: FocusTimerCheckpoint? = null,
+    val note: String = "",
+    val workLogId: String? = null,
+    val creditTask: Boolean = false,
 )
 
 class FocusSessionStore(private val database: File, private val legacyDatabase: File) : AutoCloseable {
@@ -44,7 +47,8 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
         if (owner == null) owner = checkNotNull(tryOwn()) { "已有另一个 Trellis 实例在记录专注" }
         try {
             access { db -> transaction(db) { writeSession(db, session) } }
-            activeId = session.id.takeIf { session.status == "open" }
+            if (session.status == "open") activeId = session.id
+            else if (activeId == session.id) activeId = null
         } finally {
             if (activeId == null) close()
         }
@@ -56,7 +60,7 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
         try {
             access { db ->
                 transaction(db) {
-                    for (table in listOf("focus_timer", "focus_interval", "focus_session")) {
+                    for (table in listOf("focus_timer", "focus_record_detail", "focus_interval", "focus_session")) {
                         val key = if (table == "focus_session") "id" else "session_id"
                         db.prepareStatement("DELETE FROM $table WHERE $key = ?").use {
                             it.setString(1, id)
@@ -141,30 +145,56 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
     @Synchronized
     fun sessions(fromMs: Long, toMs: Long): List<FocusSession> = access { db ->
         db.prepareStatement(
-            """SELECT s.*, i.started_at AS interval_from, i.ended_at AS interval_to
-               FROM focus_session s JOIN focus_interval i ON i.session_id = s.id
-               WHERE s.status != 'open' AND i.started_at < ? AND i.ended_at > ?
+            """$recordQuery WHERE s.status IN ('closed', 'recovered')
+               AND EXISTS (SELECT 1 FROM focus_interval hit WHERE hit.session_id = s.id
+                   AND hit.started_at < ? AND hit.ended_at > ? AND hit.ended_at > hit.started_at)
                ORDER BY s.started_at, s.id, i.ordinal""",
         ).use { query ->
             query.setLong(1, toMs)
             query.setLong(2, fromMs)
-            query.executeQuery().use { rows ->
-                val records = linkedMapOf<String, FocusSession>()
-                while (rows.next()) {
-                    val id = rows.getString("id")
-                    val start = rows.getLong("interval_from")
-                    val end = rows.getLong("interval_to")
-                    val interval = FocusInterval(start, end)
-                    val record = records[id] ?: FocusSession(
-                        id, rows.getString("task_ref"), rows.getString("title"), rows.getString("subtitle"),
-                        rows.getString("plan_id"), emptyList(), rows.getLong("last_seen_at"), rows.getString("status"),
-                        rows.getLong("started_at"),
-                    )
-                    records[id] = record.copy(intervals = record.intervals + interval)
-                }
-                records.values.toList()
-            }
+            query.executeQuery().use(::readRecords)
         }
+    }
+
+    @Synchronized
+    fun pendingChanges(): List<FocusSession> = access { db ->
+        db.createStatement().use { query ->
+            query.executeQuery(
+                "$recordQuery WHERE s.status IN ('saving', 'deleting') ORDER BY s.started_at, s.id, i.ordinal",
+            ).use(::readRecords)
+        }
+    }
+
+    @Synchronized
+    fun linkedWorkLogIds(): Set<String> = access { db ->
+        db.createStatement().use { query ->
+            query.executeQuery(
+                """SELECT COALESCE(d.work_log_id, 'wlg_focus_' || s.id)
+                   FROM focus_session s LEFT JOIN focus_record_detail d ON d.session_id = s.id
+                   WHERE s.status != 'open' AND s.task_ref LIKE 'tree:%'""",
+            ).use { rows -> buildSet { while (rows.next()) add(rows.getString(1)) } }
+        }
+    }
+
+    private val recordQuery = """SELECT s.*, i.started_at AS interval_from, i.ended_at AS interval_to,
+        d.note, d.work_log_id, d.credit_task
+        FROM focus_session s JOIN focus_interval i ON i.session_id = s.id
+        LEFT JOIN focus_record_detail d ON d.session_id = s.id"""
+
+    private fun readRecords(rows: java.sql.ResultSet): List<FocusSession> {
+        val records = linkedMapOf<String, FocusSession>()
+        while (rows.next()) {
+            val id = rows.getString("id")
+            val interval = FocusInterval(rows.getLong("interval_from"), rows.getLong("interval_to"))
+            val record = records[id] ?: FocusSession(
+                id, rows.getString("task_ref"), rows.getString("title"), rows.getString("subtitle"),
+                rows.getString("plan_id"), emptyList(), rows.getLong("last_seen_at"), rows.getString("status"),
+                rows.getLong("started_at"), note = rows.getString("note").orEmpty(),
+                workLogId = rows.getString("work_log_id"), creditTask = rows.getInt("credit_task") != 0,
+            )
+            records[id] = record.copy(intervals = record.intervals + interval)
+        }
+        return records.values.toList()
     }
 
     private fun <T> access(block: (Connection) -> T): T {
@@ -218,6 +248,9 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
                 total_seconds INTEGER NOT NULL, selected_minutes INTEGER NOT NULL, elapsed_seconds INTEGER NOT NULL,
                 elapsed_at_resume INTEGER NOT NULL, sample_ms INTEGER, boot_count INTEGER,
                 finished INTEGER NOT NULL, pending_note TEXT)""")
+            sql.executeUpdate("""CREATE TABLE IF NOT EXISTS focus_record_detail (
+                session_id TEXT PRIMARY KEY REFERENCES focus_session(id) ON DELETE CASCADE,
+                note TEXT NOT NULL, work_log_id TEXT, credit_task INTEGER NOT NULL)""")
             sql.executeUpdate("CREATE INDEX IF NOT EXISTS idx_focus_interval_time ON focus_interval(started_at, ended_at)")
             sql.executeUpdate("CREATE TABLE IF NOT EXISTS focus_migration (id TEXT PRIMARY KEY)")
             val migrated = sql.executeQuery("SELECT id FROM focus_migration WHERE id = 'legacy'").use { it.next() }
@@ -295,6 +328,19 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
                 timer.bootCount?.let { boot -> it.setInt(7, boot) } ?: it.setNull(7, java.sql.Types.INTEGER)
                 it.setInt(8, if (timer.finished) 1 else 0)
                 it.setString(9, timer.pendingNote)
+                it.executeUpdate()
+            }
+        }
+        db.prepareStatement("DELETE FROM focus_record_detail WHERE session_id = ?").use {
+            it.setString(1, session.id)
+            it.executeUpdate()
+        }
+        if (session.note.isNotBlank() || session.workLogId != null || session.creditTask) {
+            db.prepareStatement("INSERT INTO focus_record_detail VALUES (?, ?, ?, ?)").use {
+                it.setString(1, session.id)
+                it.setString(2, session.note)
+                it.setString(3, session.workLogId)
+                it.setInt(4, if (session.creditTask) 1 else 0)
                 it.executeUpdate()
             }
         }

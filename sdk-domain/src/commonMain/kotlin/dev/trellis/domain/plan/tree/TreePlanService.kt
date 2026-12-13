@@ -65,5 +65,12 @@ interface TreePlanService : AutoCloseable {
         loggedAtMs: Long? = null,
     ): TreeWorkLog
 
+    suspend fun workLog(id: TreeWorkLogId): TreeWorkLog?
+    suspend fun workLogsOverlapping(fromMs: Long, toMs: Long): List<TreeWorkLog>
+
+    /** 写入活动页的修订。ID 固定，允许重试，也允许修订已归档计划的历史投入。 */
+    suspend fun reviseFocusWorkLog(log: TreeWorkLog)
+    suspend fun removeFocusWorkLog(workLogId: TreeWorkLogId)
+
     suspend fun deleteWorkLog(workLogId: TreeWorkLogId)
 }

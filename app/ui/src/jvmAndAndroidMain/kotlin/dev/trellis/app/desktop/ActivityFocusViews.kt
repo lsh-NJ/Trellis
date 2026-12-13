@@ -22,11 +22,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trellis.activity.FocusSession
+import dev.trellis.app.mobile.PhoneButton
+import dev.trellis.app.mobile.Touch
 import kotlinx.coroutines.flow.first
 import java.time.Instant
 import java.time.LocalDate
@@ -95,6 +99,7 @@ internal fun FocusTargetPicker(runtime: AppRuntime, dismiss: () -> Unit) {
     }, confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DayFocusCard(
     day: FocusDay,
@@ -103,19 +108,42 @@ internal fun DayFocusCard(
     active: FocusSession?,
     activeLabel: String,
     onStart: (() -> Unit)?,
+    onAddRecord: () -> Unit,
+    onEditRecord: (FocusSession) -> Unit,
+    mobile: Boolean = false,
 ) {
     val tokens = LocalTrellisTokens.current
     val rows = day.slices.filter { it.session.id != active?.id }.groupBy { it.session.id }.values.toList()
     TrellisCardGroup(Modifier.padding(bottom = 2.dp), outlined = true) {
         Column(Modifier.padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("专注记录", Modifier.weight(1f), style = tokens.type.title)
-                if (onStart != null) ChromeTextLink("＋ 开始专注", onClick = onStart)
+            if (mobile) {
+                Text("专注记录", style = tokens.type.title)
+                Spacer(Modifier.height(tokens.space.s))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(tokens.space.s),
+                    verticalArrangement = Arrangement.spacedBy(tokens.space.xs),
+                ) {
+                    if (onStart != null) PhoneButton("开始专注", onStart)
+                    PhoneButton("＋ 补记", onAddRecord, filled = onStart == null)
+                }
+                Spacer(Modifier.height(tokens.space.s))
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("专注记录", Modifier.weight(1f), style = tokens.type.title)
+                    if (onStart != null) ChromeTextLink("开始专注", onClick = onStart)
+                    ChromeTextLink("＋ 补记", onClick = onAddRecord)
+                }
             }
             active?.let { session ->
                 val slices = day.slices.filter { it.session.id == session.id }
-                FocusRow(session, focusTime(slices.firstOrNull()?.from ?: session.lastSeenMs, zone),
-                    activeLabel + " · " + focusDuration(slices.sumOf { it.to - it.from }), colorOf(session.planId))
+                val periods = slices.map { focusIntervalLabel(it, day.date, zone) }.toMutableList()
+                if (session.intervals.last().toMs == null) {
+                    val start = slices.lastOrNull()?.from ?: session.intervals.last().fromMs
+                    val runningPeriod = focusTime(start, zone) + " – 进行中"
+                    if (periods.isEmpty()) periods += runningPeriod else periods[periods.lastIndex] = runningPeriod
+                }
+                FocusRow(session, periods, activeLabel + " · " + focusDuration(slices.sumOf { it.to - it.from }),
+                    colorOf(session.planId))
             }
             if (rows.isEmpty() && active == null) Text("当天还没有专注记录。", Modifier.padding(top = 14.dp), style = tokens.type.body)
             val scroll = rememberScrollState()
@@ -133,25 +161,64 @@ internal fun DayFocusCard(
                     val first = slices.first()
                     TrellisDivider()
                     val continuation = first.session.startedAt < day.date.atStartOfDay(zone).toInstant().toEpochMilli()
-                    FocusRow(first.session, focusTime(first.from, zone), focusDuration(slices.sumOf { it.to - it.from }),
-                        colorOf(first.session.planId), continuation)
+                    FocusRow(
+                        first.session, slices.map { focusIntervalLabel(it, day.date, zone) },
+                        focusDuration(slices.sumOf { it.to - it.from }),
+                        colorOf(first.session.planId), continuation,
+                        onEdit = { onEditRecord(first.session) },
+                        wholeRowButton = mobile,
+                    )
                 }
             }
         }
     }
 }
 
+internal fun focusIntervalLabel(slice: FocusSlice, day: LocalDate, zone: ZoneId): String {
+    val from = Instant.ofEpochMilli(slice.from).atZone(zone)
+    val to = Instant.ofEpochMilli(slice.to).atZone(zone)
+    val seconds = to.toLocalDate() == day && from.hour == to.hour && from.minute == to.minute
+    val format = if (seconds) DateTimeFormatter.ofPattern("HH:mm:ss") else FocusTime
+    val end = if (to.toLocalDate() > day) "24:00" else to.format(format)
+    return from.format(format) + " – " + end
+}
+
 @Composable
-private fun FocusRow(session: FocusSession, time: String, duration: String, color: Color, continuation: Boolean = false) {
+private fun FocusRow(
+    session: FocusSession,
+    periods: List<String>,
+    duration: String,
+    color: Color,
+    continuation: Boolean = false,
+    onEdit: (() -> Unit)? = null,
+    wholeRowButton: Boolean = false,
+) {
     val tokens = LocalTrellisTokens.current
-    Column(Modifier.padding(vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    val row = if (wholeRowButton && onEdit != null) {
+        Modifier.fillMaxWidth().heightIn(min = Touch)
+            .clip(RoundedCornerShape(tokens.radius.small))
+            .clickable(role = Role.Button, onClickLabel = "修改专注记录", onClick = onEdit)
+            .padding(horizontal = tokens.space.xs)
+    } else Modifier
+    Column(row.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.size(7.dp).background(color, RoundedCornerShape(2.dp)))
             Text(session.title, Modifier.weight(1f), style = tokens.type.body)
             Text(duration, style = tokens.type.meta)
+            if (wholeRowButton && onEdit != null) {
+                Text("›", style = tokens.type.control, color = tokens.colors.ink2,
+                    modifier = Modifier.clearAndSetSemantics {})
+            } else if (onEdit != null) ChromeTextLink("修改", onClick = onEdit)
         }
-        Text(listOf(time, session.subtitle, if (continuation) "续自前日" else "").filter { it.isNotBlank() }.joinToString(" · "),
-            style = tokens.type.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        periods.forEach { Text(it, style = tokens.type.meta, color = tokens.colors.ink2) }
+        val extra = listOf(
+            session.subtitle, if (continuation) "续自前日" else "",
+            if (session.status == "estimated") "起止时间按原投入时长推算" else "",
+        ).filter { it.isNotBlank() }
+        if (extra.isNotEmpty()) {
+            Text(extra.joinToString(" · "), style = tokens.type.meta, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (session.note.isNotBlank()) Text(session.note, style = tokens.type.meta, color = tokens.colors.ink2)
     }
 }
 
@@ -203,7 +270,7 @@ internal fun WeekFocusCard(
                                 val y = (slice.from - dayStart).toFloat() / actualDayMs * 24
                                 val length = (slice.to - slice.from).toFloat() / actualDayMs * 24
                                 val color = colorOf(slice.session.planId)
-                                val label = slice.session.title + " · " + focusTime(slice.from, zone) + " · " + focusDuration(slice.to - slice.from)
+                                val label = slice.session.title + " · " + focusIntervalLabel(slice, day.date, zone) + " · " + focusDuration(slice.to - slice.from)
                                 Box(Modifier.offset(y = hourHeight * y).fillMaxWidth().padding(horizontal = 2.dp)
                                     .height((hourHeight * length).coerceAtLeast(1.dp)).clip(RoundedCornerShape(3.dp))
                                     .background(color).onFocusChanged { if (it.isFocused) selected = slice }.clickable { selected = slice }

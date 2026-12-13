@@ -108,6 +108,8 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
     var daySegments by remember(selectedDay) { mutableStateOf<List<Segment>>(emptyList()) }
     var rangeSummary by remember { mutableStateOf<RangeSummary?>(null) }
     var showFocusTargets by remember { mutableStateOf(false) }
+    var addFocusRecord by remember { mutableStateOf(false) }
+    var editFocusRecord by remember { mutableStateOf<FocusSession?>(null) }
     val weekStart = selectedDay.minusDays((selectedDay.dayOfWeek.value - 1).toLong())
     val first = when (mode) {
         ActivityMode.Week -> weekStart
@@ -244,7 +246,12 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                             runtime.timerRunning -> "进行中"
                                             runtime.timerFinished -> "计时结束"
                                             else -> "已暂停"
-                                        }, if (selectedDay == today) ({ showFocusTargets = true }) else null)
+                                        },
+                                        onStart = if (selectedDay == today) ({ showFocusTargets = true }) else null,
+                                        onAddRecord = { addFocusRecord = true },
+                                        onEditRecord = { editFocusRecord = it },
+                                        mobile = onBack != null,
+                                    )
                                 }
                             }
                             val summary = daySummary
@@ -300,6 +307,12 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
         }
     }
 
+    if (addFocusRecord || editFocusRecord != null) {
+        FocusRecordEditor(runtime, selectedDay, editFocusRecord) {
+            addFocusRecord = false
+            editFocusRecord = null
+        }
+    }
     if (showFocusTargets) FocusTargetPicker(runtime) { showFocusTargets = false }
 
     if (showStartPicker) {
@@ -1155,7 +1168,12 @@ private fun SegmentDetailDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ActivityDatePicker(initial: LocalDate, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
+internal fun ActivityDatePicker(
+    initial: LocalDate,
+    onDismiss: () -> Unit,
+    showModeToggle: Boolean = true,
+    onPick: (LocalDate) -> Unit,
+) {
     val state = rememberDatePickerState(initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
     DatePickerDialog(
         onDismissRequest = onDismiss,
@@ -1168,7 +1186,7 @@ private fun ActivityDatePicker(initial: LocalDate, onDismiss: () -> Unit, onPick
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     ) {
-        DatePicker(state = state)
+        DatePicker(state = state, showModeToggle = showModeToggle)
     }
 }
 

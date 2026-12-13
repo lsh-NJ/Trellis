@@ -65,6 +65,8 @@ import dev.trellis.domain.plan.tree.TreeThemeId
 import dev.trellis.domain.plan.tree.TreePlanService
 import dev.trellis.domain.plan.tree.TreePlanSnapshot
 import dev.trellis.domain.plan.tree.TreePlanSummary
+import dev.trellis.domain.plan.tree.TreeWorkLog
+import dev.trellis.domain.plan.tree.TreeWorkLogId
 import dev.trellis.domain.plan.tree.TreeWorkSource
 import dev.trellis.feature.learning.LearningPlanStore
 import dev.trellis.feature.plan.tree.TreePlanDocStore
@@ -772,13 +774,145 @@ class AppRuntime private constructor() {
     internal var focusMessage by mutableStateOf<String?>(null)
         private set
 
-    internal suspend fun focusSessions(first: LocalDate, last: LocalDate): List<FocusSession> =
-        withContext(Dispatchers.IO) {
-            focusStore().sessions(
-                first.atStartOfDay(clock.zone).toInstant().toEpochMilli(),
-                last.plusDays(1).atStartOfDay(clock.zone).toInstant().toEpochMilli(),
-            )
+    private val focusRecordMutex = Mutex()
+
+    internal suspend fun focusSessions(first: LocalDate, last: LocalDate): List<FocusSession> {
+        val from = first.atStartOfDay(clock.zone).toInstant().toEpochMilli()
+        val to = last.plusDays(1).atStartOfDay(clock.zone).toInstant().toEpochMilli()
+        var changed = false
+        val records = withContext(Dispatchers.IO) {
+            focusRecordMutex.withLock {
+                val store = focusStore()
+                for (pending in store.pendingChanges()) {
+                    try {
+                        applyFocusRecordChange(store, pending)
+                        changed = true
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        focusMessage = "专注记录等待同步到投入：" + describeFailure(failure)
+                    }
+                }
+                val sessions = store.sessions(from, to).toMutableList()
+                val plans = treePlanServiceOrNull() ?: return@withLock sessions
+                val linked = store.linkedWorkLogIds()
+                sessions.forEachIndexed { index, record ->
+                    if (record.taskRef.startsWith("tree:") && record.workLogId == null) {
+                        val log = plans.workLog(TreeWorkLogId(focusWorkLogId(record.id))) ?: return@forEachIndexed
+                        sessions[index] = record.copy(workLogId = log.id.value, note = record.note.ifBlank { log.note })
+                    }
+                }
+                val snapshots = mutableMapOf<TreePlanId, TreePlanSnapshot?>()
+                for (log in plans.workLogsOverlapping(from, to)) {
+                    if (log.id.value in linked) continue
+                    val oldMatches = sessions.indices.filter { log.matchesUnlinkedFocus(sessions[it]) }
+                    if (oldMatches.size == 1) {
+                        val index = oldMatches.single()
+                        val record = sessions[index].copy(workLogId = log.id.value, note = log.note)
+                        store.save(record)
+                        sessions[index] = record
+                    } else {
+                        val snapshot = snapshots.getOrPut(log.planId) { plans.snapshot(log.planId) } ?: continue
+                        sessions += log.asFocusRecord(snapshot)
+                    }
+                }
+                sessions
+            }
         }
+        if (changed) {
+            refreshTreePlans()
+            refresh()
+        }
+        return records
+    }
+
+    internal fun selectedPlanFocusRecordTarget(): FocusRecordTarget? {
+        if (!planTreeEnabled) return null
+        val snapshot = treePlanSnapshot ?: return null
+        val plan = snapshot.plan
+        if (plan.isArchived || plan.id != treePlanFocusId) return null
+        val node = treePlanSelection?.takeIf { it.first == plan.id }?.second
+        return node?.let(snapshot::manualFocusTarget)
+            ?: snapshot.manualFocusTarget(PlanNodeRef(PlanNodeKind.PLAN, plan.id.value))
+    }
+
+    internal suspend fun focusRecordTrees(): List<FocusRecordBranch> = withContext(Dispatchers.IO) {
+        val service = treePlanServiceOrNull() ?: return@withContext emptyList()
+        treePlanAll.mapNotNull { service.snapshot(it.plan.id)?.manualFocusTree() }
+    }
+
+    internal suspend fun addManualFocusRecord(
+        id: String,
+        target: FocusRecordTarget,
+        intervals: List<FocusInterval>,
+        note: String,
+    ) {
+        require(intervals.lastOrNull()?.toMs?.let { it <= clock.nowMs() } == true) {
+            "请填写有效的结束时间，且不能晚于现在。"
+        }
+        val currentTarget = withContext(Dispatchers.IO) {
+            treePlanServiceOrNull()?.snapshot(target.planId)?.manualFocusTarget(target.node)
+        }
+        requireNotNull(currentTarget) { "所选计划节点已不可用，请重新选择。" }
+        changeFocusRecord(FocusSession(
+            id = id,
+            taskRef = treeFocusRef(currentTarget.planId.value, currentTarget.node),
+            title = currentTarget.title,
+            subtitle = currentTarget.subtitle,
+            planId = currentTarget.planId.value,
+            intervals = intervals,
+            lastSeenMs = checkNotNull(intervals.last().toMs),
+            status = "closed",
+            note = note,
+            workLogId = focusWorkLogId(id),
+        ))
+    }
+
+    internal suspend fun changeFocusRecord(record: FocusSession, delete: Boolean = false) {
+        require(record.id != activeFocus?.id && record.status != "open") { "请先结束这段专注" }
+        require(record.intervals.isNotEmpty() && record.intervals.all { interval -> interval.toMs?.let { it > interval.fromMs } == true } &&
+            record.intervals.zipWithNext().all { (left, right) -> checkNotNull(left.toMs) <= right.fromMs }) {
+            "请填写有效且互不重叠的起止时间"
+        }
+        withContext(Dispatchers.IO) {
+            focusRecordMutex.withLock {
+                val store = focusStore()
+                val taskId = record.taskRef.takeIf { it.startsWith("task:") }?.removePrefix("task:")?.let(::TaskId)
+                val creditTask = record.creditTask ||
+                    (taskId != null && planService.task(taskId)?.creditedFocusSessions?.containsKey(record.id) == true)
+                val pending = record.copy(status = if (delete) "deleting" else "saving", creditTask = creditTask)
+                store.save(pending)
+                applyFocusRecordChange(store, pending)
+            }
+        }
+        focusMessage = null
+        focusRevision++
+        refreshTreePlans()
+        refresh()
+    }
+
+    private suspend fun applyFocusRecordChange(store: FocusSessionStore, record: FocusSession) {
+        val deleting = record.status == "deleting"
+        val planId = record.planId
+        val linkedLogId = record.workLogId
+        if (planId != null && linkedLogId != null && record.taskRef.startsWith("tree:")) {
+            val plans = checkNotNull(treePlanServiceOrNull()) { "计划库暂不可用" }
+            val logId = TreeWorkLogId(linkedLogId)
+            if (deleting) {
+                plans.removeFocusWorkLog(logId)
+            } else {
+                plans.reviseFocusWorkLog(TreeWorkLog(
+                    logId, TreePlanId(planId), record.treeFocusNode(), record.focusMinutes(),
+                    checkNotNull(record.intervals.last().toMs), TreeWorkSource.MANUAL, record.note,
+                ))
+            }
+        }
+        if (record.creditTask && record.taskRef.startsWith("task:")) {
+            val taskId = TaskId(record.taskRef.removePrefix("task:"))
+            planService.setFocusTime(taskId, if (deleting) 0 else record.focusMinutes(), record.id)
+        }
+        if (deleting) store.discard(record.id) else store.save(record.copy(status = "closed"))
+    }
 
     private fun persistFocus(session: FocusSession): Boolean =
         runCatching { focusStore().save(session) }
@@ -912,7 +1046,7 @@ class AppRuntime private constructor() {
         checkpointFocus(session)
     }
 
-    private fun finishFocusRecord(commit: Boolean) {
+    private fun finishFocusRecord(commit: Boolean, note: String = "") {
         val session = activeFocus ?: return
         val now = clock.nowMs()
         val last = session.intervals.last()
@@ -920,7 +1054,9 @@ class AppRuntime private constructor() {
             session.intervals.dropLast(1) + last.copy(toMs = now.coerceAtLeast(last.fromMs))
         } else session.intervals
         if (commit && intervals.any { (it.toMs ?: it.fromMs) > it.fromMs }) {
-            persistFocus(session.copy(intervals = intervals, lastSeenMs = now, status = "closed", timer = null))
+            persistFocus(session.copy(
+                intervals = intervals, lastSeenMs = now, status = "closed", timer = null, note = note,
+            ))
         } else {
             runCatching { focusStore().discard(session.id) }
                 .onSuccess { focusMessage = null }
@@ -1188,7 +1324,9 @@ class AppRuntime private constructor() {
         refreshTimerFromClock()
         val minutes = minutesToLog(timerElapsedSeconds)
         timerRunning = false
-        finishFocusRecord(commit = true)
+        val session = activeFocus
+        val endedAt = session?.intervals?.lastOrNull()?.toMs ?: clock.nowMs()
+        finishFocusRecord(commit = true, note = note)
         val treeTarget = treeTimerTarget
         if (treeTarget != null) {
             val service = treePlanServiceOrNull()
@@ -1200,6 +1338,8 @@ class AppRuntime private constructor() {
                         minutes = minutes,
                         source = TreeWorkSource.TIMER,
                         note = note,
+                        focusSessionId = session?.id,
+                        loggedAtMs = endedAt,
                     )
                     treePlanMessage = "记了 " + minutes + " 分钟：" + treeTarget.title
                     refreshTreePlans(treeTarget.planId)
@@ -1223,7 +1363,12 @@ class AppRuntime private constructor() {
             }
         } else {
             val task = timerTaskId?.let { id -> tasks.firstOrNull { it.id == id } }
-            if (task != null && minutes > 0) logTime(task, minutes)
+            if (task != null && minutes > 0) {
+                if (session == null) logTime(task, minutes) else {
+                    planService.logFocusTime(task.id, minutes, session.id)
+                    refresh()
+                }
+            }
         }
         closeTimer()
     }
@@ -1274,7 +1419,7 @@ class AppRuntime private constructor() {
             return
         }
 
-        if (!persistFocus(session.copy(intervals = intervals, status = "closed", lastSeenMs = end, timer = null))) return
+        if (!persistFocus(session.copy(intervals = intervals, status = "closed", lastSeenMs = end, timer = null, note = pendingNote))) return
         activeFocus = null
         focusRevision++
         if (legacy != null) {
@@ -5827,6 +5972,8 @@ class AppRuntime private constructor() {
     var treePlanFocusId by mutableStateOf<TreePlanId?>(null)
         private set
 
+    internal var treePlanSelection by mutableStateOf<Pair<TreePlanId, PlanNodeRef>?>(null)
+
     var treePlanSnapshot by mutableStateOf<TreePlanSnapshot?>(null)
         private set
 
@@ -6731,6 +6878,7 @@ class AppRuntime private constructor() {
             val current = treePlanFocusId?.takeIf { id -> treePlanAll.any { it.plan.id == id } }
                 ?: treePlanAll.firstOrNull { !it.plan.isArchived }?.plan?.id
                 ?: treePlanAll.firstOrNull()?.plan?.id
+            if (treePlanSelection?.first != current) treePlanSelection = null
             treePlanFocusId = current
             treePlanSnapshot = current?.let { service.snapshot(it) }
             treePlanDoc = current?.let { treePlanDocStore.read(it) }
