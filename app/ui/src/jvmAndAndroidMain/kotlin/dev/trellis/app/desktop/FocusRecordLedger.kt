@@ -17,8 +17,8 @@ internal data class FocusRecordTarget(
     val subtitle: String,
 )
 
-internal fun TreePlanSnapshot.manualFocusTarget(node: PlanNodeRef): FocusRecordTarget? {
-    if (plan.isArchived) return null
+internal fun TreePlanSnapshot.manualFocusTarget(node: PlanNodeRef, allowArchived: Boolean = false): FocusRecordTarget? {
+    if (plan.isArchived && !allowArchived) return null
     val title = when (node.kind) {
         PlanNodeKind.THEME -> themes.firstOrNull { it.id.value == node.id }?.title
         PlanNodeKind.ACTION -> actions.firstOrNull { it.id.value == node.id }?.title

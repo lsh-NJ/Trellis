@@ -92,7 +92,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.trellis.domain.Task
 import dev.trellis.kernel.slot.Slots
-import dev.trellis.ui.LocalCardStyle
 import dev.trellis.ui.LocalExtraColors
 import dev.trellis.ui.SlotArea
 import java.time.LocalDate
@@ -636,6 +635,11 @@ private fun TabContent(runtime: AppRuntime, modifier: Modifier) {
 
 @Composable
 private fun TasksTab(runtime: AppRuntime, modifier: Modifier) {
+    HomeOverviewProvider(runtime) { TasksTabContent(runtime, modifier) }
+}
+
+@Composable
+private fun TasksTabContent(runtime: AppRuntime, modifier: Modifier) {
     // 输入框的焦点请求器放在 runtime 上：任务卡现在是插件贡献的，
     // 宿主这边按 Ctrl+K 也得能聚焦到同一个输入框。
     val taskFocus = runtime.taskFocus
@@ -649,28 +653,29 @@ private fun TasksTab(runtime: AppRuntime, modifier: Modifier) {
     }
     // A-21（任务页）：一级页统一页头，任务页此前连一行标题都没有，和设置/计划页不像同一套框架。
     // 页头只报真实统计，两栏/单栏都固定在滚动容器之外——它不会跟着内容滚走。
+    @Suppress("UNUSED_VARIABLE") val tick = runtime.tick
     val openTasks = runtime.tasks.count { !it.isDone }
     val planNodes = runtime.todoPlanNodes.sumOf { it.nodes.size }
     Column(keyModifier.fillMaxSize()) {
-        ChromePageHeader(title = "任务", subtitle = taskPageSubtitle(openTasks, planNodes))
+        ChromePageHeader(title = "任务", subtitle = taskPageSubtitle(openTasks, planNodes).ifBlank { monthDayLabel(runtime.clock.today().toString()) })
         Spacer(Modifier.height(16.dp))
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             // A-22：门槛只留一个来源（TrellisBreakpoints.twoColumn = 900dp）。
             // 原来这里读 760 的分栏、下一行又用 900 判断右栏宽度，和注释三者互相矛盾。
             val twoColumn = maxWidth >= TrellisBreakpoints.twoColumn.dp
             if (!twoColumn) {
-                // 单列顺序：清单 → KPI → 报表。清单是这一页的主任务，KPI 是结果，先结果后任务
-                // 会让人以为「看数据」才是这页要做的事（A-22）。
+                // 窄窗口使用与手机相同的顺序：紧凑盘点、待办、学习总览。
                 Column(
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    TaskBoardSlot(runtime)
                     TaskHeaderSlot(runtime)
+                    TaskBoardSlot(runtime)
+                    HomeLearningOverview(runtime)
                     ReportChartSlot(runtime)
                     // B-16：清单/盘点都是「今天」，一屏常常只用到上半部分；
                     // 补一层真数据（下周预告）把下半屏填上，不塞无意义占位。
-                    NextWeekPreviewCard(runtime)
+                    if (!runtime.planTreeEnabled) NextWeekPreviewCard(runtime)
                 }
             } else {
                 // 两栏共用**一层**滚动：原来左右两列各挂一根 verticalScroll，滚轮要看指针
@@ -679,20 +684,23 @@ private fun TasksTab(runtime: AppRuntime, modifier: Modifier) {
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                 ) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Column(Modifier.weight(1f)) {
+                        val hasPending = openTasks > 0 || planNodes > 0
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             TaskBoardSlot(runtime)
+                            if (!hasPending) HomeLearningOverview(runtime)
                         }
                         // 右栏固定 340dp：刚过分栏门槛时别把左边清单挤成 300 多 dp。
                         Column(Modifier.width(340.dp)) {
                             TaskHeaderSlot(runtime)
                             Spacer(Modifier.height(16.dp))
-                            WeekProgressCard(runtime)
+                            if (hasPending) HomeLearningOverview(runtime)
+                            if (!runtime.planTreeEnabled && runtime.planWeekProgress != null) WeekProgressCard(runtime)
                             Spacer(Modifier.height(16.dp))
                             ReportChartSlot(runtime)
                             // B-16：右栏信息下移/补齐——本周之后接「下周预告」，
                             // 让右栏在宽屏上撑起下半屏，而不是一屏只用上半 40%。
                             Spacer(Modifier.height(16.dp))
-                            NextWeekPreviewCard(runtime)
+                            if (!runtime.planTreeEnabled) NextWeekPreviewCard(runtime)
                         }
                     }
                 }
@@ -707,8 +715,10 @@ private fun TasksTab(runtime: AppRuntime, modifier: Modifier) {
  * 抽成纯函数是为了能被 jvmTest 钉住 —— A-21 要的不是一句好看的装饰文案，
  * 而是能和页内数字对上的上下文；写成拼接后，谁能写错、谁能测得到。
  */
-internal fun taskPageSubtitle(openTasks: Int, planNodes: Int): String =
-    openTasks.toString() + " 条未完成 · 学习计划 " + planNodes + " 个节点"
+internal fun taskPageSubtitle(openTasks: Int, planNodes: Int): String = buildList {
+    if (openTasks > 0) add("$openTasks 条未完成")
+    if (planNodes > 0) add("学习计划 $planNodes 个节点")
+}.joinToString(" · ")
 
 /** 今日盘点（插件贡献到 HomeHeader 的卡）。 */
 @Composable
@@ -939,9 +949,9 @@ private fun NextWeekPreviewCard(runtime: AppRuntime) {
     }
 }
 
-/** 房主画的外壳：硬边小圆角 + 细边 + 贴纸阴影，全部跟着卡片样式走。 */
+/** 首页的标题与正文布局；表面交给共享卡片组件。 */
 @Composable
-private fun BentoCard(
+internal fun BentoCard(
     title: String,
     /** 旧样片在标题上方有一行等宽大写英文小标；2026-11-06 批 2 起默认不画。 */
     kicker: String? = null,
@@ -951,50 +961,36 @@ private fun BentoCard(
     framed: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val style = LocalCardStyle.current
-    val shape = RoundedCornerShape(style.radius)
-    val container = if (style.filled) {
-        MaterialTheme.colorScheme.surfaceVariant
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-    // 不再画贴纸硬阴影：立体感只靠「卡面 vs 页面底」的色阶差（用户定的）。
-    Box(modifier = modifier.fillMaxWidth()) {
-        Column(
-            modifier = if (!framed) {
-                Modifier.fillMaxWidth()
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    // 「描边卡」不再描边：卡片就是一块比页面底更亮的面，边界靠明暗差（拒绝一切线）。
-                    .background(container)
-                    .padding(18.dp)
-            },
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    if (kicker != null) {
-                        Text(
-                            kicker,
-                            style = LocalTrellisTokens.current.type.meta,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+    val body: @Composable ColumnScope.() -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                if (kicker != null) {
                     Text(
-                        title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        kicker,
+                        style = LocalTrellisTokens.current.type.meta,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                trailing()
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
             }
-            // A-27：卡片内标题与正文间距 14 → 12（只有 4 的倍数与 12/16 两档）。
-            Spacer(Modifier.height(LocalTrellisTokens.current.space.m))
-            content()
+            trailing()
         }
+        // A-27：卡片内标题与正文间距 14 → 12（只有 4 的倍数与 12/16 两档）。
+        Spacer(Modifier.height(LocalTrellisTokens.current.space.m))
+        content()
+    }
+    if (framed) {
+        TrellisCardGroup(modifier = modifier, outlined = true, styleOverride = LocalHomeCardStyle.current) {
+            Column(Modifier.padding(18.dp), content = body)
+        }
+    } else {
+        Column(modifier.fillMaxWidth(), content = body)
     }
 }
 
@@ -1027,17 +1023,19 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
         title = "待办",
         framed = framed,
         trailing = {
-            Text(
+            if (tasks.any { !it.isDone }) Text(
                 tasks.count { !it.isDone }.toString() + " 条未完成",
                 style = tokens.type.meta,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
     ) {
-        if (tasks.isEmpty()) {
+        AddTaskRow(runtime, taskFocus, draft = draft, onDraftChange = { draft = it })
+        if (tasks.isEmpty() && runtime.treePlanAll.isEmpty()) {
+            Spacer(Modifier.height(tokens.space.s))
             // B-13：空态不再只有一句「在下面加一条试试」。给 3 个可点示例，
             // 点一下填进下方输入框（附带自然语言日期，交给已有时序解析），用户可以直接改。
-            Text("还没有任务。从下面的示例点一条，或在下面自己写一条：", style = tokens.type.body)
+            Text("还没有待办。点一条示例，或直接在上方添加。", style = tokens.type.body)
             Spacer(Modifier.height(tokens.space.m))
             // 示例文案长度不一，窄窗单列时要能换行，不能把三条挤成一条。
             FlowRow(horizontalArrangement = Arrangement.spacedBy(tokens.space.s)) {
@@ -1059,11 +1057,12 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                 onAction = { owner, action -> runtime.performSlotAction(owner, action) },
                 layout = runtime.layoutFor(Slots.EmptyState.id),
             )
-        } else {
+        } else if (tasks.isNotEmpty()) {
+            Spacer(Modifier.height(tokens.space.s))
             // 业务时间走注入时钟：模拟时间下要和手机、计划后端看到同一个“现在”。
             val now = runtime.clock.nowMs()
             val zone = runtime.clock.zone
-            val endOfToday = endOfDayMs(runtime.clock.today(), zone)
+            val endOfToday = runtime.clock.today().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             // dueAt 是跨模块的 public 属性，Kotlin 不给智能转换；先读成本地值再比。
             fun due(task: Task): Long? = task.dueAt
             // 逾期口径与 PlanSummary.overdue / 手机首页一致：dueAt < now。
@@ -1078,8 +1077,8 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
                 "没有日期" to tasks.filter { !it.isDone && due(it) == null },
             )
 
-            // 已完成默认展开：折叠是为了「翻旧账方便」，不是为了把任务藏起来。
-            var doneOpen by remember { mutableStateOf(true) }
+            // 历史完成默认折叠，优先露出尚未处理的任务。
+            var doneOpen by remember { mutableStateOf(false) }
             val done = tasks.filter { it.isDone }
 
             var firstGroup = true
@@ -1128,9 +1127,6 @@ internal fun TaskBoard(runtime: AppRuntime, taskFocus: FocusRequester, framed: B
 
         TaskBoardPlanNodes(runtime)
         TaskBoardTodayDone(runtime)
-
-        Spacer(Modifier.height(tokens.space.m))
-        AddTaskRow(runtime, taskFocus, draft = draft, onDraftChange = { draft = it })
 
         // 删除撤销：删完给 5 秒，条子自己会消失；不弹确认框。
         runtime.pendingDelete?.let { pending ->
@@ -1469,139 +1465,91 @@ internal fun weekStreakDays(
     return streak
 }
 
-/** 四个数字一条横排：等宽小标 + 大号窄体数字，这是样片最像「看板」的地方。 */
+/** 紧凑盘点：专注数据取活动账本，待办仅显示有数据的指标。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Header(runtime: AppRuntime, framed: Boolean = true) {
     val tokens = LocalTrellisTokens.current
     val extra = LocalExtraColors.current
     val zone = runtime.clock.zone
+    @Suppress("UNUSED_VARIABLE") val tick = runtime.tick
     val today = runtime.clock.today()
-    val now = runtime.clock.nowMs()
-    val dayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
-    val dayEnd = endOfDayMs(today, zone)
     val counts = todayBoardCounts(
         tasks = runtime.tasks,
         planGroups = runtime.todoPlanNodes,
         planDoneToday = runtime.todayDonePlanNodes.size,
-        nowMs = now,
-        dayStartMs = dayStart,
-        dayEndMs = dayEnd,
+        nowMs = runtime.clock.nowMs(),
+        dayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli(),
+        dayEndMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
     )
-    val rate = todayCompletionPercent(counts)
-    val streak = weekStreakDays(
-        tasks = runtime.tasks,
-        planDoneToday = runtime.todayDonePlanNodes.isNotEmpty(),
-        today = today,
-        zone = zone,
-    )
-    val cells = listOf(
-        Quad("今天要做", counts.dueToday.toString(), "件", MaterialTheme.colorScheme.onSurface),
-        Quad("今天完成", counts.doneToday.toString(), "件", MaterialTheme.colorScheme.onSurface),
-        // B-04：0 不是坏事，用墨色；红只留给 >0 的逾期。
-        Quad(
-            "逾期",
-            counts.overdue.toString(),
-            "件",
-            if (counts.overdue > 0) extra.danger else MaterialTheme.colorScheme.onSurface,
-        ),
-        // B-01：这一格明确写「任务计时」，不再让用户以为它包含计划节点的投入。
-        Quad("任务计时", counts.taskMinutes.toString(), "分钟", MaterialTheme.colorScheme.onSurface),
-    )
-    BentoCard(
-        title = "今日盘点",
-        framed = framed,
-        trailing = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // B-02：完成率改成今日口径，chip 里写明范围。连续天数改成「本周」。
-                Pill(
-                    "完成率 " + (rate?.let { it.toString() + "%" } ?: "—") + " · 今日",
-                    MaterialTheme.colorScheme.primaryContainer,
-                    extra.accentText,
-                )
-                Pill(
-                    "本周连续 " + streak + " 天",
-                    extra.data.copy(alpha = 0.12f),
-                    extra.data,
-                )
-            }
-        },
-    ) {
-        // B-03：一组数字只有一个范围，写在数字上方，不散在四处。
-        Text(
-            "今天 " + monthDayLabel(today.toString()) +
-                " · 本周 " + isoWeekRangeLabel(isoWeekOf(today)) +
-                "（任务 + 学习计划合并；任务计时是全部任务累计）",
-            style = tokens.type.meta,
-            color = tokens.colors.ink3,
-        )
-        Spacer(Modifier.height(tokens.space.m))
-        // 大字号 / 窄栏（右栏 340dp 时）四个数字横排会被挤爆：标签压成两行、数字贴边。
-        // 字体缩放过一档、或者这一栏本身不够宽，就改 2×2 —— 宁可多占一行高度，也不让文字互相挤。
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val bigFont = LocalDensity.current.fontScale >= 1.2f
-            val narrow = maxWidth < 420.dp
-            if (bigFont || narrow) {
-                // A-27：2×2 网格行距 14 → 12。
-                Column(verticalArrangement = Arrangement.spacedBy(tokens.space.m)) {
-                    cells.chunked(2).forEach { pair ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                            pair.forEachIndexed { index, cell ->
-                                if (index > 0) QuadDivider()
-                                QuadCell(cell, Modifier.weight(1f))
-                            }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+    val data = LocalHomeOverview.current
+    val focus = data.focus
+    val cells = buildList {
+        focus?.todayMs?.takeIf { it > 0 }?.let {
+            add(FocusMetric("今日专注时长", focusDuration(it), tokens.colors.accent))
+        }
+        focus?.weekMs?.takeIf { it > 0 }?.let {
+            add(FocusMetric("本周专注时长", focusDuration(it), MaterialTheme.colorScheme.onSurface))
+        }
+    }
+    BentoCard(title = "今日盘点", framed = framed, trailing = {
+        HomeCardAction("活动", onClick = { runtime.openActivityDay(today.toString()) })
+    }) {
+        if (cells.isNotEmpty()) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth < 240.dp || LocalDensity.current.fontScale >= 1.4f) {
+                    Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
+                        cells.forEach { FocusMetricCell(it, Modifier.fillMaxWidth()) }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(tokens.space.s)) {
+                        cells.forEachIndexed { index, cell ->
+                            if (index > 0) TrellisVerticalDivider(Modifier.height(42.dp))
+                            FocusMetricCell(cell, Modifier.weight(1f))
                         }
                     }
                 }
-            } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                    cells.forEachIndexed { index, cell ->
-                        if (index > 0) QuadDivider()
-                        QuadCell(cell, Modifier.weight(1f))
-                    }
-                }
+            }
+        } else {
+            Text(
+                when {
+                    data.readFailed -> "暂时无法读取专注记录"
+                    focus == null -> "正在读取专注记录…"
+                    else -> "本周还没有专注记录"
+                },
+                style = tokens.type.meta, color = tokens.colors.ink3,
+            )
+        }
+        if (counts.todayScope > 0) {
+            Spacer(Modifier.height(tokens.space.s))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(tokens.space.m), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (counts.dueToday > 0) Text("今日要做 ${counts.dueToday}", style = tokens.type.meta)
+                if (counts.overdue > 0) Text("逾期 ${counts.overdue}", style = tokens.type.meta, color = extra.danger)
+                if (counts.doneToday > 0) Text("今日完成 ${counts.doneToday}", style = tokens.type.meta)
             }
         }
     }
 }
 
 @Composable
-private fun QuadDivider() {
-    // KPI 之间不再画竖线：分界交给空气（拒绝一切线）。
-    Spacer(Modifier.width(32.dp))
-}
-
-@Composable
-private fun QuadCell(cell: Quad, modifier: Modifier) {
+private fun FocusMetricCell(cell: FocusMetric, modifier: Modifier) {
     Column(modifier) {
         Text(
             cell.label,
             style = LocalTrellisTokens.current.type.meta,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                cell.value,
-                // A-10：KPI 大数字统一 stat 角色（28/34、SemiBold、tnum），
-                // 不再用 M3 displaySmall 的 36sp —— 同页右栏「完成情况」本来就是 28sp，
-                // 两处同类读数一样大才是同一套层级。
-                style = LocalTrellisTokens.current.type.stat,
-                color = cell.color,
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                cell.unit,
-                style = LocalTrellisTokens.current.type.meta,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(
+            cell.value,
+            style = LocalTrellisTokens.current.type.stat,
+            color = cell.color,
+        )
     }
 }
 
-private data class Quad(
+private data class FocusMetric(
     val label: String,
     val value: String,
-    val unit: String,
     val color: Color,
 )
 

@@ -67,6 +67,7 @@ class R1ShellContractsTest {
     fun taskPageSubtitleReportsRealCounts() {
         // A-21：页头副标题只报真实统计（未完成条数 / 学习计划待办节点数），不是装饰句。
         assertEquals("2 条未完成 · 学习计划 6 个节点", taskPageSubtitle(2, 6))
-        assertEquals("0 条未完成 · 学习计划 0 个节点", taskPageSubtitle(0, 0))
+        assertEquals("", taskPageSubtitle(0, 0))
+        assertEquals("学习计划 6 个节点", taskPageSubtitle(0, 6))
     }
 }

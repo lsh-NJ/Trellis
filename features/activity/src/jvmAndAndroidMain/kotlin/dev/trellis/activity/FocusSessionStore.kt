@@ -160,7 +160,7 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
     fun pendingChanges(): List<FocusSession> = access { db ->
         db.createStatement().use { query ->
             query.executeQuery(
-                "$recordQuery WHERE s.status IN ('saving', 'deleting') ORDER BY s.started_at, s.id, i.ordinal",
+                "$recordQuery WHERE s.status IN ('saving', 'deleting', 'reassigning') ORDER BY s.started_at, s.id, i.ordinal",
             ).use(::readRecords)
         }
     }

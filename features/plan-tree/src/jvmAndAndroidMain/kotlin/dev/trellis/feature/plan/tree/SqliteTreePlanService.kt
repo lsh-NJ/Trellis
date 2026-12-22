@@ -168,19 +168,27 @@ internal class SqliteTreePlanService(
 
     override suspend fun moveTheme(themeId: TreeThemeId, parentThemeId: TreeThemeId?) = writeUnit { c ->
         val theme = requireTheme(c, themeId)
+        updateTheme(c, theme, parentThemeId, theme.title)
+    }
+
+    override suspend fun updateTheme(themeId: TreeThemeId, parentThemeId: TreeThemeId?, title: String) = writeUnit { c ->
+        updateTheme(c, requireTheme(c, themeId), parentThemeId, title)
+    }
+
+    private fun updateTheme(c: Connection, theme: TreeTheme, parentThemeId: TreeThemeId?, title: String) {
         requirePlan(c, theme.planId)
         val parent = parentThemeId?.let { requireThemeInPlan(c, it, theme.planId) }
-        if (parent != null) {
-            var cursor: TreeTheme? = parent
-            while (cursor != null) {
-                if (cursor.id == themeId) throw PlanTreeException("不能把主题移动到自己的子树里")
-                cursor = cursor.parentId?.let { queryTheme(c, it) }
-            }
+        var cursor = parent
+        while (cursor != null) {
+            if (cursor.id == theme.id) throw PlanTreeException("不能把主题移动到自己的子树里")
+            cursor = cursor.parentId?.let { queryTheme(c, it) }
         }
-        c.prepareStatement("UPDATE plan_theme SET parent_id = ?, sort_order = ? WHERE id = ?").use { ps ->
-            if (parent == null) ps.setNull(1, java.sql.Types.VARCHAR) else ps.setString(1, parent.id.value)
-            ps.setInt(2, nextThemeSort(c, theme.planId, parent?.id))
-            ps.setString(3, themeId.value)
+        val sort = if (theme.parentId == parentThemeId) theme.sortOrder else nextThemeSort(c, theme.planId, parentThemeId)
+        c.prepareStatement("UPDATE plan_theme SET title = ?, parent_id = ?, sort_order = ? WHERE id = ?").use { ps ->
+            ps.setString(1, cleanTitle(title))
+            ps.setString(2, parentThemeId?.value)
+            ps.setInt(3, sort)
+            ps.setString(4, theme.id.value)
             ps.executeUpdate()
         }
     }
@@ -253,6 +261,20 @@ internal class SqliteTreePlanService(
         c.prepareStatement("UPDATE plan_action SET title = ? WHERE id = ?").use { ps ->
             ps.setString(1, cleanTitle(title))
             ps.setString(2, actionId.value)
+            ps.executeUpdate()
+        }
+    }
+
+    override suspend fun updateAction(actionId: TreeActionId, themeId: TreeThemeId?, title: String) = writeUnit { c ->
+        val action = requireAction(c, actionId)
+        requirePlan(c, action.planId)
+        themeId?.let { requireThemeInPlan(c, it, action.planId) }
+        val sort = if (action.themeId == themeId) action.sortOrder else nextActionSort(c, action.planId, themeId)
+        c.prepareStatement("UPDATE plan_action SET title = ?, theme_id = ?, sort_order = ? WHERE id = ?").use { ps ->
+            ps.setString(1, cleanTitle(title))
+            ps.setString(2, themeId?.value)
+            ps.setInt(3, sort)
+            ps.setString(4, action.id.value)
             ps.executeUpdate()
         }
     }
@@ -403,12 +425,15 @@ internal class SqliteTreePlanService(
         }
     }
 
-    override suspend fun reviseFocusWorkLog(log: TreeWorkLog) = writeUnit { c ->
+    override suspend fun reviseFocusWorkLog(log: TreeWorkLog, reassign: Boolean) = writeUnit { c ->
         val existing = queryWorkLog(c, log.id)
-        if (existing != null && existing.planId != log.planId) throw PlanTreeException("记录不属于这个计划")
-        if (queryPlan(c, log.planId) == null) return@writeUnit
-        val node = if (existing != null) existing.node else log.node
-        if (existing == null) node?.let { requireNode(c, log.planId, it) }
+        if (!reassign && existing != null && existing.planId != log.planId) throw PlanTreeException("记录不属于这个计划")
+        if (queryPlan(c, log.planId) == null) {
+            if (reassign) throw PlanTreeException("所选计划已不存在")
+            return@writeUnit
+        }
+        val node = if (existing != null && !reassign) existing.node else log.node
+        if (existing == null || reassign) node?.let { requireNode(c, log.planId, it) }
         require(log.minutes > 0)
         c.prepareStatement(
             """INSERT OR REPLACE INTO plan_work_log(id, plan_id, target_kind, target_id, minutes, logged_at, source, note)

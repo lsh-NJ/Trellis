@@ -36,7 +36,7 @@ enum class NotifyTarget(val wire: String, val tabIndex: Int) {
  * 测试和静音环境里满屏的 `Notifier { _, _ -> }` 都靠它做 SAM 转换，加抽象方法会全部失效。
  */
 internal interface TargetedNotifier : Notifier {
-    fun notify(title: String, body: String, target: NotifyTarget)
+    fun notify(title: String, body: String, target: NotifyTarget, focusSessionId: String? = null)
 }
 
 internal fun interface Notifier {

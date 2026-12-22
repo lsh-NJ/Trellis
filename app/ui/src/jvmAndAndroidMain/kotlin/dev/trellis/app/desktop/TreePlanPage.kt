@@ -120,7 +120,21 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
         if (snapshot == null || snapshot.plan.isArchived || savingNode) return
         if (parent != null && snapshot.themes.none { it.id == parent }) return
         collapsed = collapsed - treeThemePath(parent, snapshot.themes).map { it.id.value }.toSet()
-        draft = TreeNodeDraft(kind, parent, title = draft?.title.orEmpty())
+        draft = TreeNodeDraft(kind, parent, title = draft?.takeIf { it.editing == null }?.title.orEmpty())
+    }
+
+    fun editNode(ref: PlanNodeRef) {
+        if (snapshot == null || snapshot.plan.isArchived || savingNode) return
+        draft = when (ref.kind) {
+            PlanNodeKind.THEME -> snapshot.themes.firstOrNull { it.id.value == ref.id }?.let {
+                TreeNodeDraft(TreePlanAddKind.Theme, it.parentId, it.title, editing = ref)
+            }
+            PlanNodeKind.ACTION -> snapshot.actions.firstOrNull { it.id.value == ref.id }?.let {
+                TreeNodeDraft(TreePlanAddKind.Action, it.themeId, it.title, editing = ref)
+            }
+            PlanNodeKind.PLAN -> null
+        }
+        collapsed = collapsed - treeThemePath(draft?.parent, snapshot.themes).map { it.id.value }.toSet()
     }
 
     fun saveNode() {
@@ -129,7 +143,9 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
         savingNode = true
         scope.launch {
             try {
-                val ref = when (pending.kind) {
+                val ref = if (pending.editing != null) {
+                    pending.editing.takeIf { runtime.updateTreeNode(snapshot.plan.id, it, pending.parent, pending.title.trim()) }
+                } else when (pending.kind) {
                     TreePlanAddKind.Theme ->
                         runtime.createTreeTheme(snapshot.plan.id, pending.parent, pending.title.trim())
                             ?.let { PlanNodeRef(PlanNodeKind.THEME, it.value) }
@@ -141,7 +157,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                     selectNode(ref)
                     draft = null
                 } else {
-                    draft = pending.copy(error = runtime.treePlanMessage ?: "创建失败")
+                    draft = pending.copy(error = runtime.treePlanMessage ?: "保存失败")
                 }
             } finally {
                 savingNode = false
@@ -240,6 +256,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                     onAddTheme = addTheme,
                                     onAddAction = addAction,
                                     onAddUnder = ::newNode,
+                                    onEditNode = ::editNode,
                                     collapsed = collapsed,
                                     onToggleCollapse = toggleBranch,
                                     draft = draft,
@@ -278,6 +295,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                 onAddTheme = addTheme,
                                 onAddAction = addAction,
                                 onAddUnder = ::newNode,
+                                onEditNode = ::editNode,
                                 collapsed = collapsed,
                                 onToggleCollapse = toggleBranch,
                                 draft = draft,
@@ -317,8 +335,11 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
             onDismiss = { chooseLocation = false },
             onApply = { parent ->
                 chooseLocation = false
-                newNode(pending.kind, parent)
+                collapsed = collapsed - treeThemePath(parent, dialogSnapshot.themes).map { it.id.value }.toSet()
+                draft = pending.copy(parent = parent, error = null)
             },
+            movingTheme = pending.editing?.takeIf { it.kind == PlanNodeKind.THEME }?.let { TreeThemeId(it.id) },
+            editing = pending.editing != null,
         )
     }
     if (showDocEditor && dialogSnapshot != null) {
@@ -597,6 +618,7 @@ private fun TreePlanMain(
     onAddTheme: () -> Unit,
     onAddAction: () -> Unit,
     onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
+    onEditNode: (PlanNodeRef) -> Unit,
     collapsed: Set<String>,
     onToggleCollapse: (String) -> Unit,
     draft: TreeNodeDraft?,
@@ -677,6 +699,7 @@ private fun TreePlanMain(
                 onAddTheme = onAddTheme,
                 onAddAction = onAddAction,
                 onAddUnder = onAddUnder,
+                onEditNode = onEditNode,
                 draft = draft,
                 editor = editor,
             )
@@ -917,6 +940,7 @@ private fun TreeTopicsCard(
     onAddTheme: () -> Unit,
     onAddAction: () -> Unit,
     onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
+    onEditNode: (PlanNodeRef) -> Unit,
     draft: TreeNodeDraft?,
     editor: @Composable (Int) -> Unit,
 ) {
@@ -968,6 +992,7 @@ private fun TreeTopicsCard(
                     onSelect = onSelect,
                     onStartTimer = onStartTimer,
                     onAddUnder = onAddUnder,
+                    onEditNode = onEditNode,
                     draft = draft,
                     editor = editor,
                     onToggleAction = { action ->
@@ -984,6 +1009,7 @@ private fun TreeTopicsCard(
                     onClick = { onSelect(ref) },
                     onToggle = { scope.launch { runtime.setTreeActionDone(action.id, !action.done) } },
                     onStartTimer = { onStartTimer(ref, action.title) },
+                    onEdit = if (draft == null) ({ onEditNode(ref) }) else null,
                 )
             }
             if (draft?.kind == TreePlanAddKind.Action && draft.parent == null) editor(0)
@@ -1073,6 +1099,7 @@ private fun TreeThemeBranch(
     onStartTimer: (PlanNodeRef, String) -> Unit,
     onToggleAction: (TreeAction) -> Unit,
     onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
+    onEditNode: (PlanNodeRef) -> Unit,
     draft: TreeNodeDraft?,
     editor: @Composable (Int) -> Unit,
 ) {
@@ -1136,6 +1163,9 @@ private fun TreeThemeBranch(
         )
         if (!archived) TreeBranchAddMenu { kind -> onAddUnder(kind, theme.id) }
     }
+    if (selectedRow && !archived && draft == null) {
+        TreeNodeEditAction { onEditNode(PlanNodeRef(PlanNodeKind.THEME, id)) }
+    }
     if (expanded) {
         kids.forEach { child ->
             TreeThemeBranch(
@@ -1153,6 +1183,7 @@ private fun TreeThemeBranch(
                 onStartTimer = onStartTimer,
                 onToggleAction = onToggleAction,
                 onAddUnder = onAddUnder,
+                onEditNode = onEditNode,
                 draft = draft,
                 editor = editor,
             )
@@ -1170,6 +1201,7 @@ private fun TreeThemeBranch(
                 onClick = { onSelect(ref) },
                 onToggle = { onToggleAction(action) },
                 onStartTimer = { onStartTimer(ref, action.title) },
+                onEdit = if (draft == null) ({ onEditNode(ref) }) else null,
             )
         }
         if (draft?.kind == TreePlanAddKind.Action && draft.parent == theme.id) editor(depth + 1)
@@ -1187,6 +1219,7 @@ private fun TreeActionRow(
     onClick: () -> Unit,
     onToggle: () -> Unit,
     onStartTimer: () -> Unit,
+    onEdit: (() -> Unit)?,
 ) {
     val t = LocalTrellisTokens.current
     val id = action.id.value
@@ -1224,6 +1257,14 @@ private fun TreeActionRow(
         Text(treeShortMinutes(stats.actionMinutes[id] ?: 0), style = t.type.meta, color = t.colors.ink3)
         Spacer(Modifier.width(t.space.s))
         TreeTimerButton(enabled = !archived, running = running, onClick = onStartTimer)
+    }
+    if (selectedRow && !archived && onEdit != null) TreeNodeEditAction(onEdit)
+}
+
+@Composable
+private fun TreeNodeEditAction(onEdit: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        ChromeButton("修改", onClick = onEdit, filled = false, minHeight = 48.dp)
     }
 }
 

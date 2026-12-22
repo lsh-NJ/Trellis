@@ -200,7 +200,22 @@ private fun SlotCard(
     owner: PluginId?,
 ) {
     // 单个插件可以有自己的卡片样式；没设过就回到全局样式。
-    val style = LocalPluginCardStyle.current(owner) ?: LocalCardStyle.current
+    val overrideStyle = LocalPluginCardStyle.current(owner)
+    val content: @Composable () -> Unit = {
+        when (contribution) {
+            is ComposeSlot -> contribution.content()
+            is TextSlot -> TextSlotView(contribution.title, contribution.body)
+            is TemplateSlot -> TemplateSlotView(registry, contribution, refreshKey, onAction)
+            is DynamicSlot -> DynamicSlotView(contribution, refreshKey, onAction, owner)
+            else -> Text("此卡片类型当前未接入界面", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    val frame = LocalSlotCardFrame.current
+    if (frame != null) {
+        frame(overrideStyle, content)
+        return
+    }
+    val style = overrideStyle ?: LocalCardStyle.current
     val shape = RoundedCornerShape(style.radius)
     Box(modifier = Modifier.fillMaxWidth()) {
         // 不再画贴纸硬阴影：立体感只靠「卡面 vs 页面底」的色阶差（用户定的）。
@@ -222,13 +237,7 @@ private fun SlotCard(
         ) {
             // A-20/A-27：卡片内边距与宿主卡片统一到 18dp（原来 12dp，同屏两种边距）。
             Column(Modifier.padding(SlotCardContentPadding)) {
-                when (contribution) {
-                    is ComposeSlot -> contribution.content()
-                    is TextSlot -> TextSlotView(contribution.title, contribution.body)
-                    is TemplateSlot -> TemplateSlotView(registry, contribution, refreshKey, onAction)
-                    is DynamicSlot -> DynamicSlotView(contribution, refreshKey, onAction, owner)
-                    else -> Text("此卡片类型当前未接入界面", style = MaterialTheme.typography.bodySmall)
-                }
+                content()
             }
         }
     }

@@ -128,16 +128,16 @@ class LineRoleContractTest {
 
     @Test
     fun appScreenDecorativeLinesReadTheHairlineRole() {
-        // P2 起外壳「拒绝一切线」：导航竖线、任务行分隔、KPI 竖线、卡片描边全删，
-        // 契约反过来守「不许长回来」。
+        // v3.2 恢复指标格之间的发丝线，必须走共享分隔组件。
+        // 导航及任务行仍然不需要硬分隔。
         val src = source("AppScreen.kt")
         assertDoesNotUse(src, "val divider = LocalTrellisTokens.current.colors.rule", "AppScreen.NavRail 导航竖线（已删）")
         assertDoesNotUse(src, "HorizontalDivider(thickness = 1.dp", "AppScreen 任务行分隔线（已删）")
-        assertDoesNotUse(src, ".height(42.dp)", "AppScreen KPI 竖分隔（已删）")
+        assertUses(src, "TrellisVerticalDivider(Modifier.height(42.dp))", "AppScreen KPI 发丝线")
         assertDoesNotUse(
             src,
             ".border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)",
-            "AppScreen 卡片描边（已删）",
+            "AppScreen 手写卡片描边",
         )
         // 也不再有 drawLine 画出来的分隔（唯一允许的线在 Chrome.kt 的焦点环里）。
         assertDoesNotUse(src, "drawLine(", "AppScreen 里的手绘分隔线")

@@ -735,6 +735,31 @@ class AppRuntime private constructor() {
     val timerStarted: Boolean
         get() = timerElapsedSeconds > 0 || timerRunning || timerFinished || activeFocus?.timer != null
 
+    internal fun focusNotificationState(): FocusNotificationState? {
+        val session = activeFocus ?: return null
+        val countdown = timerMode == FocusMode.Countdown
+        val seconds = if (countdown) (timerTotalSeconds - timerElapsedSeconds).coerceAtLeast(0)
+            else timerElapsedSeconds
+        val display = when {
+            timerPendingCredit -> FocusNotificationDisplay.PendingCredit
+            timerFinished -> FocusNotificationDisplay.Finished
+            timerRunning -> {
+                val sample = timerSampleMs ?: return null
+                val offset = if (countdown) seconds else -seconds
+                FocusNotificationDisplay.Running(sample + offset * 1_000L, countdown)
+            }
+            else -> FocusNotificationDisplay.Paused(seconds)
+        }
+        return FocusNotificationState(session.id, timerTaskTitle.ifBlank { "专注计时" }, display)
+    }
+
+    internal fun revealFocusTimer(sessionId: String): Boolean {
+        if (activeFocus?.id != sessionId) return false
+        refreshTimerFromClock(notify = false)
+        timerVisible = true
+        return true
+    }
+
     /**
      * B-09 运行时兜底：已经有开始的计时时，这次「开计时」只把窗口亮出来。
      *
@@ -816,7 +841,14 @@ class AppRuntime private constructor() {
                         sessions += log.asFocusRecord(snapshot)
                     }
                 }
-                sessions
+                sessions.map { record ->
+                    val planId = record.planId?.takeIf { record.taskRef.startsWith("tree:") }
+                        ?.let(::TreePlanId) ?: return@map record
+                    val snapshot = snapshots.getOrPut(planId) { plans.snapshot(planId) } ?: return@map record
+                    val node = record.treeFocusNode() ?: PlanNodeRef(PlanNodeKind.PLAN, planId.value)
+                    val target = snapshot.manualFocusTarget(node, allowArchived = true) ?: return@map record
+                    record.copy(title = target.title, subtitle = target.subtitle)
+                }
             }
         }
         if (changed) {
@@ -868,7 +900,7 @@ class AppRuntime private constructor() {
         ))
     }
 
-    internal suspend fun changeFocusRecord(record: FocusSession, delete: Boolean = false) {
+    internal suspend fun changeFocusRecord(record: FocusSession, delete: Boolean = false, target: FocusRecordTarget? = null) {
         require(record.id != activeFocus?.id && record.status != "open") { "请先结束这段专注" }
         require(record.intervals.isNotEmpty() && record.intervals.all { interval -> interval.toMs?.let { it > interval.fromMs } == true } &&
             record.intervals.zipWithNext().all { (left, right) -> checkNotNull(left.toMs) <= right.fromMs }) {
@@ -880,7 +912,19 @@ class AppRuntime private constructor() {
                 val taskId = record.taskRef.takeIf { it.startsWith("task:") }?.removePrefix("task:")?.let(::TaskId)
                 val creditTask = record.creditTask ||
                     (taskId != null && planService.task(taskId)?.creditedFocusSessions?.containsKey(record.id) == true)
-                val pending = record.copy(status = if (delete) "deleting" else "saving", creditTask = creditTask)
+                val pending = if (target != null && !delete) {
+                    val current = treePlanServiceOrNull()?.snapshot(target.planId)?.manualFocusTarget(target.node)
+                    requireNotNull(current) { "所选计划节点已不可用，请重新选择。" }
+                    record.copy(
+                        planId = current.planId.value,
+                        taskRef = treeFocusRef(current.planId.value, current.node),
+                        title = current.title,
+                        subtitle = current.subtitle,
+                        workLogId = record.workLogId ?: focusWorkLogId(record.id),
+                        status = "reassigning",
+                        creditTask = creditTask,
+                    )
+                } else record.copy(status = if (delete) "deleting" else "saving", creditTask = creditTask)
                 store.save(pending)
                 applyFocusRecordChange(store, pending)
             }
@@ -893,6 +937,7 @@ class AppRuntime private constructor() {
 
     private suspend fun applyFocusRecordChange(store: FocusSessionStore, record: FocusSession) {
         val deleting = record.status == "deleting"
+        val reassigning = record.status == "reassigning"
         val planId = record.planId
         val linkedLogId = record.workLogId
         if (planId != null && linkedLogId != null && record.taskRef.startsWith("tree:")) {
@@ -904,14 +949,21 @@ class AppRuntime private constructor() {
                 plans.reviseFocusWorkLog(TreeWorkLog(
                     logId, TreePlanId(planId), record.treeFocusNode(), record.focusMinutes(),
                     checkNotNull(record.intervals.last().toMs), TreeWorkSource.MANUAL, record.note,
-                ))
+                ), reassign = reassigning)
+            }
+        }
+        if (reassigning && record.creditTask) {
+            // The session ID is also the durable credit key. Retrying a reassignment
+            // removes any remaining task credit even after a process interruption.
+            planService.tasks().filter { record.id in it.creditedFocusSessions }.forEach { task ->
+                planService.setFocusTime(task.id, 0, record.id)
             }
         }
         if (record.creditTask && record.taskRef.startsWith("task:")) {
             val taskId = TaskId(record.taskRef.removePrefix("task:"))
             planService.setFocusTime(taskId, if (deleting) 0 else record.focusMinutes(), record.id)
         }
-        if (deleting) store.discard(record.id) else store.save(record.copy(status = "closed"))
+        if (deleting) store.discard(record.id) else store.save(record.copy(status = "closed", creditTask = record.creditTask && !reassigning))
     }
 
     private fun persistFocus(session: FocusSession): Boolean =
@@ -1287,7 +1339,10 @@ class AppRuntime private constructor() {
             val (title, body) = timerFinishedNotice(timerTaskTitle, timerOnPlanNode)
             HostPlatform.beep()
             if (!windowFocused) {
-                notifyWithTarget(title, body, if (timerOnPlanNode) NotifyTarget.Plan else NotifyTarget.Chat)
+                notifyWithTarget(
+                    title, body, if (timerOnPlanNode) NotifyTarget.Plan else NotifyTarget.Chat,
+                    focusSessionId = activeFocus?.id,
+                )
             }
         }
     }
@@ -2175,11 +2230,11 @@ class AppRuntime private constructor() {
      * 桌面那三条命令行没有回调，忽略目标；安卓走 `PendingIntent`。
      * 通知失败一律吞掉 —— 该说的话已经落进会话/计划里了，通知只是提醒。
      */
-    internal fun notifyWithTarget(title: String, body: String, target: NotifyTarget) {
+    internal fun notifyWithTarget(title: String, body: String, target: NotifyTarget, focusSessionId: String? = null) {
         runCatching {
             val current = notifier
             if (current is TargetedNotifier) {
-                current.notify(title, body, target)
+                current.notify(title, body, target, focusSessionId)
             } else {
                 current.notify(title, body)
             }
@@ -6918,6 +6973,33 @@ class AppRuntime private constructor() {
         } catch (e: Exception) {
             treePlanMessage = "新建行动失败：" + (e.message ?: "未知错误")
             null
+        }
+    }
+
+    internal suspend fun updateTreeNode(planId: TreePlanId, ref: PlanNodeRef, parent: TreeThemeId?, title: String): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            val snapshot = requireNotNull(service.snapshot(planId))
+            when (ref.kind) {
+                PlanNodeKind.THEME -> {
+                    require(snapshot.themes.any { it.id.value == ref.id })
+                    service.updateTheme(TreeThemeId(ref.id), parent, title)
+                }
+                PlanNodeKind.ACTION -> {
+                    require(snapshot.actions.any { it.id.value == ref.id })
+                    service.updateAction(TreeActionId(ref.id), parent, title)
+                }
+                PlanNodeKind.PLAN -> return false
+            }
+            refreshTreePlans(planId)
+            focusRevision++
+            treePlanMessage = "已修改「" + title.trim() + "」"
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            treePlanMessage = "修改失败：" + (e.message ?: "未知错误")
+            false
         }
     }
 

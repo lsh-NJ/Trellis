@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -32,8 +33,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import dev.trellis.app.desktop.AppRuntime
-import dev.trellis.app.desktop.TAB_PLAN
-import dev.trellis.app.desktop.computeTreePlanStats
+import dev.trellis.app.desktop.ChromeTextField
+import dev.trellis.app.desktop.ContentShape
+import dev.trellis.app.desktop.LocalTrellisTokens
+import dev.trellis.app.desktop.TrellisDivider
+import dev.trellis.app.desktop.trellisRadius
+import dev.trellis.app.desktop.HomeOverviewProvider
+import dev.trellis.app.desktop.HomeLearningOverview
 import dev.trellis.domain.Task
 import dev.trellis.domain.TaskStatus
 import dev.trellis.kernel.slot.Slots
@@ -48,22 +54,29 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun TodayPage(runtime: AppRuntime) {
+    HomeOverviewProvider(runtime) { TodayPageContent(runtime) }
+}
+
+@Composable
+private fun TodayPageContent(runtime: AppRuntime) {
     val scope = rememberCoroutineScope()
+    @Suppress("UNUSED_VARIABLE") val tick = runtime.tick
     val now = runtime.clock.nowMs()
     val today = runtime.clock.today()
-    val startToday = startOfDayMs(today)
-    val endToday = startOfDayMs(today.plusDays(1))
+    val startToday = today.atStartOfDay(runtime.clock.zone).toInstant().toEpochMilli()
+    val endToday = today.plusDays(1).atStartOfDay(runtime.clock.zone).toInstant().toEpochMilli()
 
     val open = runtime.tasks.filter { !it.isDone }
     val overdue = open.filter { it.dueAt != null && it.dueAt!! < now }
     val dueToday = open.filter { it.dueAt != null && it.dueAt!! in now until endToday }
     val later = open.filter { it.dueAt != null && it.dueAt!! >= endToday }
     val someday = open.filter { it.dueAt == null }
-    val doneToday = runtime.tasks.filter { it.isDone && (it.completedAt ?: 0) >= startToday }
+    val doneToday = runtime.tasks.filter { it.isDone && it.completedAt?.let { at -> at in startToday until endToday } == true }
     val doneBefore = runtime.tasks.filter { it.isDone && (it.completedAt ?: 0) < startToday }
 
     var draft by remember { mutableStateOf("") }
     var sheetTaskId by remember { mutableStateOf<String?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
     val planNames = remember(runtime.planAll) { runtime.planAll.associate { it.id to it.title } }
 
     LazyColumn(
@@ -74,10 +87,7 @@ fun TodayPage(runtime: AppRuntime) {
         item {
             PageHead(
                 title = "今天",
-                subtitle = weekdayText(today) + " · 还有 " + open.size + " 件没做",
-                trailing = runtime.summary.streakDays.takeIf { it > 0 }?.let {
-                    { Pill("连续 $it 天", Tone.Good) }
-                },
+                subtitle = weekdayText(today) + if (open.isNotEmpty()) " · 还有 " + open.size + " 件没做" else "",
             )
         }
 
@@ -117,14 +127,11 @@ fun TodayPage(runtime: AppRuntime) {
             )
         }
 
-        // 本周进度：放在插件头卡之后、任务列表之前 —— 先回答「这周推到哪了」，
-        // 再回答「现在该做什么」。没有计划时卡片自己给一句引导，不消失。
-        item { if (runtime.planTreeEnabled) TreeWeekCard(runtime) else WeekCard(runtime) }
-
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
-                    PhoneField(
+                    ChromeTextField(
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = Touch),
                         value = draft,
                         onValueChange = { draft = it },
                         placeholder = "加一件要做的事",
@@ -152,28 +159,10 @@ fun TodayPage(runtime: AppRuntime) {
             }
         }
 
-        if (dueToday.isEmpty() && overdue.isEmpty()) {
-            item {
-                EmptyState(
-                    if (runtime.tasks.isEmpty()) "还没有任务" else "今天没有排定的事",
-                    "在上面加一条，或者去「计划」里排",
-                )
-            }
-        }
-
         if (dueToday.isNotEmpty()) {
             item { GroupHead("今天", dueToday.size) }
             dueToday.forEach { task ->
                 item(key = "t" + task.id.value) {
-                    TaskRow(runtime, task, planNames[task.planId?.value]) { sheetTaskId = task.id.value }
-                }
-            }
-        }
-
-        if (later.isNotEmpty()) {
-            item { GroupHead("之后", later.size) }
-            later.forEach { task ->
-                item(key = "l" + task.id.value) {
                     TaskRow(runtime, task, planNames[task.planId?.value]) { sheetTaskId = task.id.value }
                 }
             }
@@ -188,6 +177,18 @@ fun TodayPage(runtime: AppRuntime) {
             }
         }
 
+        if (later.isNotEmpty()) {
+            item { GroupHead("之后", later.size) }
+            later.forEach { task ->
+                item(key = "l" + task.id.value) {
+                    TaskRow(runtime, task, planNames[task.planId?.value]) { sheetTaskId = task.id.value }
+                }
+            }
+        }
+
+        item { HomeLearningOverview(runtime) }
+        if (!runtime.planTreeEnabled && runtime.planWeekProgress != null) item { WeekCard(runtime) }
+
         if (doneToday.isNotEmpty()) {
             item { GroupHead("今天完成", doneToday.size) }
             doneToday.forEach { task ->
@@ -198,8 +199,13 @@ fun TodayPage(runtime: AppRuntime) {
         }
 
         if (doneBefore.isNotEmpty()) {
-            item { GroupHead("更早完成", doneBefore.size) }
-            doneBefore.take(20).forEach { task ->
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("更早完成 · ${doneBefore.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                    PhoneButton(if (showHistory) "收起" else "展开", onClick = { showHistory = !showHistory }, filled = false)
+                }
+            }
+            if (showHistory) doneBefore.take(20).forEach { task ->
                 item(key = "e" + task.id.value) {
                     TaskRow(runtime, task, planNames[task.planId?.value], done = true) { sheetTaskId = task.id.value }
                 }
@@ -334,29 +340,6 @@ fun PageHead(title: String, subtitle: String? = null, trailing: (@Composable () 
     }
 }
 
-@Composable
-private fun TreeWeekCard(runtime: AppRuntime) {
-    val snapshot = runtime.treePlanSnapshot
-    CardBox {
-        SectionLabel("学习计划", action = "查看" to { runtime.currentTab = TAB_PLAN })
-        Spacer(Modifier.height(Gap.s))
-        if (snapshot == null) {
-            Text("还没有学习计划", style = MaterialTheme.typography.bodyMedium)
-        } else {
-            val today = runtime.clock.today()
-            val zone = runtime.clock.zone
-            val stats = remember(snapshot, today, zone) { computeTreePlanStats(snapshot, today, zone) }
-            Text(snapshot.plan.title, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(Gap.s))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                BigStat("${stats.todayMinutes} 分钟", "今天投入", Modifier.weight(1f))
-                BigStat("${stats.weekMinutes} 分钟", "本周投入", Modifier.weight(1f))
-                BigStat("${stats.weekPresence} 天", "本周在场", Modifier.weight(1f))
-            }
-        }
-    }
-}
-
 /** 模拟时间徽章：拨过日期就固定在首页最上面，带两个最常用的跳转。 */
 @Composable
 fun SimulatedBanner(runtime: AppRuntime) {
@@ -403,7 +386,7 @@ fun GroupHead(title: String, count: Int, warn: Boolean = false) {
                 .copy(alpha = 0.6f),
         )
         Spacer(Modifier.width(Gap.m))
-        Box(Modifier.weight(1f).height(1.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)))
+        TrellisDivider(Modifier.weight(1f))
     }
 }
 
@@ -417,10 +400,11 @@ private fun TaskRow(
     onOpen: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val tokens = LocalTrellisTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(trellisRadius(ContentShape.Block, tokens.radius)))
             .clickable(onClick = onOpen)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

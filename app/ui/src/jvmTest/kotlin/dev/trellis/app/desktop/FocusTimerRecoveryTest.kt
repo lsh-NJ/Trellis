@@ -11,6 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 
@@ -29,6 +30,76 @@ class FocusTimerRecoveryTest {
     )
 
     @Test
+    fun stopwatchNotificationUsesStableAnchorAndReopensOnlyItsOwnSession() = runTest {
+        val home = tempHome()
+        var uptime = 10_000L
+        val app = runtime(home, { uptime })
+        try {
+            app.addTask("正计时")
+            app.openTimer(app.tasks.single())
+            app.chooseTimerMode(FocusMode.Stopwatch)
+            assertNull(app.focusNotificationState())
+            app.startTimer()
+            val running = assertNotNull(app.focusNotificationState())
+            assertEquals(FocusNotificationDisplay.Running(10_000, countdown = false), running.display)
+
+            uptime += 17_000
+            app.timerTick()
+            assertEquals(running, app.focusNotificationState())
+            app.toggleTimerPause()
+            assertEquals(FocusNotificationDisplay.Paused(17), app.focusNotificationState()?.display)
+
+            uptime += 60_000
+            app.toggleTimerPause()
+            assertEquals(
+                FocusNotificationDisplay.Running(70_000, countdown = false),
+                app.focusNotificationState()?.display,
+            )
+            app.hideTimerWindow()
+            assertFalse(app.revealFocusTimer("obsolete-session"))
+            assertFalse(app.timerVisible)
+            assertTrue(app.revealFocusTimer(running.sessionId))
+            assertTrue(app.timerVisible)
+            app.stopTimerAndLog()
+            assertNull(app.focusNotificationState())
+            assertFalse(app.revealFocusTimer(running.sessionId))
+        } finally {
+            app.shutdown()
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun countdownNotificationMovesItsDeadlineOnExtensionAndStopsAtZero() = runTest {
+        val home = tempHome()
+        var uptime = 10_000L
+        val app = runtime(home, { uptime })
+        try {
+            app.addTask("倒计时")
+            app.openTimer(app.tasks.single())
+            app.chooseTimerMinutes(5)
+            app.startTimer()
+            val running = assertNotNull(app.focusNotificationState())
+            assertEquals(FocusNotificationDisplay.Running(310_000, countdown = true), running.display)
+            uptime += 51_000
+            app.timerTick()
+            assertEquals(running, app.focusNotificationState())
+
+            app.extendTimer(5)
+            assertEquals(
+                FocusNotificationDisplay.Running(610_000, countdown = true),
+                app.focusNotificationState()?.display,
+            )
+            uptime = 610_000
+            assertTrue(app.revealFocusTimer(running.sessionId))
+            assertEquals(FocusNotificationDisplay.Finished, app.focusNotificationState()?.display)
+        } finally {
+            app.shutdown()
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
     fun countdownRestoresPastItsDeadlineEvenWithoutAHeartbeat() = runTest {
         val home = tempHome()
         var uptime = 10_000L
@@ -38,13 +109,15 @@ class FocusTimerRecoveryTest {
         first.openTimer(task)
         first.chooseTimerMinutes(5)
         first.startTimer()
-        val start = assertNotNull(first.activeFocus).startedAt
+        val session = assertNotNull(first.activeFocus)
+        val start = session.startedAt
         first.shutdown()
 
         uptime += 420_000
         val recovered = runtime(home, { uptime })
         try {
             assertTrue(recovered.timerVisible)
+            assertTrue(recovered.revealFocusTimer(session.id))
             assertTrue(recovered.timerFinished)
             assertFalse(recovered.timerRunning)
             assertEquals(task.id, recovered.timerTaskId)

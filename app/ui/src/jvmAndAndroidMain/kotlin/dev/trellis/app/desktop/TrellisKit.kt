@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.trellis.ui.DynamicCardStyle
 
 // ---------------------------------------------------------------------------
 // 组件模板：两条轴决定一切
@@ -358,17 +360,19 @@ internal fun TrellisCardGroup(
      * 线只负责「把卡面从底上切出来」，不承担层级——层级仍旧靠色阶，控件才用接触影。
      */
     outlined: Boolean = false,
+    styleOverride: DynamicCardStyle? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val t = LocalTrellisTokens.current
-    val shape = RoundedCornerShape(t.radius.overlay + 2.dp)
+    val shape = RoundedCornerShape(styleOverride?.radius ?: (t.radius.overlay + 2.dp))
+    val surface = if (styleOverride?.filled == true) MaterialTheme.colorScheme.surfaceVariant else t.colors.surface
     val base = modifier
         .fillMaxWidth()
         .trellisRaised(t.elevation.card, shape)
         .clip(shape)
-        .background(t.colors.surface)
+        .background(surface)
     Column(
-        modifier = if (outlined) base.border(t.hairline, t.colors.edge, shape) else base,
+        modifier = if (styleOverride?.border ?: outlined) base.border(t.hairline, t.colors.edge, shape) else base,
         content = content,
     )
 }

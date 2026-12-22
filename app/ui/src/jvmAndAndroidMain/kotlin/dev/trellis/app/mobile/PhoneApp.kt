@@ -172,11 +172,20 @@ fun PhoneApp(
     onPickPluginArchive: ((onPicked: (java.io.File) -> Unit) -> Unit)? = null,
     /** 只给预览器用：进来就停在某个二级页（插件 / 活动 / 诊断）。 */
     startSubPage: PhoneSubPage? = null,
+    openFocusSessionId: String? = null,
+    openFocusToken: Int = 0,
 ) {
     PhoneTheme(runtime) {
         var tab by remember { mutableIntStateOf(startTab.coerceIn(0, PhoneTab.entries.size - 1)) }
         var sub by remember { mutableStateOf(startSubPage) }
         var runtimeTabSynced by remember { mutableStateOf(false) }
+        var openFocusSheet by remember { mutableStateOf(false) }
+
+        LaunchedEffect(runtime, openFocusSessionId, openFocusToken) {
+            if (openFocusSessionId != null && runtime.revealFocusTimer(openFocusSessionId)) {
+                openFocusSheet = true
+            }
+        }
 
         // 二级页的「返回」有两层：桌面二级页自己的返回键只复位运行时
         // （closeGoalScreen / closePractice / closePlanDocs），不会碰手机本地的 sub。
@@ -406,7 +415,7 @@ fun PhoneApp(
                         exit = slideOutVertically { it },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     ) {
-                        TimerBar(runtime)
+                        TimerBar(runtime, openFocusSheet) { openFocusSheet = false }
                     }
                 }
             }
@@ -523,8 +532,14 @@ private fun PhoneBottomBar(current: Int, hasUnreadChat: Boolean, onSelect: (Int)
 /** 计时器悬浮条：点开是小弹层，能停、能加时。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TimerBar(runtime: AppRuntime) {
+private fun TimerBar(runtime: AppRuntime, openFromNotification: Boolean, onNotificationOpened: () -> Unit) {
     var open by remember(runtime.timerTaskTitle) { mutableStateOf(!runtime.timerStarted) }
+    LaunchedEffect(openFromNotification) {
+        if (openFromNotification) {
+            open = true
+            onNotificationOpened()
+        }
+    }
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val label = when {

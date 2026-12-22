@@ -227,6 +227,7 @@ internal data class TreeNodeDraft(
     val parent: TreeThemeId?,
     val title: String = "",
     val error: String? = null,
+    val editing: PlanNodeRef? = null,
 )
 
 internal fun treeCreationParent(selected: PlanNodeRef?, snapshot: TreePlanSnapshot): TreeThemeId? =
@@ -287,7 +288,7 @@ internal fun TreeNodeInlineEditor(
         ChromeTextField(
             value = draft.title,
             onValueChange = onTitle,
-            placeholder = if (draft.kind == TreePlanAddKind.Theme) "新主题名称" else "新行动名称",
+            placeholder = if (draft.kind == TreePlanAddKind.Theme) "主题名称" else "行动名称",
             enabled = !saving,
             modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { event ->
                 if (saving || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -303,7 +304,7 @@ internal fun TreeNodeInlineEditor(
             Spacer(Modifier.weight(1f))
             ChromeTextLink("取消", onCancel, enabled = !saving)
             TrellisButton(
-                label = if (saving) "创建中…" else "创建",
+                label = if (saving) "保存中…" else if (draft.editing != null) "保存" else "创建",
                 onClick = onSave,
                 enabled = draft.title.isNotBlank() && !saving,
                 kind = TrellisButtonKind.Primary,
@@ -320,17 +321,22 @@ internal fun TreeNodeLocationDialog(
     initialParent: TreeThemeId?,
     onDismiss: () -> Unit,
     onApply: (TreeThemeId?) -> Unit,
+    movingTheme: TreeThemeId? = null,
+    editing: Boolean = false,
 ) {
     val t = LocalTrellisTokens.current
     val path = remember(snapshot.themes, initialParent) { treeThemePath(initialParent, snapshot.themes) }
     var expanded by remember { mutableStateOf(path.map { it.id }.toSet()) }
     var selected by remember { mutableStateOf(initialParent) }
-    val children = remember(snapshot.themes) { snapshot.themes.groupBy { it.parentId } }
+    val children = remember(snapshot.themes, movingTheme) {
+        // Removing the moving theme from traversal also removes every descendant.
+        snapshot.themes.filterNot { it.id == movingTheme }.groupBy { it.parentId }
+    }
     val selectedPath = treeThemePath(selected, snapshot.themes)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = t.colors.surfaceRaised,
-        title = { Text("选择创建位置", style = t.type.title) },
+        title = { Text(if (editing) "选择新位置" else "选择创建位置", style = t.type.title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(t.space.s)) {
                 Text(

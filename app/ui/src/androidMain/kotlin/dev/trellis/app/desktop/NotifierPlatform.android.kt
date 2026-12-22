@@ -36,7 +36,7 @@ internal object AndroidNotifications {
         }
     }
 
-    fun notify(title: String, body: String, target: NotifyTarget) {
+    fun notify(title: String, body: String, target: NotifyTarget, focusSessionId: String?) {
         val ctx = context ?: return
         val manager = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val icon = ctx.applicationInfo?.icon ?: android.R.drawable.ic_dialog_info
@@ -55,7 +55,9 @@ internal object AndroidNotifications {
                     .setContentText(body)
                     .setStyle(android.app.Notification.BigTextStyle().bigText(body))
                     .setAutoCancel(true)
-                    .setContentIntent(pendingIntentFor(ctx, target))
+                    .setContentIntent(
+                        focusSessionId?.let { focusTimerPendingIntent(ctx, it) } ?: pendingIntentFor(ctx, target),
+                    )
                     .build(),
             )
         }
@@ -91,12 +93,13 @@ internal object AndroidNotifications {
 /**
  * 安卓壳与共享层之间的 deeplink 约定。
  *
- * 只有两个字符串和一个映射，故意做得很小：壳负责「把 extra 读出来并选页签」，
+ * 壳负责「把 extra 读出来并打开对应界面」，
  * 共享层负责「页签序号是多少」。两边都不用认识对方的类。
  */
 object AndroidNav {
     /** 通知里带的 extra 名。 */
     const val EXTRA = "dev.trellis.nav"
+    const val FOCUS_SESSION_EXTRA = "dev.trellis.focus_session"
 
     /** 读 extra 并翻成页签序号；没有或认不出就返回 null。 */
     fun tabIndexFrom(intent: Intent?): Int? =
@@ -125,7 +128,7 @@ private object AndroidNotifier : TargetedNotifier {
         notify(title, body, NotifyTarget.Chat)
     }
 
-    override fun notify(title: String, body: String, target: NotifyTarget) {
-        AndroidNotifications.notify(title, body, target)
+    override fun notify(title: String, body: String, target: NotifyTarget, focusSessionId: String?) {
+        AndroidNotifications.notify(title, body, target, focusSessionId)
     }
 }

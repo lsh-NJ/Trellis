@@ -23,6 +23,29 @@ import kotlinx.coroutines.test.runTest
 
 class FocusRecordLedgerTest {
     @Test
+    fun homeSummaryUsesAllPlansAndTheSameCalendarBoundariesAsActivity() {
+        val today = LocalDate.parse("2026-12-14") // Monday
+        val zone = ZoneId.of("Asia/Shanghai")
+        val midnight = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        fun record(id: String, ref: String, plan: String?, from: Long, to: Long?) =
+            FocusSession(id, ref, id, "", plan, listOf(FocusInterval(from, to)), to ?: from)
+
+        val firstPlan = record("a", "tree:A/", "A", midnight - 60_000, midnight + 120_000)
+        val secondPlan = record("b", "tree:B/", "B", midnight + 180_000, midnight + 360_000)
+        val general = record("c", "focus:", null, midnight + 600_000, null)
+        val now = midnight + 660_000
+        val records = listOf(firstPlan, secondPlan, general, firstPlan)
+        val result = summarizeHomeFocus(records, today, zone, now)
+
+        assertEquals(360_000L, result.todayMs)
+        assertEquals(result.todayMs, result.weekMs)
+        assertEquals(mapOf("A" to 120_000L, "B" to 180_000L), result.timeByPlan)
+        assertEquals(60_000L, result.days[result.days.lastIndex - 1].totalMs)
+        assertEquals(focusDay(today, records.distinctBy { it.id }, zone, now).totalMs, result.todayMs)
+        assertEquals("b", result.recentPlanSlices.first().session.id)
+    }
+
+    @Test
     fun manualTargetsFollowTreeHierarchyAndRejectArchivedNodes() = runTest {
         val home = Files.createTempDirectory("trellis-focus-target").toFile()
         val runtime = AppRuntime.create(home, planTreeEnabled = true)
@@ -173,6 +196,56 @@ class FocusRecordLedgerTest {
             runtime.changeFocusRecord(revised, delete = true)
             assertEquals(0, runtime.planService.task(task.id)?.spentMinutes)
             assertTrue(runtime.focusSessions(day, day).isEmpty())
+        } finally {
+            runtime.shutdown()
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reassigningMovesTheSameRecordAcrossPlansAndRemovesOldTaskCredit() = runTest {
+        val home = Files.createTempDirectory("trellis-focus-reassign").toFile()
+        val runtime = AppRuntime.create(home, planTreeEnabled = true)
+        try {
+            runtime.addTask("待办")
+            val task = runtime.tasks.single()
+            val day = runtime.clock.today().minusDays(1)
+            val start = day.atTime(10, 0).atZone(runtime.clock.zone).toInstant().toEpochMilli()
+            val end = start + 10 * 60_000
+            val record = FocusSession("move-record", "task:" + task.id.value, task.title, "", null,
+                listOf(FocusInterval(start, end)), end, status = "closed", creditTask = true)
+            runtime.changeFocusRecord(record)
+            val first = assertNotNull(runtime.createTreePlan("甲"))
+            val theme = assertNotNull(runtime.createTreeTheme(first, null, "主题"))
+            val ref = PlanNodeRef(PlanNodeKind.THEME, theme.value)
+            val target = assertNotNull(runtime.treePlanService.snapshot(first)?.manualFocusTarget(ref))
+            runtime.changeFocusRecord(record, target = target)
+            assertEquals(0, runtime.planService.task(task.id)?.spentMinutes)
+            val moved = runtime.focusSessions(day, day).single()
+            assertEquals(record.id, moved.id)
+            assertEquals(target.node, moved.treeFocusNode())
+            val firstLog = assertNotNull(runtime.treePlanService.snapshot(first)).workLogs.single()
+            val second = assertNotNull(runtime.createTreePlan("乙"))
+            val action = assertNotNull(runtime.createTreeAction(second, null, "行动"))
+            val next = assertNotNull(runtime.treePlanService.snapshot(second)?.manualFocusTarget(PlanNodeRef(PlanNodeKind.ACTION, action.value)))
+            // Persist only the pending edit, simulating interruption before the plan ledger is updated.
+            FocusSessionStore(File(home, "activity/activity.db"), File(home, "plans/plan.db")).use {
+                it.save(moved.copy(status = "reassigning", planId = second.value,
+                    taskRef = treeFocusRef(second.value, next.node), title = next.title, subtitle = next.subtitle))
+            }
+            val latest = runtime.focusSessions(day, day).single()
+            assertEquals(record.id, latest.id)
+            assertEquals(next.node, latest.treeFocusNode())
+            assertEquals(record.intervals, latest.intervals)
+            assertTrue(assertNotNull(runtime.treePlanService.snapshot(first)).workLogs.isEmpty())
+            val secondLog = assertNotNull(runtime.treePlanService.snapshot(second)).workLogs.single()
+            assertEquals(firstLog.id, secondLog.id)
+            assertEquals(firstLog.minutes, secondLog.minutes)
+            assertEquals(next.node, secondLog.node)
+            assertTrue(runtime.updateTreeNode(second, next.node, null, "新行动"))
+            val renamed = runtime.focusSessions(day, day).single()
+            assertEquals("新行动", renamed.title)
+            assertEquals(next.node, renamed.treeFocusNode())
         } finally {
             runtime.shutdown()
             home.deleteRecursively()

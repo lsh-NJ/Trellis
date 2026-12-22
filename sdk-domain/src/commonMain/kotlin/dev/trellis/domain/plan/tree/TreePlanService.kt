@@ -32,6 +32,8 @@ interface TreePlanService : AutoCloseable {
 
     suspend fun renameTheme(themeId: TreeThemeId, title: String)
 
+    suspend fun updateTheme(themeId: TreeThemeId, parentThemeId: TreeThemeId?, title: String)
+
     /** 移动主题；会拒绝移动到自身或自己的子树下（防环）。 */
     suspend fun moveTheme(themeId: TreeThemeId, parentThemeId: TreeThemeId?)
 
@@ -41,6 +43,8 @@ interface TreePlanService : AutoCloseable {
     suspend fun createAction(planId: TreePlanId, themeId: TreeThemeId?, title: String): TreeAction
 
     suspend fun renameAction(actionId: TreeActionId, title: String)
+
+    suspend fun updateAction(actionId: TreeActionId, themeId: TreeThemeId?, title: String)
 
     suspend fun setActionDone(actionId: TreeActionId, done: Boolean)
 
@@ -69,7 +73,7 @@ interface TreePlanService : AutoCloseable {
     suspend fun workLogsOverlapping(fromMs: Long, toMs: Long): List<TreeWorkLog>
 
     /** 写入活动页的修订。ID 固定，允许重试，也允许修订已归档计划的历史投入。 */
-    suspend fun reviseFocusWorkLog(log: TreeWorkLog)
+    suspend fun reviseFocusWorkLog(log: TreeWorkLog, reassign: Boolean = false)
     suspend fun removeFocusWorkLog(workLogId: TreeWorkLogId)
 
     suspend fun deleteWorkLog(workLogId: TreeWorkLogId)

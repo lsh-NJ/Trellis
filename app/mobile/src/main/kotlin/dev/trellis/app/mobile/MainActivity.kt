@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.trellis.app.desktop.AndroidNav
+import dev.trellis.app.desktop.AndroidFocusNotificationEffect
 import dev.trellis.app.desktop.AppRuntime
 import dev.trellis.app.desktop.HostPlatform
 import dev.trellis.app.desktop.installAndroidNotifications
@@ -60,8 +61,20 @@ class MainActivity : ComponentActivity() {
 
     /** 每次点击自增 —— 「再点同一条通知」也要重新跳一次。 */
     private var openTabToken by mutableIntStateOf(0)
+    private var openFocusSessionId by mutableStateOf<String?>(null)
+    private var openFocusToken by mutableIntStateOf(0)
+    private var notificationRefreshToken by mutableIntStateOf(0)
+    private val requestNotificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { notificationRefreshToken++ }
 
-    private fun readOpenTab(intent: Intent?) {
+    private fun readNotificationTarget(intent: Intent?) {
+        val sessionId = intent?.getStringExtra(AndroidNav.FOCUS_SESSION_EXTRA)
+        if (sessionId != null) {
+            openFocusSessionId = sessionId
+            openFocusToken++
+            return
+        }
         val index = AndroidNav.tabIndexFrom(intent) ?: return
         openTab = index
         openTabToken++
@@ -79,12 +92,12 @@ class MainActivity : ComponentActivity() {
         installAndroidNotifications(applicationContext)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             runCatching {
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
+                requestNotificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
             }
         }
 
         // 冷启动时通知就在 intent 里（应用被杀掉的情况下点通知）。
-        readOpenTab(intent)
+        readNotificationTarget(intent)
 
         // 家目录放在应用私有目录：卸载即清，不需要任何存储权限。
         val home = File(filesDir, "trellis").apply { mkdirs() }
@@ -97,6 +110,9 @@ class MainActivity : ComponentActivity() {
                 home = home,
                 openTab = openTab,
                 openTabToken = openTabToken,
+                openFocusSessionId = openFocusSessionId,
+                openFocusToken = openFocusToken,
+                notificationRefreshToken = notificationRefreshToken,
                 // 运行时创建出来后交给 Activity：生命周期回调（onResume / onPause /
                 // onWindowFocusChanged）只有在 Activity 这一层才拿得到，Compose 里
                 // 用 LocalLifecycleOwner 也能做，但窗口焦点事件本来就属于 Activity。
@@ -114,6 +130,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         runtime?.onWindowFocused()
+        notificationRefreshToken++
     }
 
     override fun onPause() {
@@ -137,7 +154,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        readOpenTab(intent)
+        readNotificationTarget(intent)
     }
 
     override fun onDestroy() {
@@ -156,6 +173,9 @@ private fun MobileHost(
     home: File,
     openTab: Int?,
     openTabToken: Int,
+    openFocusSessionId: String?,
+    openFocusToken: Int,
+    notificationRefreshToken: Int,
     /** 运行时装配完成时回调一次，交给 Activity 存字段，供生命周期回调使用。 */
     onRuntimeReady: (AppRuntime) -> Unit,
 ) {
@@ -200,6 +220,7 @@ private fun MobileHost(
         failure != null -> BootFailure(failure!!)
         current == null -> BootSplash()
         else -> {
+            AndroidFocusNotificationEffect(current, R.drawable.ic_focus_timer, notificationRefreshToken)
             // 手机没有窗口 chrome，安全区在这里一次性让出来：
             // 共享界面不知道也不该知道「状态栏有多高」。
             Box(
@@ -218,6 +239,8 @@ private fun MobileHost(
                     // 通知点开落到哪一页，由壳从 intent 里读出来再交进去。
                     openTab = openTab,
                     openTabToken = openTabToken,
+                    openFocusSessionId = openFocusSessionId,
+                    openFocusToken = openFocusToken,
                     onPickPluginArchive = { onPicked ->
                         pendingPluginPick = onPicked
                         // 有些文件管理器把 zip 报成 octet-stream，所以显式列常见类型再兜底：

@@ -107,6 +107,36 @@ class TreePlanServiceTest {
     }
 
     @Test
+    fun editingNodesPreservesIdentityAndRejectsInvalidMovesAtomically(): Unit = runBlocking {
+        val (svc, _) = service()
+        try {
+            val plan = svc.createPlan("A")
+            val root = svc.createTheme(plan.id, null, "根")
+            val child = svc.createTheme(plan.id, root.id, "子")
+            val action = svc.createAction(plan.id, root.id, "行动")
+            val other = svc.createPlan("B")
+            val foreign = svc.createTheme(other.id, null, "别处")
+            svc.setActionDone(action.id, true)
+            assertFailsWith<PlanTreeException> { svc.updateTheme(root.id, child.id, "无效") }
+            assertFailsWith<PlanTreeException> { svc.updateAction(action.id, foreign.id, "无效") }
+            assertEquals(root.title, svc.snapshot(plan.id)!!.themes.single { it.id == root.id }.title)
+            assertEquals(action.title, svc.snapshot(plan.id)!!.actions.single().title)
+            svc.updateTheme(child.id, null, "新主题")
+            svc.updateAction(action.id, child.id, "新行动")
+            val snapshot = svc.snapshot(plan.id)!!
+            assertEquals("新主题", snapshot.themes.single { it.id == child.id }.title)
+            assertNull(snapshot.themes.single { it.id == child.id }.parentId)
+            val moved = snapshot.actions.single()
+            assertEquals(action.id, moved.id)
+            assertEquals(child.id, moved.themeId)
+            assertEquals("新行动", moved.title)
+            assertTrue(moved.done)
+        } finally {
+            svc.close()
+        }
+    }
+
+    @Test
     fun deletingThemeRequiresExplicitCascadeAndClearsTargets(): Unit = runBlocking {
         val (svc, _) = service()
         try {

@@ -39,6 +39,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import dev.trellis.domain.plan.tree.PlanNodeKind
+import dev.trellis.domain.plan.tree.TreePlanId
 import dev.trellis.domain.plan.tree.PlanNodeRef
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -81,6 +82,11 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
     var target by remember(id) {
         mutableStateOf(if (existing == null) runtime.selectedPlanFocusRecordTarget() else null)
     }
+    val originalTarget = existing?.takeIf { it.taskRef.startsWith("tree:") }?.let { record ->
+        record.planId?.let { planId ->
+            FocusRecordTarget(TreePlanId(planId), record.treeFocusNode() ?: PlanNodeRef(PlanNodeKind.PLAN, planId), record.title, record.subtitle)
+        }
+    }
     var targets by remember { mutableStateOf<List<FocusRecordBranch>?>(null) }
     var expanded by remember { mutableStateOf<Set<PlanNodeRef>>(emptySet()) }
     var targetError by remember { mutableStateOf(false) }
@@ -94,7 +100,7 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
             try {
                 val trees = runtime.focusRecordTrees()
                 targets = trees
-                expanded = target?.let { selected -> trees.flatMap { it.pathTo(selected) }.toSet() }
+                expanded = (target ?: originalTarget)?.let { selected -> trees.flatMap { it.pathTo(selected) }.toSet() }
                     ?: trees.singleOrNull()?.let { setOf(it.target.node) }.orEmpty()
                 targetError = false
             } catch (cancelled: CancellationException) {
@@ -138,7 +144,7 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
                         startedAt = parsed.first().fromMs,
                         lastSeenMs = checkNotNull(parsed.last().toMs),
                         note = note.trim(),
-                    ))
+                    ), target = selected)
                 }
                 onDismiss()
             } catch (cancelled: CancellationException) {
@@ -204,7 +210,7 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
                             targets.isNullOrEmpty() -> Text("还没有可关联的计划，请先在计划页创建。")
                             else -> targets.orEmpty().forEach { branch ->
                                 FocusTargetBranch(
-                                    branch, 0, target, expanded,
+                                    branch, 0, target ?: originalTarget, expanded,
                                     onToggle = { node -> expanded = if (node in expanded) expanded - node else expanded + node },
                                     onSelect = { target = it; picking = false },
                                 )
@@ -212,16 +218,22 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
                         }
                     }
                     else -> {
-                        if (existing == null) {
-                            ChromeTextLink(
-                                target?.let { "关联到 ${it.title} · 更换" } ?: "选择计划、主题或行动（必选）",
-                                { picking = true; error = null },
+                        if (existing == null || runtime.planTreeEnabled) {
+                            Text(target?.title ?: existing?.title ?: "尚未选择关联对象", style = t.type.control)
+                            ChromeButton(
+                                if (target != null || existing != null) "更换关联" else "选择关联对象",
+                                onClick = { picking = true; error = null },
                                 enabled = !saving,
+                                filled = false,
+                                minHeight = 48.dp,
                             )
-                            target?.let { Text(it.subtitle, style = t.type.meta, color = t.colors.ink3) }
-                        } else if (existing.taskRef == "focus:") {
+                            (target?.subtitle ?: existing?.subtitle)?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = t.type.meta, color = t.colors.ink3)
+                            }
+                        }
+                        if (existing?.taskRef == "focus:" && target == null) {
                             ChromeTextField(title, { title = it }, Modifier.fillMaxWidth(), placeholder = "专注名称")
-                        } else {
+                        } else if (existing != null && !runtime.planTreeEnabled) {
                             Text(existing.title, style = t.type.control)
                         }
                         intervals.forEachIndexed { index, interval ->

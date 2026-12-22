@@ -1,5 +1,6 @@
 package dev.trellis.ui
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -35,3 +36,6 @@ val LocalCardStyle = staticCompositionLocalOf { DynamicCardStyle() }
  * 和布局一样：没点名的卡片不会被改，也不会被藏起来。
  */
 val LocalPluginCardStyle = staticCompositionLocalOf<(PluginId?) -> DynamicCardStyle?> { { null } }
+
+/** A host page may supply its shared card component for slot contributions. */
+val LocalSlotCardFrame = staticCompositionLocalOf<(@Composable (DynamicCardStyle?, @Composable () -> Unit) -> Unit)?> { null }
