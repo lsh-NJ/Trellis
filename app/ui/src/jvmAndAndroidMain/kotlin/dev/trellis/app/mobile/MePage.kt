@@ -133,7 +133,9 @@ fun MePage(runtime: AppRuntime, onOpen: (PhoneSubPage) -> Unit) {
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Text(
-                                label.substringBefore("(").substringBefore("（").trim(),
+                                if (key == dev.trellis.app.desktop.DEFAULT_THEME && runtime.uiPrefs.palette == "default" &&
+                                    !LocalPhoneDark.current
+                                ) "林间 C" else label.substringBefore("(").substringBefore("（").trim(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (active) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant,

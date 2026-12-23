@@ -17,6 +17,7 @@ import dev.trellis.app.desktop.AppRuntime
 import dev.trellis.app.desktop.AppTheme
 import dev.trellis.app.desktop.LocalTrellisTokens
 
+internal val LocalPhoneDark = staticCompositionLocalOf { false }
 val LocalCardColor = staticCompositionLocalOf { Color.Unspecified }
 
 /** 等宽字体：数字、状态、栏目标签。 */
@@ -55,15 +56,26 @@ internal fun PhoneTheme(runtime: AppRuntime, content: @Composable () -> Unit) {
         "dark" -> true
         else -> isSystemInDarkTheme()
     }
+    val forest = !dark && prefs.theme == dev.trellis.app.desktop.DEFAULT_THEME && prefs.palette == "default"
     AppTheme(
         prefs = prefs,
-        themeScheme = runtime.themeScheme(dark),
+        themeScheme = if (forest) Forest.scheme else runtime.themeScheme(dark),
         dark = dark,
         chrome = runtime.chromeStyle(),
         extra = runtime.extraColors(dark),
     ) {
-        CompositionLocalProvider(LocalCardColor provides LocalTrellisTokens.current.colors.surface) {
-            MaterialTheme(typography = PhoneTypography, content = content)
+        val tokens = LocalTrellisTokens.current
+        CompositionLocalProvider(
+            LocalPhoneDark provides dark,
+            LocalForest provides forest,
+            LocalTrellisTokens provides if (forest) Forest.tokens(tokens) else tokens,
+            LocalCardColor provides tokens.colors.surface,
+        ) {
+            MaterialTheme(typography = if (forest) PhoneTypography.copy(
+                headlineMedium = PhoneTypography.headlineMedium.copy(fontSize = 26.sp),
+                titleMedium = PhoneTypography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
+                labelSmall = PhoneTypography.bodySmall,
+            ) else PhoneTypography, content = content)
         }
     }
 }

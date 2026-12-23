@@ -1,5 +1,8 @@
 package dev.trellis.app.desktop
 
+import dev.trellis.app.mobile.Forest
+import dev.trellis.app.mobile.LocalForest
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.hoverable
@@ -180,7 +183,11 @@ internal fun ChromeButton(
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
     val tokens = LocalTrellisTokens.current
-    val paint = chromeButtonPaint(
+    val paint = if (LocalForest.current && enabled && (destructive || !filled)) {
+        val base = if (destructive) Forest.scheme.errorContainer else Forest.secondary
+        val foreground = if (destructive) Forest.scheme.error else Forest.onSecondary
+        ButtonPaint(if (pressed) lerp(base, foreground, .1f) else base, foreground)
+    } else chromeButtonPaint(
         enabled = enabled,
         filled = filled,
         destructive = destructive,

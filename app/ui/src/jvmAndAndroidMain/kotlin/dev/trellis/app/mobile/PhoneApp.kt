@@ -1,5 +1,12 @@
 package dev.trellis.app.mobile
 
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import dev.trellis.app.desktop.capsuleEdgeMotion
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -343,7 +350,8 @@ fun PhoneApp(
             }
         }
 
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val forest = LocalForest.current
+        BoxWithConstraints(Modifier.fillMaxSize().then(if (forest) Modifier.forestBackdrop().imePadding() else Modifier)) {
             // 页面内容限宽：平板上拉到 1000dp 也不该让一行字横穿整屏。
             val contentMax = 560.dp
 
@@ -490,39 +498,61 @@ private fun WrappedPage(title: String, onBack: () -> Unit, content: @Composable 
 @Composable
 private fun PhoneBottomBar(current: Int, hasUnreadChat: Boolean, onSelect: (Int) -> Unit) {
     val tokens = LocalTrellisTokens.current
-    Column(Modifier.fillMaxWidth().background(tokens.colors.surfaceBase), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.fillMaxWidth().height(tokens.hairline).background(tokens.colors.rule))
-        Row(
-            Modifier.widthIn(max = 560.dp).fillMaxWidth().selectableGroup().padding(horizontal = Gap.s, vertical = Gap.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Gap.xs),
-        ) {
-            PhoneTab.entries.forEachIndexed { index, item ->
-                val selected = index == current
-                val color = if (selected) tokens.colors.accent else tokens.colors.ink2
-                val icon = when (item) {
-                    PhoneTab.Today -> NavTasksIcon
-                    PhoneTab.Plan -> NavPlanIcon
-                    PhoneTab.Chat -> NavChatIcon
-                    PhoneTab.Knowledge -> NavKnowledgeIcon
-                    PhoneTab.Me -> Icons.Outlined.Settings
+    val forest = LocalForest.current
+    val panel = if (forest) Modifier.navigationBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)
+        .widthIn(max = 560.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Forest.navigation)
+        else Modifier.fillMaxWidth().background(tokens.colors.surfaceBase)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(panel, horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!forest) Box(Modifier.fillMaxWidth().height(tokens.hairline).background(tokens.colors.rule))
+            Box(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = Gap.s, vertical = Gap.xs)) {
+                if (forest) BoxWithConstraints(Modifier.matchParentSize()) {
+                    val step = (maxWidth + Gap.xs) / PhoneTab.entries.size
+                    val motion = updateTransition(current, label = "底栏")
+                    val start by motion.animateDp(
+                        transitionSpec = { capsuleEdgeMotion(leading = targetState < initialState) },
+                        label = "起点",
+                    ) { step * it }
+                    val end by motion.animateDp(
+                        transitionSpec = { capsuleEdgeMotion(leading = targetState > initialState) },
+                        label = "终点",
+                    ) { step * (it + 1) }
+                    Box(Modifier.offset(x = start).width((end - start - Gap.xs).coerceAtLeast(0.dp))
+                        .fillMaxHeight().background(Forest.selected, CircleShape))
                 }
-                Column(
-                    Modifier.weight(1f).clip(CircleShape)
-                        .background(if (selected) tokens.colors.accentSoft else Color.Transparent)
-                        .selectable(selected, role = Role.Tab, onClick = { onSelect(index) })
-                        .padding(vertical = Gap.s),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                Row(
+                    Modifier.fillMaxWidth().selectableGroup(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Gap.xs),
                 ) {
-                    Box {
-                        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
-                        if (item == PhoneTab.Chat && hasUnreadChat) {
-                            Box(Modifier.align(Alignment.TopEnd).size(5.dp).background(tokens.colors.danger, CircleShape))
+                    PhoneTab.entries.forEachIndexed { index, item ->
+                        val selected = index == current
+                        val color = if (selected) tokens.colors.accent else tokens.colors.ink2
+                        val icon = when (item) {
+                            PhoneTab.Today -> NavTasksIcon
+                            PhoneTab.Plan -> NavPlanIcon
+                            PhoneTab.Chat -> NavChatIcon
+                            PhoneTab.Knowledge -> NavKnowledgeIcon
+                            PhoneTab.Me -> Icons.Outlined.Settings
+                        }
+                        Column(
+                            Modifier.weight(1f).clip(CircleShape)
+                                .background(if (selected && !forest) tokens.colors.accentSoft else Color.Transparent)
+                                .selectable(selected, role = Role.Tab, onClick = { onSelect(index) })
+                                .padding(vertical = Gap.s),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Box {
+                                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+                                if (item == PhoneTab.Chat && hasUnreadChat) {
+                                    Box(Modifier.align(Alignment.TopEnd).size(5.dp).background(tokens.colors.danger, CircleShape))
+                                }
+                            }
+                            Text(item.label, style = tokens.type.meta, color = color, maxLines = 1,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                         }
                     }
-                    Text(item.label, style = tokens.type.meta, color = color, maxLines = 1,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
         }

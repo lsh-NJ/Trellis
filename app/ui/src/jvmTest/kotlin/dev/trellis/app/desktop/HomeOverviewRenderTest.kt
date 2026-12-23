@@ -40,13 +40,21 @@ class HomeOverviewRenderTest {
         val first = assertNotNull(runtime.createTreePlan("算法"))
         val firstTarget = assertNotNull(runtime.selectedPlanFocusRecordTarget())
         runtime.addManualFocusRecord("first", firstTarget, listOf(FocusInterval(end - 3_600_000, end - 1_800_000)), "")
+        listOf(25, 48, 12, 0, 21, 32).forEachIndexed { index, minutes ->
+            if (minutes > 0) {
+                val start = today.minusDays(6L - index).atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
+                runtime.addManualFocusRecord("history-$index", firstTarget,
+                    listOf(FocusInterval(start, start + minutes * 60_000L)), "")
+            }
+        }
         val second = assertNotNull(runtime.createTreePlan("机器学习"))
         runtime.treePlanSelection = second to PlanNodeRef(PlanNodeKind.PLAN, second.value)
         val secondTarget = assertNotNull(runtime.selectedPlanFocusRecordTarget())
         runtime.addManualFocusRecord("second", secondTarget, listOf(FocusInterval(end - 1_800_000, end)), "")
-        runtime.addTask("复习今天的内容", today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1)
-
         try {
+            renderHome(runtime, mobile = true, width = 412, withTask = false)
+            runtime.addTask("复习今天的内容", today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1)
+            renderHome(runtime, mobile = true, width = 360, fontScale = 1.3f)
             renderHome(runtime, mobile = true)
             renderHome(runtime, mobile = false)
             runtime.updateUiPrefs(runtime.uiPrefs.copy(appearance = "dark"))
@@ -60,9 +68,15 @@ class HomeOverviewRenderTest {
         assertTrue(first != second)
     }
 
-    private suspend fun renderHome(runtime: AppRuntime, mobile: Boolean, dark: Boolean = false) {
-        val width = if (mobile) 390 else 1180
-        val height = 800
+    private suspend fun renderHome(
+        runtime: AppRuntime,
+        mobile: Boolean,
+        dark: Boolean = false,
+        width: Int = if (mobile) 390 else 1180,
+        fontScale: Float = 1f,
+        withTask: Boolean = true,
+    ) {
+        val height = if (withTask) 800 else 920
         val roots = mutableSetOf<RootForTest>()
         val context = object : ComposeSceneContext {
             override val platformContext = object : PlatformContext by PlatformContext.Empty {
@@ -73,7 +87,7 @@ class HomeOverviewRenderTest {
             }
         }
         val surface = Surface.makeRasterN32Premul(width, height)
-        val scene = CanvasLayersComposeScene(density = Density(1f), size = IntSize(width, height), composeSceneContext = context)
+        val scene = CanvasLayersComposeScene(density = Density(1f, fontScale), size = IntSize(width, height), composeSceneContext = context)
         fun SemanticsNode.descendants(): Sequence<SemanticsNode> =
             sequenceOf(this) + children.asSequence().flatMap { it.descendants() }
         fun nodes() = roots.flatMap { it.semanticsOwner.rootSemanticsNode.descendants().toList() }
@@ -100,15 +114,20 @@ class HomeOverviewRenderTest {
             for (attempt in 0..80) {
                 surface.canvas.clear(0)
                 scene.render(surface.canvas.asComposeCanvas(), System.nanoTime())
-                if (find("今日专注时长") != null && find("复习今天的内容") != null &&
+                if (find("今日专注时长") != null && (!withTask || find("复习今天的内容") != null) &&
                     (mobile || find("算法") != null && find("机器学习") != null)
                 ) break
                 delay(25)
             }
             assertNotNull(find("今日专注时长"))
             assertNotNull(find("本周专注时长"))
-            val task = assertNotNull(find("复习今天的内容"))
-            assertTrue(task.boundsInRoot.bottom < 720, "待办应完整显示在第一视窗")
+            if (withTask) {
+                val task = assertNotNull(find("复习今天的内容"))
+                assertTrue(task.boundsInRoot.bottom < 720, "待办应完整显示在第一视窗")
+            } else {
+                assertNotNull(find("最近七天"))
+                assertTrue(find("新任务") == null)
+            }
             val activityAction = assertNotNull(nodes().firstOrNull {
                 it.config.getOrNull(SemanticsActions.OnClick) != null &&
                     it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "活动" } == true
@@ -123,7 +142,12 @@ class HomeOverviewRenderTest {
             }
             val png = surface.makeImageSnapshot().use { frame -> checkNotNull(frame.encodeToData()).use { it.bytes } }
             val platform = if (mobile) "phone" else "desktop"
-            val suffix = if (dark) "-dark" else ""
+            val suffix = when {
+                dark -> "-dark"
+                !withTask -> "-summary"
+                fontScale > 1f -> "-large"
+                else -> ""
+            }
             File("build/ui-shot-home-overview-$platform$suffix.png").writeBytes(png)
         } finally {
             scene.close()

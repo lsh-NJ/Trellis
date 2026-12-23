@@ -79,6 +79,7 @@ private fun TodayPageContent(runtime: AppRuntime) {
     var showHistory by remember { mutableStateOf(false) }
     val planNames = remember(runtime.planAll) { runtime.planAll.associate { it.id to it.title } }
 
+    val forest = LocalForest.current
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = Gap.l, end = Gap.l, top = Gap.s, bottom = Gap.xxl),
@@ -118,17 +119,20 @@ private fun TodayPageContent(runtime: AppRuntime) {
 
         // 插件卡片：首页顶部与分区贡献。手机不砍这块，否则「插件化」在手机上就只剩个设置页。
         item {
-            SlotArea(
-                runtime.kernel.extensions,
-                Slots.HomeHeader,
-                refreshKey = runtime.tick,
-                onAction = { owner, action -> runtime.performSlotAction(owner, action) },
-                layout = runtime.layoutFor(Slots.HomeHeader.id),
-            )
+            androidx.compose.runtime.CompositionLocalProvider(LocalOverviewSurface provides forest) {
+                SlotArea(
+                    runtime.kernel.extensions,
+                    Slots.HomeHeader,
+                    refreshKey = runtime.tick,
+                    onAction = { owner, action -> runtime.performSlotAction(owner, action) },
+                    layout = runtime.layoutFor(Slots.HomeHeader.id),
+                )
+            }
         }
 
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val input = if (forest) Modifier.background(Forest.card, RoundedCornerShape(50)).padding(2.dp) else Modifier
+            Row(input, verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     ChromeTextField(
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = Touch),
@@ -137,9 +141,10 @@ private fun TodayPageContent(runtime: AppRuntime) {
                         placeholder = "加一件要做的事",
                     )
                 }
-                Spacer(Modifier.width(Gap.s))
+                if (!forest) Spacer(Modifier.width(Gap.s))
                 PhoneButton(
-                    label = "加入",
+                    label = if (forest) "+" else "加入",
+                    accessibilityLabel = if (forest) "加入" else null,
                     enabled = draft.isNotBlank(),
                     onClick = {
                         val text = draft
@@ -213,6 +218,10 @@ private fun TodayPageContent(runtime: AppRuntime) {
         }
 
         item {
+            // JVM phone previews also load the desktop-only task board. Android never registers it.
+            if (dev.trellis.app.desktop.HostPlatform.isDesktop &&
+                runtime.kernel.extensions.all(Slots.HomeSection).singleOrNull()?.id == "plan-board"
+            ) return@item
             SlotArea(
                 runtime.kernel.extensions,
                 Slots.HomeSection,

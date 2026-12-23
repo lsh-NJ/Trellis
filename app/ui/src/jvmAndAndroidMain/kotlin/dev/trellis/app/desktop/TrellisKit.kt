@@ -1,5 +1,8 @@
 package dev.trellis.app.desktop
 
+import dev.trellis.app.mobile.Forest
+import dev.trellis.app.mobile.LocalForest
+
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.tween
@@ -364,8 +367,14 @@ internal fun TrellisCardGroup(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val t = LocalTrellisTokens.current
-    val shape = RoundedCornerShape(styleOverride?.radius ?: (t.radius.overlay + 2.dp))
-    val surface = if (styleOverride?.filled == true) MaterialTheme.colorScheme.surfaceVariant else t.colors.surface
+    val forest = LocalForest.current
+    val shape = RoundedCornerShape(styleOverride?.radius ?: if (forest) t.radius.card else (t.radius.overlay + 2.dp))
+    val surface = when {
+        styleOverride?.filled == true -> MaterialTheme.colorScheme.surfaceVariant
+        !forest -> t.colors.surface
+        dev.trellis.app.mobile.LocalOverviewSurface.current -> Forest.overview
+        else -> Forest.card
+    }
     val base = modifier
         .fillMaxWidth()
         .trellisRaised(t.elevation.card, shape)
@@ -601,7 +610,7 @@ internal fun TrellisSegmented(
 }
 
 /** 前缘先加速伸向目标，后缘轻微延后并较慢收齐。 */
-private fun capsuleEdgeMotion(leading: Boolean) = tween<Dp>(
+internal fun capsuleEdgeMotion(leading: Boolean) = tween<Dp>(
     durationMillis = if (leading) 215 else 260,
     delayMillis = if (leading) 0 else 35,
     easing = CubicBezierEasing(0.24f, 0f, 0.28f, 1f),

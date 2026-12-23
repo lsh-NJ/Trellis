@@ -14,6 +14,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trellis.activity.FocusSession
+import dev.trellis.app.mobile.Forest
+import dev.trellis.app.mobile.LocalForest
+import androidx.compose.ui.text.font.FontWeight
 import dev.trellis.ui.DynamicCardStyle
 import dev.trellis.ui.LocalCardStyle
 import dev.trellis.ui.LocalSlotCardFrame
@@ -130,7 +133,9 @@ internal fun HomeOverviewProvider(runtime: AppRuntime, content: @Composable () -
         LocalHomeCardStyle provides cardStyle,
         LocalSlotCardFrame provides { pluginStyle, body ->
             TrellisCardGroup(outlined = true, styleOverride = pluginStyle ?: cardStyle) {
-                Column(Modifier.padding(18.dp)) { body() }
+                val padding = if (LocalForest.current) Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    else Modifier.padding(18.dp)
+                Column(padding) { body() }
             }
         },
         content = content,
@@ -140,7 +145,14 @@ internal fun HomeOverviewProvider(runtime: AppRuntime, content: @Composable () -
 /** Home actions share the glass secondary button and the mobile touch target. */
 @Composable
 internal fun HomeCardAction(label: String, onClick: () -> Unit) {
-    ChromeButton(label = label, onClick = onClick, filled = false, minHeight = 48.dp)
+    if (LocalForest.current) {
+        Row(Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick)
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center) {
+            Text(label, color = Forest.link)
+            Text("  ›", color = Forest.link)
+        }
+    } else ChromeButton(label = label, onClick = onClick, filled = false, minHeight = 48.dp)
 }
 
 /** Cross-plan progress and recent focus, shared by desktop and phone. */
@@ -150,6 +162,7 @@ internal fun HomeLearningOverview(runtime: AppRuntime) {
     val focus = data.focus
     val tokens = LocalTrellisTokens.current
     val scope = rememberCoroutineScope()
+    val forest = LocalForest.current
     val plans = runtime.treePlanAll.filter {
         !it.plan.isArchived || (focus?.timeByPlan?.get(it.plan.id.value) ?: 0L) > 0
     }
@@ -161,15 +174,46 @@ internal fun HomeLearningOverview(runtime: AppRuntime) {
     Column(verticalArrangement = Arrangement.spacedBy(tokens.space.m)) {
         if (recent != null) {
             val plan = plans.first { it.plan.id.value == recent.planId }
-            BentoCard(title = "继续学习", trailing = {
-                HomeCardAction("打开", onClick = {
-                    scope.launch {
-                        runtime.selectTreePlan(plan.plan.id)
-                        runtime.treePlanSelection = recent.treeFocusNode()?.let { plan.plan.id to it }
-                        runtime.currentTab = TAB_PLAN
+            val openPlan: () -> Unit = {
+                scope.launch {
+                    runtime.selectTreePlan(plan.plan.id)
+                    runtime.treePlanSelection = recent.treeFocusNode()?.let { plan.plan.id to it }
+                    runtime.currentTab = TAB_PLAN
+                }
+            }
+            if (forest) {
+                TrellisCardGroup(outlined = true, styleOverride = LocalHomeCardStyle.current) {
+                    Row(Modifier.fillMaxWidth().clickable(onClick = openPlan).padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val tint = Forest.plan(plan.plan.id.value)
+                        Box(Modifier.size(48.dp).background(tint.copy(alpha = .12f), RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center) {
+                            androidx.compose.foundation.Canvas(Modifier.size(24.dp)) {
+                                val w = size.width
+                                val folder = androidx.compose.ui.graphics.Path().apply {
+                                    moveTo(.08f*w, .2f*w)
+                                    lineTo(.4f*w, .2f*w)
+                                    lineTo(.5f*w, .32f*w)
+                                    lineTo(.92f*w, .32f*w)
+                                    lineTo(.92f*w, .84f*w)
+                                    lineTo(.08f*w, .84f*w)
+                                    close()
+                                }
+                                drawPath(folder, tint, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx(),
+                                    join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("继续学习", style = tokens.type.meta, color = Forest.muted)
+                            Text(recent.title.removePrefix(plan.plan.title + " / "), style = tokens.type.title,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (recent.title != plan.plan.title) Text(plan.plan.title, style = tokens.type.meta,
+                                color = Forest.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text("›", style = tokens.type.page, color = Forest.link)
                     }
-                })
-            }) {
+                }
+            } else BentoCard(title = "继续学习", trailing = { HomeCardAction("打开", openPlan) }) {
                 Text(recent.title, style = tokens.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (recent.title != plan.plan.title) {
                     Text(plan.plan.title, style = tokens.type.meta, color = tokens.colors.ink3)
@@ -181,11 +225,15 @@ internal fun HomeLearningOverview(runtime: AppRuntime) {
                 HomeCardAction("全部计划", onClick = { runtime.currentTab = TAB_PLAN })
             }) {
                 val activeCount = plans.count { !it.plan.isArchived }
-                if (activeCount > 0) Text("$activeCount 个进行中", style = tokens.type.meta, color = tokens.colors.ink3)
-                if (focus?.timeByPlan?.isNotEmpty() == true) {
+                if (!forest && activeCount > 0) Text("$activeCount 个进行中", style = tokens.type.meta, color = tokens.colors.ink3)
+                if (!forest && focus?.timeByPlan?.isNotEmpty() == true) {
                     Text("本周专注分布", style = tokens.type.meta, color = tokens.colors.ink3)
                 }
-                plans.sortedByDescending { focus?.timeByPlan?.get(it.plan.id.value) ?: 0L }.forEach { summary ->
+                var expanded by remember { mutableStateOf(false) }
+                val hidden = if (forest && focus != null && focus.weekMs > 0 && !expanded)
+                    plans.filter { (focus.timeByPlan[it.plan.id.value] ?: 0L) == 0L && it.doneActionCount == 0 }
+                else emptyList()
+                (plans - hidden.toSet()).sortedByDescending { focus?.timeByPlan?.get(it.plan.id.value) ?: 0L }.forEach { summary ->
                     val ms = focus?.timeByPlan?.get(summary.plan.id.value) ?: 0L
                     Column(Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(trellisRadius(ContentShape.Block, tokens.radius)))
@@ -199,17 +247,17 @@ internal fun HomeLearningOverview(runtime: AppRuntime) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(tokens.space.s)) {
                             Text(summary.plan.title, Modifier.weight(1f), style = tokens.type.body,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (ms > 0L) Text(focusDuration(ms), style = tokens.type.control, color = tokens.colors.accent)
+                            if (ms > 0L) Text(if (forest) focusDuration(ms).replace("′", "m") else focusDuration(ms), style = tokens.type.control, color = tokens.colors.accent)
                         }
                         if (ms > 0L && focus != null && focus.weekMs > 0) {
                             val fraction = (ms.toDouble() / focus.weekMs).coerceIn(0.0, 1.0).toFloat()
                             Spacer(Modifier.height(4.dp))
-                            Box(Modifier.fillMaxWidth().height(4.dp)
+                            Box(Modifier.fillMaxWidth().height(if (forest) 8.dp else 4.dp)
                                 .clip(RoundedCornerShape(trellisRadius(ContentShape.Micro, tokens.radius)))
                                 .background(trellisFill(SurfaceKind.Flat, tokens.colors))) {
                                 Box(Modifier.fillMaxWidth(fraction).fillMaxHeight()
                                     .clip(RoundedCornerShape(trellisRadius(ContentShape.Micro, tokens.radius)))
-                                    .background(tokens.colors.accent))
+                                    .background(if (forest) Forest.plan(summary.plan.id.value) else tokens.colors.accent))
                             }
                         }
                         if (summary.doneActionCount > 0) {
@@ -222,6 +270,7 @@ internal fun HomeLearningOverview(runtime: AppRuntime) {
                         }
                     }
                 }
+                if (hidden.isNotEmpty()) HomeCardAction("另有 ${hidden.size} 个计划") { expanded = true }
             }
         }
         if (focus != null && focus.days.any { it.totalMs > 0 }) {
@@ -238,9 +287,11 @@ internal fun HomeLearningOverview(runtime: AppRuntime) {
                                 val fraction = day.totalMs.toFloat() / max
                                 if (day.totalMs > 0) Box(Modifier.fillMaxWidth(0.72f).height((fraction * 56).coerceAtLeast(3f).dp)
                                     .clip(RoundedCornerShape(trellisRadius(ContentShape.Micro, tokens.radius)))
-                                    .background(tokens.colors.accent))
+                                    .background(if (forest && day.date != focus.today) Forest.historical else tokens.colors.accent))
                             }
-                            Text("${day.date.monthValue}/${day.date.dayOfMonth}", style = tokens.type.meta,
+                            Text(if (forest) day.date.dayOfMonth.toString() else "${day.date.monthValue}/${day.date.dayOfMonth}",
+                                style = tokens.type.meta,
+                                fontWeight = if (forest && day.date == focus.today) FontWeight.Bold else null,
                                 color = if (day.date == focus.today) tokens.colors.accent else tokens.colors.ink3,
                                 maxLines = 1)
                         }

@@ -982,12 +982,12 @@ internal fun BentoCard(
             trailing()
         }
         // A-27：卡片内标题与正文间距 14 → 12（只有 4 的倍数与 12/16 两档）。
-        Spacer(Modifier.height(LocalTrellisTokens.current.space.m))
+        Spacer(Modifier.height(if (dev.trellis.app.mobile.LocalForest.current) 4.dp else LocalTrellisTokens.current.space.m))
         content()
     }
     if (framed) {
         TrellisCardGroup(modifier = modifier, outlined = true, styleOverride = LocalHomeCardStyle.current) {
-            Column(Modifier.padding(18.dp), content = body)
+            Column(Modifier.then(if (dev.trellis.app.mobile.LocalForest.current) Modifier.padding(horizontal = 16.dp, vertical = 10.dp) else Modifier.padding(18.dp)), content = body)
         }
     } else {
         Column(modifier.fillMaxWidth(), content = body)
@@ -1497,7 +1497,15 @@ internal fun Header(runtime: AppRuntime, framed: Boolean = true) {
     }) {
         if (cells.isNotEmpty()) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                if (maxWidth < 240.dp || LocalDensity.current.fontScale >= 1.4f) {
+                val stack = if (dev.trellis.app.mobile.LocalForest.current && cells.size > 1) {
+                    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+                    val width = (maxWidth - tokens.space.s * 2 - tokens.hairline) / 2
+                    val available = with(LocalDensity.current) { width.toPx() }
+                    cells.any { cell ->
+                        measurer.measure(cell.value.replace("′", "m"), tokens.type.stat, maxLines = 1).size.width > available
+                    }
+                } else maxWidth < 240.dp || LocalDensity.current.fontScale >= 1.4f
+                if (stack) {
                     Column(verticalArrangement = Arrangement.spacedBy(tokens.space.s)) {
                         cells.forEach { FocusMetricCell(it, Modifier.fillMaxWidth()) }
                     }
@@ -1533,6 +1541,7 @@ internal fun Header(runtime: AppRuntime, framed: Boolean = true) {
 
 @Composable
 private fun FocusMetricCell(cell: FocusMetric, modifier: Modifier) {
+    val forest = dev.trellis.app.mobile.LocalForest.current
     Column(modifier) {
         Text(
             cell.label,
@@ -1540,9 +1549,9 @@ private fun FocusMetricCell(cell: FocusMetric, modifier: Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            cell.value,
+            if (forest) cell.value.replace("′", "m") else cell.value,
             style = LocalTrellisTokens.current.type.stat,
-            color = cell.color,
+            color = if (forest) MaterialTheme.colorScheme.onSurface else cell.color,
         )
     }
 }
