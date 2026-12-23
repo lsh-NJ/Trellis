@@ -1,6 +1,7 @@
 # 组件模板 · 两条轴（UI 开发唯一入口）
 
 > 这份文件是 UI 的**施工图**。做界面时不要凭感觉挑圆角和颜色，只填两个枚举。
+> 移动端浅色主题另读[林间 C](../mobile-forest.md)，背景、卡面与语义配色按该规范，形状、玻璃材质与交互沿用本页。
 > 视觉样张：[component-gallery.png](component-gallery.png)（由 `ComponentGalleryRenderTest` 生成，2× 像素）。
 
 ---
