@@ -158,6 +158,9 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                             ?.let { PlanNodeRef(PlanNodeKind.ACTION, it.value) }
                 }
                 if (ref != null) {
+                    if (compactLayout && pending.editing != null) {
+                        collapsed = collapsed - treeThemePath(pending.parent, snapshot.themes).map { it.id.value }.toSet()
+                    }
                     selectNode(ref)
                     draft = null
                 } else {
@@ -169,6 +172,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
         }
     }
 
+    val modalEdit = compactLayout && draft?.editing != null
     val editor: @Composable (Int) -> Unit = { depth ->
         draft?.let { pending ->
             TreeNodeInlineEditor(
@@ -302,7 +306,7 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                 onEditNode = ::editNode,
                                 collapsed = collapsed,
                                 onToggleCollapse = toggleBranch,
-                                draft = draft,
+                                draft = draft.takeUnless { modalEdit },
                                 editor = editor,
                                 onEditDoc = { showDocEditor = true },
                                 onAddMilestone = { showMilestone = true },
@@ -332,6 +336,19 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
     }
     val dialogSnapshot = runtime.treePlanSnapshot
     val pending = draft
+    if (modalEdit && pending != null && dialogSnapshot != null) {
+        val location = (listOf(dialogSnapshot.plan.title) +
+            treeThemePath(pending.parent, dialogSnapshot.themes).map { it.title }).joinToString(" / ")
+        TreeNodeEditDialog(
+            draft = pending,
+            location = location,
+            saving = savingNode,
+            onTitle = { draft = pending.copy(title = it, error = null) },
+            onLocation = { chooseLocation = true },
+            onSave = ::saveNode,
+            onDismiss = { if (!savingNode) draft = null },
+        )
+    }
     if (chooseLocation && pending != null && dialogSnapshot != null) {
         TreeNodeLocationDialog(
             snapshot = dialogSnapshot,
@@ -339,7 +356,9 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
             onDismiss = { chooseLocation = false },
             onApply = { parent ->
                 chooseLocation = false
-                collapsed = collapsed - treeThemePath(parent, dialogSnapshot.themes).map { it.id.value }.toSet()
+                if (!modalEdit) {
+                    collapsed = collapsed - treeThemePath(parent, dialogSnapshot.themes).map { it.id.value }.toSet()
+                }
                 draft = pending.copy(parent = parent, error = null)
             },
             movingTheme = pending.editing?.takeIf { it.kind == PlanNodeKind.THEME }?.let { TreeThemeId(it.id) },
@@ -704,6 +723,7 @@ private fun TreePlanMain(
                 onAddAction = onAddAction,
                 onAddUnder = onAddUnder,
                 onEditNode = onEditNode,
+                compact = compactHeader,
                 draft = draft,
                 editor = editor,
             )
@@ -945,6 +965,7 @@ private fun TreeTopicsCard(
     onAddAction: () -> Unit,
     onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
     onEditNode: (PlanNodeRef) -> Unit,
+    compact: Boolean,
     draft: TreeNodeDraft?,
     editor: @Composable (Int) -> Unit,
 ) {
@@ -997,6 +1018,7 @@ private fun TreeTopicsCard(
                     onStartTimer = onStartTimer,
                     onAddUnder = onAddUnder,
                     onEditNode = onEditNode,
+                    compact = compact,
                     draft = draft,
                     editor = editor,
                     onToggleAction = { action ->
@@ -1013,6 +1035,7 @@ private fun TreeTopicsCard(
                     onClick = { onSelect(ref) },
                     onToggle = { scope.launch { runtime.setTreeActionDone(action.id, !action.done) } },
                     onStartTimer = { onStartTimer(ref, action.title) },
+                    compact = compact,
                     onEdit = if (draft == null) ({ onEditNode(ref) }) else null,
                 )
             }
@@ -1104,6 +1127,7 @@ private fun TreeThemeBranch(
     onToggleAction: (TreeAction) -> Unit,
     onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
     onEditNode: (PlanNodeRef) -> Unit,
+    compact: Boolean,
     draft: TreeNodeDraft?,
     editor: @Composable (Int) -> Unit,
 ) {
@@ -1165,9 +1189,16 @@ private fun TreeThemeBranch(
             running = runningRow,
             onClick = { onStartTimer(PlanNodeRef(PlanNodeKind.THEME, id), theme.title) },
         )
-        if (!archived) TreeBranchAddMenu { kind -> onAddUnder(kind, theme.id) }
+        if (!archived) {
+            val add: (TreePlanAddKind) -> Unit = { onAddUnder(it, theme.id) }
+            if (compact) TreeNodeMenu(
+                title = theme.title,
+                onAdd = add,
+                onEdit = { onEditNode(PlanNodeRef(PlanNodeKind.THEME, id)) },
+            ) else TreeBranchAddMenu(add)
+        }
     }
-    if (selectedRow && !archived && draft == null) {
+    if (!compact && selectedRow && !archived && draft == null) {
         TreeNodeEditAction { onEditNode(PlanNodeRef(PlanNodeKind.THEME, id)) }
     }
     if (expanded) {
@@ -1188,6 +1219,7 @@ private fun TreeThemeBranch(
                 onToggleAction = onToggleAction,
                 onAddUnder = onAddUnder,
                 onEditNode = onEditNode,
+                compact = compact,
                 draft = draft,
                 editor = editor,
             )
@@ -1205,6 +1237,7 @@ private fun TreeThemeBranch(
                 onClick = { onSelect(ref) },
                 onToggle = { onToggleAction(action) },
                 onStartTimer = { onStartTimer(ref, action.title) },
+                compact = compact,
                 onEdit = if (draft == null) ({ onEditNode(ref) }) else null,
             )
         }
@@ -1223,6 +1256,7 @@ private fun TreeActionRow(
     onClick: () -> Unit,
     onToggle: () -> Unit,
     onStartTimer: () -> Unit,
+    compact: Boolean,
     onEdit: (() -> Unit)?,
 ) {
     val t = LocalTrellisTokens.current
@@ -1261,8 +1295,12 @@ private fun TreeActionRow(
         Text(treeShortMinutes(stats.actionMinutes[id] ?: 0), style = t.type.meta, color = t.colors.ink3)
         Spacer(Modifier.width(t.space.s))
         TreeTimerButton(enabled = !archived, running = running, onClick = onStartTimer)
+        if (compact && !archived) {
+            if (onEdit != null) TreeNodeMenu(title = action.title, onEdit = onEdit)
+            else Spacer(Modifier.width(TreeNodeMenuSize))
+        }
     }
-    if (selectedRow && !archived && onEdit != null) TreeNodeEditAction(onEdit)
+    if (!compact && selectedRow && !archived && onEdit != null) TreeNodeEditAction(onEdit)
 }
 
 @Composable

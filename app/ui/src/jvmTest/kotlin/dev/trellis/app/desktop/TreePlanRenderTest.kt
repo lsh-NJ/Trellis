@@ -11,7 +11,22 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.PlatformRootForTest
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.scene.CanvasLayersComposeScene
+import androidx.compose.ui.scene.ComposeSceneContext
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Density
+import kotlinx.coroutines.delay
+import org.jetbrains.skia.Surface
 import dev.trellis.app.mobile.PhoneTheme
 import dev.trellis.app.mobile.Forest
 import dev.trellis.app.mobile.PhoneApp
@@ -148,6 +163,99 @@ class TreePlanRenderTest {
             assertEquals(1, cancels)
         } finally {
             scene.close()
+            runtime.shutdown()
+        }
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test
+    fun phoneNodeSelectionKeepsRowsStableAndMenuOpensEditor() = runBlocking {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        runtime.updateUiPrefs(runtime.uiPrefs.copy(appearance = "light"))
+        val plan = requireNotNull(runtime.createTreePlan("期末复习"))
+        val theme = requireNotNull(runtime.createTreeTheme(plan, null, "网络信息安全"))
+        val destination = requireNotNull(runtime.createTreeTheme(plan, null, "计算机网络"))
+        val action = requireNotNull(runtime.createTreeAction(plan, null, "整理笔记"))
+        val roots = mutableSetOf<RootForTest>()
+        val context = object : ComposeSceneContext {
+            override val platformContext = object : PlatformContext by PlatformContext.Empty {
+                override val windowInfo = object : WindowInfo {
+                    override val isWindowFocused = true
+                    override val containerSize = IntSize(360, 1400)
+                }
+                override val rootForTestListener = object : PlatformContext.RootForTestListener {
+                    override fun onRootForTestCreated(root: PlatformRootForTest) { roots += root }
+                    override fun onRootForTestDisposed(root: PlatformRootForTest) { roots -= root }
+                }
+            }
+        }
+        val surface = Surface.makeRasterN32Premul(360, 1400)
+        val scene = CanvasLayersComposeScene(density = Density(1f), size = IntSize(360, 1400), composeSceneContext = context)
+        fun SemanticsNode.descendants(): Sequence<SemanticsNode> =
+            sequenceOf(this) + children.asSequence().flatMap { it.descendants() }
+        fun nodes() = roots.flatMap { it.semanticsOwner.rootSemanticsNode.descendants().toList() }
+        fun frame() {
+            surface.canvas.clear(0)
+            scene.render(surface.canvas.asComposeCanvas(), System.nanoTime())
+        }
+        suspend fun text(label: String): SemanticsNode {
+            repeat(30) {
+                frame()
+                nodes().lastOrNull { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
+                }?.let { return it }
+                delay(16)
+            }
+            error("Missing label: $label")
+        }
+        fun click(node: SemanticsNode) = requireNotNull(node.config.getOrNull(SemanticsActions.OnClick)?.action).invoke()
+        fun snapshot(filename: String) {
+            surface.makeImageSnapshot().use { image ->
+                image.encodeToData()?.use { File("build/$filename").writeBytes(it.bytes) }
+            }
+        }
+        scene.setContent { PhoneTheme(runtime) { Box(Modifier.fillMaxSize().forestBackdrop()) {
+            TreePlanScreen(runtime, compactLayout = true)
+        } } }
+        try {
+            repeat(5) { frame(); delay(15) }
+            val following = text("计算机网络").boundsInRoot.top
+            runtime.treePlanSelection = plan to PlanNodeRef(PlanNodeKind.THEME, theme.value)
+            frame()
+            assertEquals(following, text("计算机网络").boundsInRoot.top)
+            assertTrue(nodes().none { it.config.getOrNull(SemanticsProperties.Text)?.any { value -> value.text == "修改" } == true })
+            snapshot("phone-tree-selection.png")
+            for ((name, kind) in listOf("网络信息安全" to "主题", "整理笔记" to "行动")) {
+                click(nodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("$name，更多操作") == true })
+                frame()
+                click(text("修改"))
+                frame()
+                text("修改$kind")
+                if (kind == "主题") {
+                    delay(230)
+                    frame()
+                    snapshot("phone-tree-edit.png")
+                    click(nodes().first { it.config.getOrNull(SemanticsActions.OnClick)?.label == "更改位置" })
+                    frame()
+                    text("选择新位置")
+                    click(text("计算机网络"))
+                    click(text("使用此位置"))
+                    frame()
+                }
+                val input = nodes().first { it.config.getOrNull(SemanticsActions.SetText) != null }
+                requireNotNull(input.config.getOrNull(SemanticsActions.SetText)?.action).invoke(AnnotatedString(name + "（已改）"))
+                frame()
+                click(text("保存"))
+                repeat(15) { delay(15); frame() }
+            }
+            val saved = requireNotNull(runtime.treePlanSnapshot)
+            val edited = saved.themes.first { it.id == theme }
+            assertEquals("网络信息安全（已改）", edited.title)
+            assertEquals(destination, edited.parentId)
+            assertEquals("整理笔记（已改）", saved.actions.first { it.id == action }.title)
+        } finally {
+            scene.close()
+            surface.close()
             runtime.shutdown()
         }
     }

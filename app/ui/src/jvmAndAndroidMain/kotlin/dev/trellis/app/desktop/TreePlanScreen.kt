@@ -261,6 +261,76 @@ internal fun TreeBranchAddMenu(onAdd: (TreePlanAddKind) -> Unit) {
     }
 }
 
+internal val TreeNodeMenuSize = 40.dp
+
+@Composable
+internal fun TreeNodeMenu(
+    title: String,
+    onEdit: () -> Unit,
+    onAdd: ((TreePlanAddKind) -> Unit)? = null,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TrellisButton(
+            label = "⋯",
+            modifier = Modifier.semantics { contentDescription = "$title，更多操作" },
+            onClick = { open = true },
+            kind = TrellisButtonKind.Ghost,
+            height = TreeNodeMenuSize,
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("修改") }, onClick = { open = false; onEdit() })
+            if (onAdd != null) {
+                DropdownMenuItem(text = { Text("新建子主题") }, onClick = { open = false; onAdd(TreePlanAddKind.Theme) })
+                DropdownMenuItem(text = { Text("新建行动") }, onClick = { open = false; onAdd(TreePlanAddKind.Action) })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TreeNodeEditDialog(
+    draft: TreeNodeDraft,
+    location: String,
+    saving: Boolean,
+    onTitle: (String) -> Unit,
+    onLocation: () -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val t = LocalTrellisTokens.current
+    val kind = if (draft.kind == TreePlanAddKind.Theme) "主题" else "行动"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = t.colors.surfaceRaised,
+        title = { Text("修改$kind", style = t.type.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(t.space.s)) {
+                Text("${kind}名称", style = t.type.meta)
+                ChromeTextField(draft.title, onTitle, Modifier.fillMaxWidth(), placeholder = "${kind}名称", enabled = !saving)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(t.radius.small))
+                        .clickable(enabled = !saving, onClickLabel = "更改位置", onClick = onLocation),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(t.space.s),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("所在位置", style = t.type.meta)
+                        Text(location, style = t.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text("更改 ›", style = t.type.control, color = t.colors.accent)
+                }
+                draft.error?.let { Text(it, style = t.type.meta, color = t.colors.danger) }
+            }
+        },
+        dismissButton = { ChromeButton("取消", onDismiss, enabled = !saving, filled = false, minHeight = 48.dp) },
+        confirmButton = {
+            ChromeButton(if (saving) "保存中…" else "保存", onSave,
+                enabled = !saving && draft.title.isNotBlank(), minHeight = 48.dp)
+        },
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TreeNodeInlineEditor(
