@@ -16,6 +16,7 @@ import dev.trellis.app.mobile.PhoneTheme
 import dev.trellis.app.mobile.Forest
 import dev.trellis.app.mobile.PhoneApp
 import dev.trellis.app.mobile.forestBackdrop
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -255,11 +256,14 @@ class TreePlanRenderTest {
                     listOf(dev.trellis.activity.FocusInterval(0L, ms)), ms)
                 FocusDay(date, if (ms == 0L) emptyList() else listOf(FocusSlice(session, 0L, ms)))
             }
+            var headerHeight = 0
             render(runtime, "build/forest-calendar.png", width = 720, height = 1450) {
                 PhoneTheme(runtime) {
                     Column(Modifier.fillMaxSize().forestBackdrop().padding(16.dp)) {
-                        ActivityHeader(runtime, {}, ActivityMode.Range, {}, today, today, {},
-                            days.first().date, today, {}, {}, {}, null, {})
+                        Box(Modifier.onSizeChanged { headerHeight = it.height }) {
+                            ActivityHeader(runtime, {}, ActivityMode.Range, {}, today, today, {},
+                                days.first().date, today, {}, {}, {}, null, {})
+                        }
                         Box(Modifier.padding(vertical = 12.dp)) {
                             ActivitySummary(days.sumOf { it.totalMs }, "累计专注", null, days.count { it.totalMs > 0 })
                         }
@@ -267,7 +271,7 @@ class TreePlanRenderTest {
                     }
                 }
             }
-            Unit
+            assertTrue(headerHeight in 1..260, "360dp 宽度下活动标题和范围控制应在 130dp 内，实际 ${headerHeight / 2}dp")
         } finally {
             runtime.shutdown()
         }
