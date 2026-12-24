@@ -364,6 +364,7 @@ internal fun TrellisCardGroup(
      */
     outlined: Boolean = false,
     styleOverride: DynamicCardStyle? = null,
+    surfaceTint: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val t = LocalTrellisTokens.current
@@ -372,6 +373,7 @@ internal fun TrellisCardGroup(
     val surface = when {
         styleOverride?.filled == true -> MaterialTheme.colorScheme.surfaceVariant
         !forest -> t.colors.surface
+        surfaceTint != null -> surfaceTint
         dev.trellis.app.mobile.LocalOverviewSurface.current -> Forest.overview
         else -> Forest.card
     }

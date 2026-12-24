@@ -1,5 +1,9 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.ui.unit.sp
+import dev.trellis.app.mobile.Forest
+import dev.trellis.app.mobile.LocalForest
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -507,7 +511,7 @@ private fun LazyListScope.treePlanRows(
     items(plans, key = { it.plan.id.value }) { summary ->
         TreePlanSidebarRow(
             summary = summary,
-            planColor = runtime.focusPlanColor(summary.plan.id.value),
+            planColor = if (LocalForest.current) Forest.plan(summary.plan.id.value) else runtime.focusPlanColor(summary.plan.id.value),
             selected = summary.plan.id == runtime.treePlanFocusId,
             minHeight = rowHeight,
             onClick = { onSelect(summary.plan.id) },
@@ -652,7 +656,7 @@ private fun TreePlanMain(
             TreePlanHeader(
                 plan = plan,
                 summary = snapshot.summary,
-                planColor = runtime.focusPlanColor(plan.id.value),
+                planColor = if (LocalForest.current) Forest.plan(plan.id.value) else runtime.focusPlanColor(plan.id.value),
                 compact = compactHeader,
                 onEditDoc = onEditDoc,
                 onArchive = { onArchive(!plan.isArchived) },
@@ -884,7 +888,7 @@ private fun TreeMetrics(stats: TreePlanStats, summary: TreePlanSummary, compact:
                 TrellisDivider()
                 Row {
                     TreeMetricCell("今天投入", treeTodayMinutes(stats.todayMinutes), "", Modifier.weight(1f))
-                    TreeMetricCell("已完成行动", "${summary.doneActionCount} / ${summary.actionCount}", "", Modifier.weight(1f))
+                    if (!LocalForest.current || summary.actionCount > 0) TreeMetricCell("已完成行动", "${summary.doneActionCount} / ${summary.actionCount}", "", Modifier.weight(1f))
                 }
             }
         }
@@ -1075,7 +1079,7 @@ private fun TreeRootRow(
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(treeShortMinutes(stats.totalMinutes), style = t.type.meta, color = t.colors.ink2, fontWeight = FontWeight.Medium)
-            Text("今天 " + treeTodayMinutes(stats.todayMinutes), style = t.type.caption, color = t.colors.ink3)
+            if (!LocalForest.current) Text("今天 " + treeTodayMinutes(stats.todayMinutes), style = t.type.caption, color = t.colors.ink3)
         }
         Spacer(Modifier.width(t.space.s))
         TreeTimerButton(running = running, onClick = onTimer)
@@ -1153,7 +1157,7 @@ private fun TreeThemeBranch(
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(treeShortMinutes(stats.themeMinutes[id] ?: 0), style = t.type.meta, color = t.colors.ink2, fontWeight = FontWeight.Medium)
-            Text("今天 " + treeTodayMinutes(stats.themeToday[id] ?: 0), style = t.type.caption, color = t.colors.ink3)
+            if (!LocalForest.current) Text("今天 " + treeTodayMinutes(stats.themeToday[id] ?: 0), style = t.type.caption, color = t.colors.ink3)
         }
         Spacer(Modifier.width(t.space.s))
         TreeTimerButton(
@@ -1342,28 +1346,56 @@ private fun TreeTimerCard(
     val attached = treeTarget != null
     val paused = attached && !runtime.timerRunning
     val targetTitle = if (attached) treeTarget?.title.orEmpty() else selected?.let { treeNodePath(it, snapshot) }.orEmpty()
-    val clock = if (attached) treeClockLabel(runtime.timerElapsedSeconds) else "00:00"
+    val forest = LocalForest.current
+    val seconds = when {
+        !attached -> 0
+        forest && runtime.timerMode == FocusMode.Countdown ->
+            (runtime.timerTotalSeconds - runtime.timerElapsedSeconds).coerceAtLeast(0)
+        else -> runtime.timerElapsedSeconds
+    }
+    val clock = if (forest && seconds >= 3600) "${seconds / 3600}:" + treeClockLabel(seconds % 3600)
+        else treeClockLabel(seconds)
     var note by remember(plan.id) { mutableStateOf("") }
 
-    TrellisCardGroup(outlined = true) {
+    var confirmCancel by remember(plan.id, treeTarget) { mutableStateOf(false) }
+    var editingNote by remember(plan.id, attached) { mutableStateOf(false) }
+    val tint = when {
+        !attached -> null
+        paused -> Forest.paused
+        else -> Forest.overview
+    }
+    TrellisCardGroup(outlined = true, surfaceTint = tint) {
         Column(Modifier.fillMaxWidth().padding(t.space.l), verticalArrangement = Arrangement.spacedBy(t.space.s)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("FOCUS TIMER", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (attached) TreeTag(if (paused) "已暂停" else "计时中")
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.s)) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(t.colors.accent))
-                Text(
-                    targetTitle.ifBlank { "选一个主题或行动" },
-                    style = t.type.meta,
-                    color = t.colors.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (forest) {
+                Text(when {
+                    attached && runtime.timerPendingCredit -> "待记入"
+                    attached && runtime.timerFinished -> "时间到"
+                    paused -> "Ⅱ  已暂停"
+                    attached -> "●  正在专注"
+                    else -> "专注计时"
+                }, style = t.type.control, color = if (paused) t.colors.ink else Forest.link)
+                Text(targetTitle.ifBlank { "选一个主题或行动" }, modifier = Modifier.align(Alignment.CenterHorizontally),
+                    style = t.type.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("FOCUS TIMER", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    if (attached) TreeTag(if (paused) "已暂停" else "计时中")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.s)) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(t.colors.accent))
+                    Text(
+                        targetTitle.ifBlank { "选一个主题或行动" },
+                        style = t.type.meta,
+                        color = t.colors.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Text(
                 clock,
-                style = t.type.stat,
+                modifier = if (forest) Modifier.align(Alignment.CenterHorizontally) else Modifier,
+                style = if (forest) t.type.stat.copy(fontSize = 44.sp, lineHeight = 54.sp) else t.type.stat,
                 color = when {
                     paused -> t.colors.ink2
                     attached -> t.colors.accent
@@ -1371,7 +1403,7 @@ private fun TreeTimerCard(
                 },
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
+            if (!forest || plan.isArchived) Text(
                 when {
                     plan.isArchived -> "计划已归档，恢复后才能继续计时。"
                     paused -> "已暂停；继续后这段仍然算同一次计时。"
@@ -1381,7 +1413,20 @@ private fun TreeTimerCard(
                 style = t.type.caption,
                 color = t.colors.ink3,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(t.space.s), verticalAlignment = Alignment.CenterVertically) {
+            if (forest) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.space.s)) {
+                    if (attached) {
+                        if (!runtime.timerFinished && !runtime.timerPendingCredit) ChromeButton(
+                            if (paused) "继续" else "暂停", { runtime.toggleTimerPause() },
+                            Modifier.weight(1f), enabled = !plan.isArchived, filled = false, minHeight = 48.dp)
+                        ChromeButton("结束并记入", { onStopTimer(note); note = "" },
+                            Modifier.weight(1.4f), enabled = !plan.isArchived, minHeight = 48.dp)
+                    } else {
+                        ChromeButton("开始计时", { selected?.let { onStartTimer(it, treeNodePath(it, snapshot)) } },
+                            Modifier.weight(1f), enabled = !plan.isArchived && selected != null, minHeight = 48.dp)
+                    }
+                }
+            } else Row(horizontalArrangement = Arrangement.spacedBy(t.space.s), verticalAlignment = Alignment.CenterVertically) {
                 if (!attached) {
                     TrellisButton(
                         label = "开始计时",
@@ -1413,8 +1458,18 @@ private fun TreeTimerCard(
                 }
             }
             if (attached) {
-                TreeTextAction("取消这次计时", enabled = !plan.isArchived) { runtime.closeTimer() }
-                TreeNoteField(
+                if (forest) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (confirmCancel) {
+                        ChromeButton("保留计时", { confirmCancel = false }, filled = false, minHeight = 48.dp)
+                        ChromeButton("确认放弃", { runtime.closeTimer() }, destructive = true, minHeight = 48.dp)
+                    } else {
+                        HomeCardAction(if (editingNote) "收起备注" else if (note.isBlank()) "添加备注" else "修改备注") {
+                            editingNote = !editingNote
+                        }
+                        if (!plan.isArchived) HomeCardAction("取消这次计时") { confirmCancel = true }
+                    }
+                } else TreeTextAction("取消这次计时", enabled = !plan.isArchived) { runtime.closeTimer() }
+                if (!forest || editingNote) TreeNoteField(
                     value = note,
                     onValueChange = { note = it },
                     placeholder = "这次计时的备注（可选）",
@@ -1513,7 +1568,7 @@ private fun TreeRhythmKicker(
     val t = LocalTrellisTokens.current
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "RHYTHM",
+            if (LocalForest.current) "学习节奏" else "RHYTHM",
             style = t.type.caption,
             color = t.colors.ink3,
             fontWeight = FontWeight.SemiBold,
@@ -1807,7 +1862,7 @@ private fun TreeRecentCard(
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("WORK LOG", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
+                    if (!LocalForest.current) Text("WORK LOG", style = t.type.caption, color = t.colors.ink3, fontWeight = FontWeight.SemiBold)
                     Text("最近投入 ›", style = t.type.title, color = t.colors.ink, fontWeight = FontWeight.SemiBold)
                 }
                 TreeWeekBars(stats = stats)

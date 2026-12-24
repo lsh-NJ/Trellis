@@ -13,6 +13,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import dev.trellis.app.mobile.PhoneTheme
+import dev.trellis.app.mobile.Forest
+import dev.trellis.app.mobile.PhoneApp
+import dev.trellis.app.mobile.forestBackdrop
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import dev.trellis.domain.plan.tree.PlanNodeKind
 import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeWorkSource
@@ -234,6 +241,39 @@ class TreePlanRenderTest {
     }
 
     @Test
+    fun forestCalendarUsesAbsoluteFocusMinutes() = runBlocking {
+        assertEquals(listOf(0, 1, 1, 2, 2, 3, 3, 4),
+            listOf(0, 1, 29, 30, 89, 90, 179, 180).map { Forest.heatLevel(it * 60_000L) })
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            runtime.updateUiPrefs(runtime.uiPrefs.copy(appearance = "light"))
+            val today = runtime.clock.today()
+            val days = (29L downTo 0L).map { offset ->
+                val date = today.minusDays(offset)
+                val ms = listOf(0L, 12L, 60L, 0L, 120L, 215L, 40L)[offset.toInt() % 7] * 60_000
+                val session = dev.trellis.activity.FocusSession("x", "x", "复习", "", null,
+                    listOf(dev.trellis.activity.FocusInterval(0L, ms)), ms)
+                FocusDay(date, if (ms == 0L) emptyList() else listOf(FocusSlice(session, 0L, ms)))
+            }
+            render(runtime, "build/forest-calendar.png", width = 720, height = 1450) {
+                PhoneTheme(runtime) {
+                    Column(Modifier.fillMaxSize().forestBackdrop().padding(16.dp)) {
+                        ActivityHeader(runtime, {}, ActivityMode.Range, {}, today, today, {},
+                            days.first().date, today, {}, {}, {}, null, {})
+                        Box(Modifier.padding(vertical = 12.dp)) {
+                            ActivitySummary(days.sumOf { it.totalMs }, "累计专注", null, days.count { it.totalMs > 0 })
+                        }
+                        RangeFocusCard(days) {}
+                    }
+                }
+            }
+            Unit
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
     fun rendersRunningTreeTimer() = runBlocking {
         val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
         runtime.updateUiPrefs(runtime.uiPrefs.copy(skin = SKIN_MIST))
@@ -251,6 +291,14 @@ class TreePlanRenderTest {
             runtime.timerTick(90)
             render(runtime, "build/ui-shot-plan-tree-timer.png")
             assertTrue(runtime.treeTimerTarget != null)
+            runtime.updateUiPrefs(runtime.uiPrefs.copy(appearance = "light"))
+            render(runtime, "build/forest-running.png", width = 780, height = 1680) {
+                PhoneApp(runtime, startTab = 1)
+            }
+            runtime.toggleTimerPause()
+            render(runtime, "build/forest-paused.png", width = 780, height = 1680) {
+                PhoneApp(runtime, startTab = 1)
+            }
             runtime.stopTimerAndLog("渲染计时")
         } finally {
             runtime.shutdown()

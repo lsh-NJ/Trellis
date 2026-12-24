@@ -1,5 +1,8 @@
 package dev.trellis.app.desktop
 
+import dev.trellis.app.mobile.Forest
+import dev.trellis.app.mobile.LocalForest
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -386,7 +389,7 @@ internal fun RangeFocusCard(days: List<FocusDay>, onDay: (LocalDate) -> Unit) {
             if (days.size > 14) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text("少", style = tokens.type.caption)
-                    for (level in 1..4) {
+                    for (level in (if (LocalForest.current) 0 else 1)..4) {
                         Box(Modifier.size(width = 13.dp, height = 9.dp)
                             .background(focusHeatColor(level), RoundedCornerShape(2.dp)))
                     }
@@ -407,6 +410,7 @@ private fun FocusTotalBar(total: Long, max: Long) {
 
 @Composable
 private fun focusHeatColor(level: Int): Color {
+    if (LocalForest.current) return Forest.heat[level]
     val accent = LocalTrellisTokens.current.colors.accent
     return if (level == 0) MaterialTheme.colorScheme.surfaceVariant else accent.copy(alpha = if (level == 4) 1f else level * .18f)
 }
@@ -419,7 +423,7 @@ private fun FocusTile(day: FocusDay?, max: Long, modifier: Modifier, onDay: (Loc
         Spacer(base)
         return
     }
-    val level = kotlin.math.ceil(day.totalMs.toDouble() * 4 / max).toInt()
+    val level = if (LocalForest.current) Forest.heatLevel(day.totalMs) else kotlin.math.ceil(day.totalMs.toDouble() * 4 / max).toInt()
     val background = focusHeatColor(level)
     Box(base.clip(RoundedCornerShape(4.dp)).background(background).clickable { onDay(day.date) }
         .semantics { contentDescription = "${day.date} · ${focusDuration(day.totalMs)}" }, contentAlignment = Alignment.Center) {

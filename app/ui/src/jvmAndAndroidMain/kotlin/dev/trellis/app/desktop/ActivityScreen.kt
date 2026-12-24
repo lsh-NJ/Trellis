@@ -1,5 +1,10 @@
 package dev.trellis.app.desktop
 
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import dev.trellis.app.mobile.Forest
+import dev.trellis.app.mobile.LocalForest
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -97,6 +102,10 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
     val today = runtime.clock.today()
     val zone = runtime.clock.zone
 
+    val forest = LocalForest.current
+    val planTint: (String?) -> Color = { id ->
+        if (forest && id != null) Forest.plan(id) else runtime.focusPlanColor(id)
+    }
     var mode by remember { mutableStateOf(ActivityMode.Day) }
     // 从计划页「AI 自动完成」卡片点「学习 · 网页标题」过来时直接落在归因那天；
     // 其余进入方式照旧落在今天。
@@ -241,7 +250,7 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                         item {
                             val focus: @Composable () -> Unit = {
                                 androidx.compose.runtime.key(selectedDay) {
-                                    DayFocusCard(day, zone, runtime::focusPlanColor, active,
+                                    DayFocusCard(day, zone, planTint, active,
                                         when {
                                             runtime.timerRunning -> "进行中"
                                             runtime.timerFinished -> "计时结束"
@@ -285,7 +294,7 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                             screen?.activeMs, if (week) null else focusDays.count { it.totalMs > 0 })
                     }
                     item {
-                        if (week) WeekFocusCard(focusDays, today, zone, runtime::focusPlanColor, openDay)
+                        if (week) WeekFocusCard(focusDays, today, zone, planTint, openDay)
                         else RangeFocusCard(focusDays, openDay)
                     }
                     if (screen != null) item {
@@ -394,7 +403,7 @@ internal enum class ActivityMode { Day, Week, Range, Rules, Task }
  * 同一句话只播报一次（日/范围两种视图的日期行不再各挂一份 syncLabel）。
  */
 @Composable
-private fun ActivityHeader(
+internal fun ActivityHeader(
     runtime: AppRuntime,
     onBack: (() -> Unit)?,
     mode: ActivityMode,
@@ -420,7 +429,8 @@ private fun ActivityHeader(
                 // F-35：日/任务视图的日期已经在下面日期行里，副标题不再重复一遍「今天…」，
                 // 否则紧挨着的「今天」会出现两次；范围/规则视图照旧给区间或视图名。
                 subtitle = listOfNotNull(
-                    activitySubtitle(mode, selectedDay, rangeStart, rangeEnd).ifBlank { null },
+                    if (LocalForest.current && mode == ActivityMode.Range) null
+                    else activitySubtitle(mode, selectedDay, rangeStart, rangeEnd).ifBlank { null },
                     syncLabel(runtime),
                 ).joinToString(" · "),
                 // 「同步」不是视图，是页级动作：放页头右侧，不和四个视图并列（否则等于没有主次）。
@@ -471,7 +481,24 @@ private fun ActivityHeader(
                 ChromeTextLink("回到本周", onClick = { onDay(today) }, enabled = today !in monday..monday.plusDays(6))
             }
         } else if (mode == ActivityMode.Range) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (LocalForest.current) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (count in listOf(7L, 30L, 90L)) {
+                        val active = rangeEnd == today && rangeStart == today.minusDays(count - 1)
+                        ChromeButton("$count 天", { onQuickRange(count - 1) }, filled = active,
+                            modifier = Modifier.weight(1f).semantics { selected = active }, minHeight = 48.dp)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChromeButton(dayShortLabel(rangeStart), onPickStart, Modifier.weight(1f), filled = false,
+                        accessibilityLabel = "开始日期 " + rangeStart, minHeight = 48.dp)
+                    Text("至", style = tokens.type.meta)
+                    ChromeButton(dayShortLabel(rangeEnd), onPickEnd, Modifier.weight(1f), filled = false,
+                        accessibilityLabel = "结束日期 " + rangeEnd, minHeight = 48.dp)
+                }
+            } else Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChromeButton(label = dayShortLabel(rangeStart), onClick = onPickStart, filled = false)
                 Text("到", style = tokens.type.caption)
                 ChromeButton(label = dayShortLabel(rangeEnd), onClick = onPickEnd, filled = false)
@@ -522,7 +549,7 @@ internal fun activitySubtitle(
 }
 
 @Composable
-private fun ActivitySummary(focusMs: Long, focusLabel: String, screenMs: Long?, recordedDays: Int? = null) {
+internal fun ActivitySummary(focusMs: Long, focusLabel: String, screenMs: Long?, recordedDays: Int? = null) {
     val tokens = LocalTrellisTokens.current
     Column {
         Row(horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.Bottom) {

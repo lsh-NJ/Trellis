@@ -27,6 +27,15 @@ internal object Forest {
     val card = Color.White.copy(alpha = .88f)
     val overview = Color.White.copy(alpha = .48f)
     val navigation = Color.White.copy(alpha = .94f)
+    val paused = Color(0xFFFFEBD5)
+    val heat = listOf(Color(0xFFEDF2EE), Color(0xFFD1ECDC), Color(0xFF98D5B8), Color(0xFF53B18A), Color(0xFF24795B))
+    fun heatLevel(ms: Long) = when {
+        ms <= 0 -> 0
+        ms < 30 * 60_000L -> 1
+        ms < 90 * 60_000L -> 2
+        ms < 180 * 60_000L -> 3
+        else -> 4
+    }
     val historical = Color(0xFF92D5AB)
     private val plans = listOf(Color(0xFF20856E), Color(0xFF467AC0), Color(0xFF8969BC), Color(0xFFB96129))
     fun plan(id: String) = plans[id.hashCode().mod(plans.size)]
