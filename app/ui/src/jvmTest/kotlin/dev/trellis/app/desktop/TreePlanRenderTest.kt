@@ -232,8 +232,7 @@ class TreePlanRenderTest {
                 frame()
                 text("修改$kind")
                 if (kind == "主题") {
-                    delay(230)
-                    frame()
+                    repeat(16) { delay(16); frame() }
                     snapshot("phone-tree-edit.png")
                     click(nodes().first { it.config.getOrNull(SemanticsActions.OnClick)?.label == "更改位置" })
                     frame()

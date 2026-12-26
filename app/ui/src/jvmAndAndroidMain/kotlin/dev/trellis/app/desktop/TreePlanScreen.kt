@@ -54,6 +54,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import dev.trellis.app.mobile.PhoneField
 import dev.trellis.domain.plan.tree.PlanNodeKind
 import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeAction
@@ -303,11 +304,12 @@ internal fun TreeNodeEditDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = t.colors.surfaceRaised,
+        shape = RoundedCornerShape(t.radius.overlay),
         title = { Text("修改$kind", style = t.type.title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(t.space.s)) {
                 Text("${kind}名称", style = t.type.meta)
-                ChromeTextField(draft.title, onTitle, Modifier.fillMaxWidth(), placeholder = "${kind}名称", enabled = !saving)
+                PhoneField(draft.title, onTitle, placeholder = "${kind}名称", enabled = !saving)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(t.radius.small))
                         .clickable(enabled = !saving, onClickLabel = "更改位置", onClick = onLocation),
