@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 internal class CheckInRuntime(private val app: AppRuntime) {
     private val mutex = Mutex()
     private var db: SqliteCheckInService? = null
+    var phoneCardId by mutableStateOf<String?>(null)
     var visible by mutableStateOf(false)
     var active by mutableStateOf<List<CheckInCard>>(emptyList())
         private set
@@ -122,6 +123,7 @@ internal class CheckInRuntime(private val app: AppRuntime) {
         withContext(Dispatchers.IO) { db?.close() }
         db = null
         stamp = ""
+        phoneCardId = null
         visible = false
         active = emptyList()
         archived = emptyList()

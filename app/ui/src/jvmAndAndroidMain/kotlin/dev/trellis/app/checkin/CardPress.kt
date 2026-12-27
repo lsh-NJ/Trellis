@@ -50,6 +50,7 @@ internal fun Modifier.cardPress(
 ): Modifier {
     val open by rememberUpdatedState(onOpen)
     val confirm by rememberUpdatedState(onConfirm)
+    val latest by rememberUpdatedState(card)
     val enabled = card.canConfirm()
     val window = LocalWindowInfo.current
     var contact by remember(card.id) { mutableStateOf<Offset?>(null) }
@@ -101,10 +102,11 @@ internal fun Modifier.cardPress(
             Key.Spacebar -> { if (enabled) confirm(); true }
             else -> false
         }
-    }.focusable().pointerInput(card.id, card.today.date, card.version, enabled, window.isWindowFocused) {
+    }.focusable().pointerInput(card.id, card.today.date, window.isWindowFocused) {
         awaitEachGesture {
             val down = awaitFirstDown()
             if (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+            val pressed = latest
             val origin = down.position
             tilt = Offset(origin.x * 2 / size.width - 1, origin.y * 2 / size.height - 1)
             contact = origin
@@ -126,7 +128,14 @@ internal fun Modifier.cardPress(
                     }
                     true
                 }
-                if (finished == null && enabled) confirm()
+                if (finished == null) {
+                    if (pressed == latest && pressed.canConfirm()) confirm()
+                    // A committed hold owns this pointer until release, even after the version changes.
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        event.changes.forEach { it.consume() }
+                    } while (event.changes.any { it.pressed })
+                }
             } finally {
                 contact = null
             }

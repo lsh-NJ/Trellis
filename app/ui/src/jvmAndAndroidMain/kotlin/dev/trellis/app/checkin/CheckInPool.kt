@@ -14,6 +14,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlinx.coroutines.Job
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.zIndex
@@ -49,6 +51,7 @@ internal fun CheckInPool(
         var drag by remember { mutableFloatStateOf(0f) }
         var scroll by remember { mutableFloatStateOf(0f) }
         var busy by remember { mutableStateOf(false) }
+        var glide by remember { mutableStateOf<Job?>(null) }
         val animation = remember { Animatable(0f) }
         val scope = rememberCoroutineScope()
         val density = LocalDensity.current
@@ -59,6 +62,7 @@ internal fun CheckInPool(
         val travel = with(density) { ((if (vertical) (cardWidth + cardHeight) / 2 else cardWidth) + gap).toPx() }
         fun finish(id: String, commit: Boolean) {
             if (busy) return
+            glide?.cancel()
             moving = id
             busy = true
             scope.launch {
@@ -97,6 +101,16 @@ internal fun CheckInPool(
             }
             fun browse(delta: Float) {
                 if (!busy && moving == null) scroll = (scroll.coerceIn(0f, limit) + delta).coerceIn(0f, limit)
+            }
+            fun settleScroll(speed: Float) {
+                if (!vertical || limit <= 0f) return
+                val from = scroll.coerceIn(0f, limit)
+                val projected = (from + (speed * .12f).coerceIn(-step * 5, step * 5)).coerceIn(0f, limit)
+                val target = if (limit - projected < step / 2) limit else (projected / step).roundToInt() * step
+                glide?.cancel()
+                glide = scope.launch {
+                    Animatable(from).animateTo(target.coerceIn(0f, limit), tween(230)) { scroll = value }
+                }
             }
             fun reveal(index: Int) {
                 val y = index * step
@@ -166,6 +180,7 @@ internal fun CheckInPool(
                             awaitPointerEventScope {
                                 while (true) {
                                     val e = awaitPointerEvent()
+                                    if (e.type == PointerEventType.Press || e.type == PointerEventType.Scroll) glide?.cancel()
                                     if (e.type == PointerEventType.Scroll) {
                                         val wheel = e.changes.first().scrollDelta
                                         browse((if (vertical && wheel.x != 0f) wheel.x else wheel.y) * step)
@@ -174,12 +189,17 @@ internal fun CheckInPool(
                                 }
                             }
                         }.pointerInput(card.id, vertical, limit) {
+                            val tracker = VelocityTracker()
+                            var distance = 0f
                             var browsing = false
                             var locked = false
                             detectDragGestures(
-                                onDragStart = { locked = false },
+                                onDragStart = { locked = false; browsing = false; distance = 0f; tracker.resetTracking() },
                                 onDragCancel = { if (moving == card.id) finish(card.id, false) },
-                                onDragEnd = { if (moving == card.id) finish(card.id, drag >= .22f) },
+                                onDragEnd = {
+                                    if (moving == card.id) finish(card.id, drag >= .22f)
+                                    else if (vertical && browsing) settleScroll(tracker.calculateVelocity().x)
+                                },
                             ) { change, delta ->
                                 if (!busy) {
                                     val axis = if (vertical) delta.x else delta.y
@@ -189,8 +209,11 @@ internal fun CheckInPool(
                                         if (!browsing) moving = card.id
                                         locked = true
                                     }
-                                    if (browsing) browse(-axis)
-                                    else drag = (drag + lift / travel).coerceIn(0f, .92f)
+                                    if (browsing) {
+                                        distance -= axis
+                                        if (vertical) tracker.addPosition(change.uptimeMillis, Offset(distance, 0f))
+                                        browse(-axis)
+                                    } else drag = (drag + lift / travel).coerceIn(0f, .92f)
                                     change.consume()
                                 }
                             }

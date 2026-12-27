@@ -34,10 +34,20 @@ internal class CheckInPicker(val link: CheckInLink, val cards: List<CheckInCard>
     size: IntSize, density: Density) {
     val step = with(density) { 68.dp.roundToPx() }
     val gap = with(density) { 8.dp.roundToPx() }
-    val rows = ((size.height - gap * 2) / step).coerceIn(1, cards.size)
-    val width = minOf(with(density) { 272.dp.roundToPx() }, size.width / 2 - gap * 4).coerceAtLeast(1)
-    val x = if (origin.x < size.width / 2) origin.x.roundToInt() + gap * 3 else origin.x.roundToInt() - width - gap * 3
-    val y = (origin.y.roundToInt() - rows * step / 2).coerceIn(gap, maxOf(gap, size.height - rows * step - gap))
+    private val narrow = size.width < with(density) { 620.dp.roundToPx() }
+    private val above = origin.y > size.height / 2
+    private val space = if (!narrow) size.height - gap * 2 else
+        (if (above) origin.y.roundToInt() else size.height - origin.y.roundToInt()) - gap * 4
+    val rows = (space / step).coerceIn(1, cards.size)
+    val width = minOf(with(density) { 272.dp.roundToPx() },
+        if (narrow) size.width - gap * 2 else size.width / 2 - gap * 4).coerceAtLeast(1)
+    val x = if (narrow) (size.width - width) / 2 else
+        if (origin.x < size.width / 2) origin.x.roundToInt() + gap * 3 else origin.x.roundToInt() - width - gap * 3
+    val y = when {
+        !narrow -> origin.y.roundToInt() - rows * step / 2
+        above -> origin.y.roundToInt() - gap * 3 - rows * step
+        else -> origin.y.roundToInt() + gap * 3
+    }.coerceIn(gap, maxOf(gap, size.height - rows * step - gap))
     var first by mutableIntStateOf(0)
     var pointer by mutableStateOf(origin)
     var result by mutableStateOf<Pair<Int, String>?>(null)
@@ -54,7 +64,7 @@ internal class CheckInPicker(val link: CheckInLink, val cards: List<CheckInCard>
     }
 }
 
-private class TreeAccess(val model: CheckInRuntime, val scope: CoroutineScope) {
+private class TreeAccess(val model: CheckInRuntime, val scope: CoroutineScope, val compact: Boolean) {
     val focus = FocusRequester()
     val byNode by derivedStateOf {
         model.active.flatMap { card -> card.settings.links.map { it to card } }.groupBy({ it.first }, { it.second })
@@ -84,9 +94,9 @@ private class TreeAccess(val model: CheckInRuntime, val scope: CoroutineScope) {
 private val LocalAccess = staticCompositionLocalOf<TreeAccess?> { null }
 
 @Composable
-internal fun TreeCheckIns(model: CheckInRuntime, modifier: Modifier, content: @Composable () -> Unit) {
+internal fun TreeCheckIns(model: CheckInRuntime, modifier: Modifier, compact: Boolean = false, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
-    val host = remember(model) { TreeAccess(model, scope) }
+    val host = remember(model, compact) { TreeAccess(model, scope, compact) }
     val focused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused) {
         if (!focused) { host.cancelled = true; host.picker = null }
@@ -150,8 +160,18 @@ internal fun TreeCheckIns(model: CheckInRuntime, modifier: Modifier, content: @C
 }
 
 @Composable
+internal fun NodeCheckInMenu(link: CheckInLink, title: String, close: () -> Unit) {
+    val host = LocalAccess.current ?: return
+    if (!host.compact) return
+    val count = host.byNode[link].orEmpty().size
+    DropdownMenuItem(text = { Text(if (count == 0) "关联打卡" else "管理打卡 · $count") },
+        onClick = { close(); host.menu = link to title })
+}
+
+@Composable
 internal fun NodeCheckInButton(link: CheckInLink, title: String) {
     val host = LocalAccess.current ?: return
+    if (host.compact) return
     val count = host.byNode[link].orEmpty().size
     val colors = MaterialTheme.colorScheme
     Text(if (count == 0) "打卡" else "打卡 · $count",

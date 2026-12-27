@@ -239,7 +239,10 @@ internal fun treeCreationParent(selected: PlanNodeRef?, snapshot: TreePlanSnapsh
     }
 
 @Composable
-internal fun TreeBranchAddMenu(onAdd: (TreePlanAddKind) -> Unit) {
+internal fun TreeBranchAddMenu(
+    onAdd: (TreePlanAddKind) -> Unit,
+    extra: @Composable (() -> Unit) -> Unit = {},
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         TrellisButton(
@@ -258,6 +261,7 @@ internal fun TreeBranchAddMenu(onAdd: (TreePlanAddKind) -> Unit) {
                 text = { Text("新建行动") },
                 onClick = { open = false; onAdd(TreePlanAddKind.Action) },
             )
+            extra { open = false }
         }
     }
 }
@@ -269,6 +273,7 @@ internal fun TreeNodeMenu(
     title: String,
     onEdit: () -> Unit,
     onAdd: ((TreePlanAddKind) -> Unit)? = null,
+    extra: @Composable (() -> Unit) -> Unit = {},
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -285,6 +290,7 @@ internal fun TreeNodeMenu(
                 DropdownMenuItem(text = { Text("新建子主题") }, onClick = { open = false; onAdd(TreePlanAddKind.Theme) })
                 DropdownMenuItem(text = { Text("新建行动") }, onClick = { open = false; onAdd(TreePlanAddKind.Action) })
             }
+            extra { open = false }
         }
     }
 }

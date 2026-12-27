@@ -24,20 +24,10 @@ import dev.trellis.domain.checkin.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composable (Modifier) -> Unit) {
+internal fun RefreshCheckIns(app: AppRuntime) {
     val model = app.checkIns
-    val scope = rememberCoroutineScope()
     val focused = LocalWindowInfo.current.isWindowFocused
-    var archive by remember { mutableStateOf(false) }
-    var search by remember { mutableStateOf("") }
-    var sorting by remember { mutableStateOf(false) }
-    var panel by remember { mutableStateOf<Panel?>(null) }
-    var selected by remember { mutableStateOf<String?>(null) }
-    var detailId by remember { mutableStateOf<String?>(null) }
-    val colors = MaterialTheme.colorScheme
-    val state = rememberLazyGridState()
     LaunchedEffect(model.visible, app.simulatedToday, focused) {
         if (model.visible || app.planTreeEnabled) {
             model.refresh()
@@ -47,6 +37,22 @@ internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composab
             }
         }
     }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composable (Modifier) -> Unit) {
+    val model = app.checkIns
+    val scope = rememberCoroutineScope()
+    var archive by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
+    var sorting by remember { mutableStateOf(false) }
+    var panel by remember { mutableStateOf<Panel?>(null) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var detailId by remember { mutableStateOf<String?>(null) }
+    val colors = MaterialTheme.colorScheme
+    val state = rememberLazyGridState()
+    RefreshCheckIns(app)
     fun edit(card: CheckInCard?, target: Panel) {
         selected = card?.id
         model.error = null

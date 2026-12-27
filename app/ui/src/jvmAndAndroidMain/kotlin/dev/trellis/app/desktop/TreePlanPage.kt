@@ -2,6 +2,7 @@ package dev.trellis.app.desktop
 
 import androidx.compose.ui.unit.sp
 import dev.trellis.app.checkin.NodeCheckInButton
+import dev.trellis.app.checkin.NodeCheckInMenu
 import dev.trellis.app.checkin.nodeCheckIn
 import dev.trellis.domain.checkin.CheckInLink
 import dev.trellis.app.mobile.Forest
@@ -1112,7 +1113,7 @@ private fun TreeRootRow(
         Spacer(Modifier.width(t.space.s))
         if (onAdd != null) NodeCheckInButton(link, planTitle)
         TreeTimerButton(running = running, onClick = onTimer)
-        if (onAdd != null) TreeBranchAddMenu(onAdd)
+        if (onAdd != null) TreeBranchAddMenu(onAdd) { close -> NodeCheckInMenu(link, planTitle, close) }
     }
 }
 
@@ -1203,7 +1204,7 @@ private fun TreeThemeBranch(
                 title = theme.title,
                 onAdd = add,
                 onEdit = { onEditNode(PlanNodeRef(PlanNodeKind.THEME, id)) },
-            ) else TreeBranchAddMenu(add)
+            ) { close -> NodeCheckInMenu(link, theme.title, close) } else TreeBranchAddMenu(add)
         }
     }
     if (!compact && selectedRow && !archived && draft == null) {
@@ -1306,7 +1307,7 @@ private fun TreeActionRow(
         if (!archived) NodeCheckInButton(link, action.title)
         TreeTimerButton(enabled = !archived, running = running, onClick = onStartTimer)
         if (compact && !archived) {
-            if (onEdit != null) TreeNodeMenu(title = action.title, onEdit = onEdit)
+            if (onEdit != null) TreeNodeMenu(title = action.title, onEdit = onEdit) { close -> NodeCheckInMenu(link, action.title, close) }
             else Spacer(Modifier.width(TreeNodeMenuSize))
         }
     }

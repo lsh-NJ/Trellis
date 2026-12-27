@@ -62,6 +62,7 @@ import dev.trellis.app.desktop.NavKnowledgeIcon
 import dev.trellis.app.desktop.NavPlanIcon
 import dev.trellis.app.desktop.NavTasksIcon
 import dev.trellis.app.desktop.TreePlanScreen
+import dev.trellis.app.checkin.PhonePlanWorkspace
 import dev.trellis.app.desktop.GoalScreen
 import dev.trellis.app.desktop.PlanDocPage
 import dev.trellis.app.desktop.PracticeScreen
@@ -398,10 +399,9 @@ fun PhoneApp(
                         } else {
                             when (PhoneTab.entries[tab]) {
                                 PhoneTab.Today -> TodayPage(runtime)
-                                PhoneTab.Plan -> if (runtime.planTreeEnabled) {
-                                    TreePlanScreen(runtime, compactLayout = true)
-                                } else {
-                                    PlanPage(runtime)
+                                PhoneTab.Plan -> PhonePlanWorkspace(runtime, backHandler) {
+                                    if (runtime.planTreeEnabled) TreePlanScreen(runtime, compactLayout = true)
+                                    else PlanPage(runtime)
                                 }
                                 PhoneTab.Chat -> ChatPage(runtime)
                                 PhoneTab.Knowledge -> KnowledgePage(runtime, startTab = startKnowledgeTab, startGraphMode = startGraphMode, startNoteId = startNoteId)

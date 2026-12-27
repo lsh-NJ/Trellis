@@ -1,8 +1,8 @@
 # 打卡技术设计
 
-> 2026-12-27 · 技术方案 v1 · P4 桌面计划树关联已接入，移动端未真机验证
+> 2026-12-27 · 技术方案 v1 · P5 桌面及手机打卡已接入，移动端未真机验证
 >
-> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P4 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
+> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P5 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
 
 **核心选择**　两端共用一个打卡服务。每次用户操作产生一条不可变事件，SQLite 本地持久化，按事件同步。服务从有效区间、历史周期和日期事实计算结果，界面只消费卡片快照。即使删掉计划节点，也能独立打开原卡片。
 
@@ -60,11 +60,19 @@
 
 ## P4 桌面计划树关联
 
-- [TreePlanPage](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/desktop/TreePlanPage.kt) 的计划根、递归主题和行动三种行共用标题手势和「打卡」入口。仅桌面树版通过 PlanWorkspace 提供 TreeCheckIns。旧计划页保留独立打卡，手机入口留给 P5。首次进入桌面树版计划页时加载卡片，按直接关联建立索引，不继承父节点的关联。
+- [TreePlanPage](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/desktop/TreePlanPage.kt) 的计划根、递归主题和行动三种行共用标题手势和「打卡」入口。桌面和手机树版都通过 TreeCheckIns 提供关联入口。旧计划页保留独立打卡。首次进入桌面树版计划页时加载卡片，按直接关联建立索引，不继承父节点的关联。
 - [CheckInLinks](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInLinks.kt) 支持从节点搜索、关联、解除、直接确认或创建并关联。创建和初始关联使用同一条 Create 命令。从卡片管理进入「关联计划」后按树快照解析路径，删除或归档目标显示暂不可用，仍可解除。解绑不删除历史。
 - [TreeCheckIns](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/TreeCheckIns.kt) 只拦截关联标题的长按。600 ms 后单卡直接请求确认，多卡浮层保留已签、休息和中断状态。使用工作区坐标统一绘制和命中，初始点与卡片错开，边缘停留可滚动。松手再次命中可确认项才提交，空白处、Esc、失焦或窗口尺寸改变均取消选择。
 - [CheckInRuntime](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInRuntime.kt) 在创建关联、添加关联和带来源确认前重读计划快照，校验计划可用、节点类型和 ID。打卡服务校验日期、卡片版本和直接关联。两个数据库独立，计划变更与打卡提交不构成跨库事务。入口不修改完成状态、计时或里程碑。
 - [CheckInLinkTest](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInLinkTest.kt) 使用临时目录中的树和打卡库，覆盖深层路径、同名节点、计划归档、失效引用、长按与滑选。截图见 `app/ui/build/check-in-tree-picker.png`、`check-in-tree-links.png`、`check-in-card-links.png`。
+
+## P5 移动端打卡（未真机验证）
+
+- [PhoneApp](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/mobile/PhoneApp.kt) 的「计划」页签通过 [PhonePlanWorkspace](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/PhonePlanWorkspace.kt) 提供「学习计划 / 打卡」分段。共用 CheckInRuntime、应用时钟、历史月历和编辑面板。手机当前卡 ID 只在本次运行保留，清空数据时复位。
+- 展示区横滑或点箭头换卡，点击正面翻到管理背面。下方卡池左右滑动只浏览卡背，点击或上抽切换。共用 CheckInPool 的单一绘制层，按可视窗口裁掉远处卡背，使用手势速度估计松手后的滑行距离并吸附。上抽未达 22% 行程回弹。长按达标后继续消费手势直到抬手，避免同时触发换卡。
+- 多卡时按可用宽高调整卡池比例，展示区剩余高度不足 462 dp 时保留单卡和箭头，纵向可滚动。单卡无空卡池。「全部」提供搜索、归档、上移和下移，返回可继续查看选中卡片。系统返回键先退出背面或列表。
+- 计划根节点在「＋」菜单、主题及行动在「⋯」菜单提供关联入口。窄窗口的多卡浮层选择按压点上方或下方的较大空间，原地松手取消。
+- [CheckInPhoneTest](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInPhoneTest.kt) 在临时数据目录渲染 PhoneApp，使用 390 × 844 和 834 × 1112 窗口。运行 `./gradlew :app:ui:jvmTest --tests '*CheckInPhoneTest*' :app:mobile:assembleDebug`，截图在 `app/ui/build/check-in-phone-*.png` 和 `app/ui/build/check-in-tablet-page.png`。JVM 离屏触控测试不覆盖 Android 系统输入法、物理设备触摸或 SQLDroid 运行时。
 
 ## 1. 现有入口与限制
 
@@ -219,7 +227,7 @@ CREATE TABLE checkin_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
 
 **桌面 P2–P3**　收藏墙按可用宽度决定列数，保留七行方格。单击前保存滚动锚点，通过同一 cardId 的起止边界做缩放转场。详情左栏卡池、中间卡、右栏月历，空间不足先折叠月历。侧栏滚轮独立，点击或右拖切换。返回先恢复锚点，再还原偏移。卡片已移除时选最近可见邻项。
 
-**移动 P5**　上方展示，下方横向惰性列表只布局露出的卡脊。抽取时在共同父层绘制一张原始尺寸的临时卡，隐藏同 ID 的原图，避开列表裁切。上移出槽、逆时针旋转 90° 并翻转 180°，临近侧边切换内容。旧卡回到原顺序。展示区左右切换与卡池滚动分离。窗口改变、手势取消、卡片被归档时清除临时层并恢复唯一选中项。
+**移动 P5**　上方展示，下方横向堆叠卡背。抽取和归位在同一父层中按卡片 ID 绘制，避免重复和裁切。上移出槽、逆时针旋转 90° 并翻转 180°，临近侧边切换内容。旧卡回到原顺序。展示区左右切换与卡池滚动分离。窗口改变、手势取消、卡片被归档时清除临时层并恢复唯一选中项。
 
 ## 7. 开发顺序与验收
 
