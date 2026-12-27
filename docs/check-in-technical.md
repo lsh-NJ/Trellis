@@ -1,8 +1,8 @@
 # 打卡技术设计
 
-> 2026-12-27 · 技术方案 v1 · P0 后端已实现，移动端未真机验证
+> 2026-12-27 · 技术方案 v1 · P0 后端与 P1 卡片组件已实现，页面待接入，移动端未真机验证
 >
-> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
+> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0、P1 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
 
 **核心选择**　两端共用一个打卡服务。每次用户操作产生一条不可变事件，SQLite 本地持久化，按事件同步。服务从有效区间、历史周期和日期事实计算结果，界面只消费卡片快照。即使删掉计划节点，也能独立打开原卡片。
 
@@ -17,6 +17,18 @@
 ./gradlew :features:check-in:jvmTest :features:plan-tree:jvmTest :kernel:verifyKernelPurity
 # 已配置 Android SDK 时
 ./gradlew :features:check-in:assembleDebug
+~~~
+
+## P1 共享卡片原型
+
+[组件目录](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin)包含正面 CheckInCardFace、管理背面 CheckInCardBack、横竖 CardSpine、按压手势 CardPress 与主题色。正面直接读取 P0 的 91 个日期格和五档等级。按压时显示底边进度，短按打开，移动超出阈值取消。长按 600 ms 请求确认，Enter 打开，空格确认。宿主负责保存并传回新快照，卡面不预先增加天数。
+
+预设 8 组配色和 32 个 [Phosphor Duotone](https://github.com/phosphor-icons/core) 图标。路径来自 @phosphor-icons/core 2.1.1 的 assets/duotone，随包附带 [MIT 许可](../app/ui/src/jvmAndAndroidMain/resources/licenses/Phosphor.txt)。未知键回退到薄荷绿和书本。
+
+运行[组件测试](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInCardTest.kt)生成的 PNG 在 app/ui/build/check-in-*.png。测试使用临时数据库与 Compose 离屏场景。正式计划页、创建和管理入口、视图转场均在后续批次接入。
+
+~~~sh
+./gradlew :app:ui:jvmTest --tests '*CheckInCardTest*' --rerun
 ~~~
 
 ## 1. 现有入口与限制

@@ -36,6 +36,7 @@ kotlin {
             api(project(":ui-kernel"))
             api(project(":features:plan-core"))
             api(project(":features:plan-tree"))
+            implementation(project(":features:check-in"))
             api(project(":features:learning-process"))
             api(project(":features:activity"))
             api(project(":features:exams"))
