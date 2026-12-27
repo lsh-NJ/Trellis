@@ -1,8 +1,8 @@
 # 打卡技术设计
 
-> 2026-12-27 · 技术方案 v1 · P2 桌面收藏墙已接入，卡池仍为原型，移动端未真机验证
+> 2026-12-27 · 技术方案 v1 · P3 桌面收藏墙与卡池已接入，移动端未真机验证
 >
-> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P2 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
+> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P3 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
 
 **核心选择**　两端共用一个打卡服务。每次用户操作产生一条不可变事件，SQLite 本地持久化，按事件同步。服务从有效区间、历史周期和日期事实计算结果，界面只消费卡片快照。即使删掉计划节点，也能独立打开原卡片。
 
@@ -47,9 +47,16 @@
 ## P2 桌面收藏墙
 
 - [PlanWorkspace](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/PlanWorkspace.kt) 在两套计划后端之外提供「学习计划 / 打卡」分段。收藏墙按窗口宽度分列，按名称搜索。长按确认今天，单击打开详情。清空搜索后可进入「整理」，拖到可见目标卡上松手保存顺序，整理时禁用打卡和详情手势。
-- [CheckInPanel](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInPanel.kt) 暂用弹窗承载详情、编辑、规则、归档与重新开启。历史月历先选日期，再显式确认操作。持续模式可记录中断和重新开始。P3 将把详情和月历接入卡池。
+- [CheckInPanel](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInPanel.kt) 暂用弹窗承载详情、编辑、规则、归档与重新开启。历史月历先选日期，再显式确认操作。持续模式可记录中断和重新开始。P3 复用这里的历史月历和管理入口。
 - [CheckInRuntime](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInRuntime.kt) 首次访问时打开 `<home>/check-ins/check-in.db`。恢复窗口焦点、模拟日期变化及跨日时刷新。命令携带预期日期和已有卡片版本。退出或清空全部数据前关闭数据库。
 - [CheckInWorkspaceTest](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInWorkspaceTest.kt) 使用隔离目录和固定日期。运行 `./gradlew :app:ui:jvmTest --tests '*CheckInWorkspaceTest*'` 验证表单、历史操作、跨日、重排及重启，在 `app/ui/build/check-in-*.png` 查看离屏截图。
+
+## P3 桌面卡池
+
+- 收藏墙与详情通过 Compose SharedTransitionLayout 按卡片 ID 匹配正面。LazyGridState 和搜索词保留在视图切换层之外。返回时恢复原浏览位置，当前卡在原视口以外时以淡入淡出过渡。
+- [DesktopDetail](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/DesktopDetail.kt) 根据内容区尺寸排版。多卡时宽度达到 1060 dp 展开月历，低于 736 dp 或高度不足 396 dp 时收起侧边卡池。单卡直接展示，宽度达到 750 dp 可展开月历。折叠后通过「历史记录」弹窗完成同样的操作。
+- [CheckInPool](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInPool.kt) 复用抽卡动画，只组合窗口附近的卡背与正在交换的卡片。左右键、前后按钮切换相邻卡，滚轮和上下拖动只浏览卡池。换卡后按 ID 重建月历选择，避免沿用上一张的日期操作。Esc 优先翻回正面，再返回收藏墙。
+- 运行 CheckInWorkspaceTest 和 CheckInPoolTest，检查离屏截图 `app/ui/build/check-in-detail.png`、`check-in-detail-back.png`、`check-in-history.png`。独立预览任务仍保留，用于单独调试抽卡手感。
 
 ## 1. 现有入口与限制
 

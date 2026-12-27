@@ -174,15 +174,19 @@ class CheckInWorkspaceTest {
         }
     }
 
+    @Test fun createAndOpenHistoryThroughUi() = exerciseDesktop(false)
+    @Test fun switchAndReturnToScrolledWall() = exerciseDesktop(true)
+
     @OptIn(InternalComposeUiApi::class)
-    @Test fun createAndOpenHistoryThroughUi() = runBlocking {
+    private fun exerciseDesktop(many: Boolean) = runBlocking {
+        val size = if (many) IntSize(1340, 780) else IntSize(800, 850)
         host { app ->
             val roots = mutableSetOf<RootForTest>()
             val context = object : ComposeSceneContext {
                 override val platformContext = object : PlatformContext by PlatformContext.Empty {
                     override val windowInfo = object : WindowInfo {
                         override val isWindowFocused = true
-                        override val containerSize = IntSize(1140, 850)
+                        override val containerSize = size
                     }
                     override val rootForTestListener = object : PlatformContext.RootForTestListener {
                         override fun onRootForTestCreated(root: PlatformRootForTest) { roots += root }
@@ -190,8 +194,8 @@ class CheckInWorkspaceTest {
                     }
                 }
             }
-            val surface = Surface.makeRasterN32Premul(1140, 850)
-            val scene = CanvasLayersComposeScene(density = Density(1f), size = IntSize(1140, 850), composeSceneContext = context)
+            val surface = Surface.makeRasterN32Premul(size.width, size.height)
+            val scene = CanvasLayersComposeScene(density = Density(1f), size = size, composeSceneContext = context)
             fun SemanticsNode.walk(): Sequence<SemanticsNode> = sequenceOf(this) + children.asSequence().flatMap { it.walk() }
             fun frame() = scene.render(surface.canvas.asComposeCanvas(), System.nanoTime())
             suspend fun find(label: String): SemanticsNode {
@@ -213,17 +217,70 @@ class CheckInWorkspaceTest {
             }
             try {
                 app.currentTab = TAB_PLAN
-                scene.setContent { AppTheme(app.uiPrefs) { AppScreen(app) } }
+                if (many) {
+                    val examples = sampleCards()
+                    repeat(30) { i ->
+                        val item = examples[i % examples.size].settings
+                        val cmd = item.copy(name = item.name + " " + (i + 1), mode = CheckInMode.CONTINUOUS,
+                            start = end.minusDays(i.toLong()).toString())
+                        assertTrue(app.checkIns.save(null, cmd, app.checkIns.stamp))
+                    }
+                }
+                scene.setContent {
+                    AppTheme(app.uiPrefs, app.themeScheme(false), chrome = app.chromeStyle(), extra = app.extraColors(false)) {
+                        AppScreen(app)
+                    }
+                }
                 click("打卡")
+                suspend fun settle() { repeat(20) { delay(30); frame() } }
+                if (many) {
+                    settle()
+                    val scroll = roots.flatMap { it.semanticsOwner.rootSemanticsNode.walk().toList() }
+                        .firstNotNullOf { it.config.getOrNull(SemanticsActions.ScrollToIndex)?.action }
+                    assertTrue(scroll(18))
+                    settle()
+                    val name = "英语听力 20"
+                    val y = find(name).boundsInRoot.top
+                    click(name)
+                    frame()
+                    repeat(4) { delay(32); frame() }
+                    shot("detail-transition")
+                    settle()
+                    find("20 / 30")
+                    find("本月 20 天    最长连续 20 天")
+                    shot("detail")
+                    click("26")
+                    find("2026-12-26  已达成")
+                    click("下一张 ›")
+                    settle()
+                    find("21 / 30")
+                    find("本月 21 天    最长连续 21 天")
+                    find("选择日期查看记录。带点为补签，✓ 为主动确认。")
+                    click("翻面")
+                    settle()
+                    find("返回正面")
+                    shot("detail-back")
+                    click("返回正面")
+                    settle()
+                    click("每日阅读 19")
+                    settle()
+                    find("19 / 30")
+                    click("‹ 返回收藏墙")
+                    settle()
+                    assertEquals(y, find(name).boundsInRoot.top, 1f)
+                    return@host
+                }
                 click("创建第一张卡片")
                 find("创建打卡")
                 val fields = roots.flatMap { it.semanticsOwner.rootSemanticsNode.walk().toList() }
                     .mapNotNull { it.config.getOrNull(SemanticsActions.SetText)?.action }
                 assertTrue(fields[fields.size - 3](AnnotatedString("每日写作")))
+                assertTrue(fields.last()(AnnotatedString("2026-12-26")))
                 repeat(6) { delay(30); frame() }
                 shot("form")
                 click("创建打卡")
                 click("每日写作")
+                settle()
                 click("历史记录")
                 click("27")
                 click("确认今天")
@@ -233,6 +290,11 @@ class CheckInWorkspaceTest {
                 click("撤销打卡")
                 find("确认今天")
                 assertEquals(0, app.checkIns.active.single().total)
+                click("26")
+                click("确认补签")
+                find("撤销打卡")
+                assertEquals(1, app.checkIns.active.single().total)
+                assertTrue(app.checkIns.active.single().heatmap.last { it.date == "2026-12-26" }.backfilled)
             } finally { scene.close(); surface.close() }
         }
     }

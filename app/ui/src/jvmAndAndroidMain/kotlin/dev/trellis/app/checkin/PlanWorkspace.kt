@@ -1,5 +1,7 @@
 package dev.trellis.app.checkin
 
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -22,6 +24,7 @@ import dev.trellis.domain.checkin.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composable (Modifier) -> Unit) {
     val model = app.checkIns
@@ -32,6 +35,7 @@ internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composab
     var sorting by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf<Panel?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
+    var detailId by remember { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
     val state = rememberLazyGridState()
     LaunchedEffect(model.visible, app.simulatedToday, focused) {
@@ -50,6 +54,13 @@ internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composab
     }
     val all = if (archive) model.archived else model.active
     val cards = all.filter { it.settings.name.contains(search.trim(), true) }
+    val detail = cards.firstOrNull { it.id == detailId }
+    LaunchedEffect(detailId, detail == null) {
+        if (detail == null) detailId = null
+    }
+    fun confirm(card: CheckInCard) {
+        scope.launch { model.save(card, CheckInCommand.Confirm(card.today.date), card.today.date) }
+    }
     @Composable fun tools() {
         TextButton({
             archive = !archive
@@ -80,11 +91,15 @@ internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composab
                     }
                     Spacer(Modifier.weight(1f))
                     if (model.visible && model.stamp.isNotEmpty()) {
-                        if (wide) tools()
-                        Button({ edit(null, Panel.EDIT) }, enabled = !sorting) { Text("＋ 新建打卡") }
+                        if (detail != null) {
+                            TextButton({ detailId = null }) { Text("‹ 返回收藏墙") }
+                        } else {
+                            if (wide) tools()
+                            Button({ edit(null, Panel.EDIT) }, enabled = !sorting) { Text("＋ 新建打卡") }
+                        }
                     }
                 }
-                if (!wide && model.visible && model.stamp.isNotEmpty()) {
+                if (!wide && detail == null && model.visible && model.stamp.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { tools() }
                 }
@@ -120,14 +135,27 @@ internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composab
                     if (search.isNotBlank()) TextButton({ search = "" }) { Text("清除搜索") }
                     else if (!archive) TextButton({ edit(null, Panel.EDIT) }) { Text("创建第一张卡片") }
                 }
-            } else CheckInWall(cards, state, sorting,
-                onOpen = { edit(it, Panel.DETAIL) },
-                onConfirm = { card ->
-                    scope.launch { model.save(card, CheckInCommand.Confirm(card.today.date), card.today.date) }
-                },
-                onMove = { card, before ->
-                    scope.launch { model.save(card, CheckInCommand.Move(before), card.today.date) }
-                })
+            } else SharedTransitionLayout(Modifier.fillMaxSize()) {
+                // Keep the grid state outside the transition so returning never scrolls to the last extracted card.
+                AnimatedContent(detail?.id, contentKey = { it != null }, transitionSpec = {
+                    fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+                }, label = "收藏墙与卡池") { shownId ->
+                    val visibility = this
+                    @Composable fun shared(id: String) = Modifier.sharedElement(
+                        rememberSharedContentState(id), visibility, boundsTransform = { _, _ -> tween(360) })
+                    if (shownId != null) {
+                        val current = cards.firstOrNull { it.id == shownId }
+                        if (current != null) DesktopDetail(model, cards, current, shared(current.id),
+                            onSelect = { if (detailId != null) detailId = it },
+                            onConfirm = ::confirm, onExit = { detailId = null },
+                            show = { edit(current, it) })
+                    } else CheckInWall(cards, state, sorting,
+                        onOpen = { detailId = it.id }, onConfirm = ::confirm,
+                        onMove = { card, before ->
+                            scope.launch { model.save(card, CheckInCommand.Move(before), card.today.date) }
+                        }, shared = { shared(it) })
+                }
+            }
         }
     }
     panel?.let { current ->
@@ -149,6 +177,7 @@ internal fun CheckInWall(
     onOpen: (CheckInCard) -> Unit,
     onConfirm: (CheckInCard) -> Unit,
     onMove: (CheckInCard, String?) -> Unit,
+    shared: @Composable (String) -> Modifier = { Modifier },
 ) {
     var dragging by remember(sorting) { mutableStateOf<String?>(null) }
     var delta by remember(sorting) { mutableStateOf(Offset.Zero) }
@@ -180,7 +209,7 @@ internal fun CheckInWall(
                 translationY = if (active) delta.y else 0f
                 alpha = if (active) .85f else 1f
             }) {
-                CheckInCardFace(card, { onOpen(card) }, { onConfirm(card) }, Modifier.fillMaxWidth(), interactive = !sorting)
+                CheckInCardFace(card, { onOpen(card) }, { onConfirm(card) }, shared(card.id).fillMaxWidth(), interactive = !sorting)
             }
         }
     }

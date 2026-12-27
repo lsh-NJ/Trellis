@@ -221,7 +221,7 @@ private fun CardEditor(card: CheckInCard?, today: String, saving: Boolean, submi
 }
 
 @Composable
-private fun History(model: CheckInRuntime, card: CheckInCard, submit: (CheckInCommand) -> Unit) {
+internal fun History(model: CheckInRuntime, card: CheckInCard, submit: (CheckInCommand) -> Unit) {
     val today = LocalDate.parse(card.today.date)
     var month by remember { mutableStateOf(YearMonth.from(today)) }
     var days by remember { mutableStateOf(emptyList<CheckInDay>()) }

@@ -1,6 +1,10 @@
 package dev.trellis.app.checkin
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -31,10 +35,16 @@ internal fun CheckInPool(
     vertical: Boolean,
     onConfirm: (CheckInCard) -> Unit,
     modifier: Modifier = Modifier,
+    initialId: String? = null,
+    request: String? = null,
+    onSettled: (String) -> Unit = {},
+    stageWidth: Dp = cardWidth,
+    stageContent: (@Composable (CheckInCard) -> Unit)? = null,
 ) {
     if (cards.isEmpty()) return
     key(vertical, cards.map { it.id }) {
-        var selected by remember { mutableStateOf(cards.first().id) }
+        var selected by remember { mutableStateOf(initialId ?: cards.first().id) }
+        val settled by rememberUpdatedState(onSettled)
         var moving by remember { mutableStateOf<String?>(null) }
         var drag by remember { mutableFloatStateOf(0f) }
         var scroll by remember { mutableFloatStateOf(0f) }
@@ -62,6 +72,7 @@ internal fun CheckInPool(
                     moving = null
                     drag = 0f
                     busy = false
+                    settled(selected)
                 }
             }
         }
@@ -74,9 +85,11 @@ internal fun CheckInPool(
                 if (vertical) Offset(leading, (inset + cardHeight + gap).toPx())
                 else Offset(inset.toPx(), leading)
             }
+            val stageScale = stageWidth / cardWidth
             val stage = with(density) {
                 if (vertical) Offset((maxWidth - cardWidth).toPx()/2, inset.toPx())
-                else Offset((inset + cardWidth + gap).toPx(), (maxHeight - cardHeight).toPx()/2)
+                else Offset((inset + cardWidth + gap + (stageWidth - cardWidth) / 2).toPx(),
+                    (maxHeight - cardHeight).toPx()/2 - if (stageContent != null) 48.dp.toPx() else 0f)
             }
             fun slot(index: Int): Offset {
                 val axis = index * step - scroll.coerceIn(0f, limit)
@@ -85,8 +98,27 @@ internal fun CheckInPool(
             fun browse(delta: Float) {
                 if (!busy && moving == null) scroll = (scroll.coerceIn(0f, limit) + delta).coerceIn(0f, limit)
             }
-            val active = cards.first { it.id == selected }
+            fun reveal(index: Int) {
+                val y = index * step
+                val extent = with(density) { (window - inset * 2).toPx() }
+                scroll = scroll.coerceIn(0f, limit).coerceIn(y + step - extent.coerceAtLeast(step), y).coerceIn(0f, limit)
+            }
+            LaunchedEffect(Unit) {
+                if (initialId != null) {
+                    val index = cards.indexOfFirst { it.id == initialId }
+                    scroll = (index * step - with(density) { window.toPx() } / 2).coerceIn(0f, limit)
+                }
+            }
             val pool = cards.filterNot { it.id == selected }
+            LaunchedEffect(request) {
+                if (request != null && !busy && moving == null) {
+                    val target = pool.indexOfFirst { it.id == request }
+                    if (target >= 0) {
+                        reveal(target)
+                        finish(request, true)
+                    } else settled(selected)
+                }
+            }
             val incoming = pool.firstOrNull { it.id == moving }
             val returning = if (incoming == null) pool else cards.filterNot { it.id == incoming.id }
             val oldSlots = pool.mapIndexed { i, card -> card.id to i }.toMap()
@@ -99,12 +131,15 @@ internal fun CheckInPool(
                 return start + (slot(newSlots.getValue(card.id)) - start) * swap
             }
 
-            cards.forEach { card ->
+            for (card in cards) {
+                val current = card.id == selected
+                val picked = card.id == moving
+                val index = if (current) newSlots[card.id] ?: 0 else oldSlots.getValue(card.id)
+                val start = if (current && incoming == null) stage else position(card, index)
+                val axisPos = if (vertical) start.x else start.y
+                if (!current && !picked && (axisPos + with(density) { cardHeight.toPx() } < -step ||
+                        axisPos > with(density) { window.toPx() } + step)) continue
                 key(card.id) {
-                    val current = card.id == selected
-                    val picked = card.id == moving
-                    val index = if (current) newSlots[card.id] ?: 0 else oldSlots.getValue(card.id)
-                    val start = if (current && incoming == null) stage else position(card, index)
                     val flight = when {
                         current -> 1f - swap
                         picked -> drag
@@ -123,7 +158,10 @@ internal fun CheckInPool(
                         current -> index + .5f
                         else -> index.toFloat()
                     }
-                    val gestures = if (current) Modifier else Modifier
+                    val hover = remember { MutableInteractionSource() }
+                    val hovered by hover.collectIsHoveredAsState()
+                    val peek by animateFloatAsState(if (hovered && !vertical && moving == null && !current) 8f else 0f, tween(130))
+                    val gestures = if (current) Modifier else Modifier.hoverable(hover)
                         .pointerInput(vertical, limit) {
                             awaitPointerEventScope {
                                 while (true) {
@@ -159,13 +197,22 @@ internal fun CheckInPool(
                         }
                     val layer = Modifier.zIndex(level).offset { IntOffset(pos.x.roundToInt(), pos.y.roundToInt()) }
                         .then(gestures).graphicsLayer {
+                            if (face && moving != null) {
+                                scaleX = 1f + (stageScale - 1f) * turn
+                                scaleY = scaleX
+                            }
+                            translationX = peek.dp.toPx()
                             cameraDistance = 18f * this.density
                             rotationY = if (face) (turn - 1f) * 180f else turn * 180f
                             rotationZ = if (!vertical) 0f else if (face) (1f - turn) * 90f else -90f * turn
                         }
                     val confirm = { if (!busy && moving == null) onConfirm(card) }
                     Box(layer) {
-                        if (face) {
+                        if (current && moving == null && stageContent != null) {
+                            Box(Modifier.size(cardWidth, cardHeight), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                Box(Modifier.requiredSize(stageWidth, cardHeight * stageScale)) { stageContent(card) }
+                            }
+                        } else if (face) {
                             CheckInCardFace(card, {}, confirm, Modifier.size(cardWidth, cardHeight))
                         } else {
                             val size = if (vertical) Modifier.size(cardHeight, cardWidth) else Modifier.size(cardWidth, cardHeight)
