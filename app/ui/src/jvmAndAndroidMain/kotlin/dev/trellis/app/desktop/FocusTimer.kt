@@ -156,9 +156,9 @@ internal fun advanceTimer(elapsedSeconds: Int, seconds: Int, totalSeconds: Int, 
     }
 }
 
-/** 计时结束后折算成「投入分钟」：不足一分钟按一分钟算，免得白干。 */
+/** 计时结束后折算成「投入分钟」：满一分钟后向上取整。 */
 internal fun minutesToLog(elapsedSeconds: Int): Int =
-    if (elapsedSeconds <= 0) 0 else ((elapsedSeconds + 59) / 60).coerceAtLeast(1)
+    if (elapsedSeconds < dev.trellis.activity.MIN_FOCUS_SECONDS) 0 else 1 + (elapsedSeconds - 1) / 60
 
 /**
  * 关窗确认里能选哪几条路。
@@ -298,7 +298,7 @@ internal fun FocusTimerWindow(runtime: AppRuntime) {
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ChromeButton(
-                                    label = "结束并记入",
+                                    label = runtime.endTimerLabel,
                                     onClick = { scope.launch { runtime.stopTimerAndLog() } },
                                     modifier = Modifier.weight(1f),
                                     filled = true,
@@ -336,7 +336,9 @@ private fun TimerClosePrompt(runtime: AppRuntime) {
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            if (choices.canDiscard) {
+            if (minutes == 0) {
+                "本次专注不足 1 分钟，结束后不会保存。"
+            } else if (choices.canDiscard) {
                 "已经计了 $minutes 分钟。关闭窗口前先决定：记进去，还是丢掉。"
             } else {
                 "已经计了 $minutes 分钟。这段是计划节点的计时：结束就会计入计划投入，不能丢弃。"
@@ -344,7 +346,7 @@ private fun TimerClosePrompt(runtime: AppRuntime) {
             style = LocalTrellisTokens.current.type.meta,
             color = muted,
         )
-        if (choices.discardBlockedReason != null) {
+        if (minutes > 0 && choices.discardBlockedReason != null) {
             Text(
                 choices.discardBlockedReason,
                 style = LocalTrellisTokens.current.type.meta,
@@ -353,13 +355,13 @@ private fun TimerClosePrompt(runtime: AppRuntime) {
         }
         Spacer(Modifier.height(2.dp))
         ChromeButton(
-            "记入 $minutes 分钟并关闭",
+            if (minutes == 0) "结束不记入" else "记入 $minutes 分钟并关闭",
             onClick = { scope.launch { runtime.confirmCloseTimerAndLog() } },
             modifier = Modifier.fillMaxWidth(),
             filled = true,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (choices.canDiscard) {
+            if (minutes > 0 && choices.canDiscard) {
                 ChromeButton(
                     "不记入，关闭",
                     onClick = { runtime.confirmCloseTimerDiscard() },

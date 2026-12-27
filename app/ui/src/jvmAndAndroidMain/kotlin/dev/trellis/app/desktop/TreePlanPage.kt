@@ -1445,7 +1445,7 @@ private fun TreeTimerCard(
                 when {
                     plan.isArchived -> "计划已归档，恢复后才能继续计时。"
                     paused -> "已暂停；继续后这段仍然算同一次计时。"
-                    attached -> "计时结束会写一条工作记录；不会勾行动。"
+                    attached -> "满 1 分钟才记录，结束后不会自动勾选行动。"
                     else -> "先选一个主题或行动；空计划可以直接在计划根上计时。"
                 },
                 style = t.type.caption,
@@ -1457,7 +1457,7 @@ private fun TreeTimerCard(
                         if (!runtime.timerFinished && !runtime.timerPendingCredit) ChromeButton(
                             if (paused) "继续" else "暂停", { runtime.toggleTimerPause() },
                             Modifier.weight(1f), enabled = !plan.isArchived, filled = false, minHeight = 48.dp)
-                        ChromeButton("结束并记入", { onStopTimer(note); note = "" },
+                        ChromeButton(runtime.endTimerLabel, { onStopTimer(note); note = "" },
                             Modifier.weight(1.4f), enabled = !plan.isArchived, minHeight = 48.dp)
                     } else {
                         ChromeButton("开始计时", { selected?.let { onStartTimer(it, treeNodePath(it, snapshot)) } },
@@ -1484,7 +1484,7 @@ private fun TreeTimerCard(
                         height = 32.dp,
                     )
                     TrellisButton(
-                        label = "结束并记入",
+                        label = runtime.endTimerLabel,
                         onClick = {
                             onStopTimer(note)
                             note = ""

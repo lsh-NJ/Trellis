@@ -492,6 +492,18 @@ class LearningPlanServiceTest {
      * 计时自动完成用的汇总：只算已结束的 session，分两段凑满也累加；只算排期日不晚于截止日的节点。
      */
     @Test
+    fun discardedTimerDoesNotCreditWallTimeOrBlockRestart() {
+        val svc = service()
+        val (planId, _, _) = seedTwoWeekPlan(svc)
+        val node = svc.today(planId, "2026-10-26").occurrences.first()
+        val id = assertNotNull(svc.startSession(env(planId), node.id, "timer").value).sessionId
+        moveClockTo("2026-10-26T08:10")
+        assertTrue(svc.endSession(env(planId), id, 0).ok)
+        assertTrue(svc.actualMinutesByOccurrence(planId, "2026-10-26").isEmpty())
+        assertTrue(svc.startSession(env(planId), node.id, "timer").ok)
+    }
+
+    @Test
     fun actualMinutesByOccurrenceSumsClosedSessionsOfScheduledNodes() {
         val svc = service() // 2026-10-26 08:00
         val (planId, _, _) = seedTwoWeekPlan(svc)

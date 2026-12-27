@@ -59,9 +59,10 @@ class FocusTimerTest {
     }
 
     @Test
-    fun loggedMinutesRoundUpSoShortSessionsStillCount() {
+    fun loggedMinutesRoundUpOnlyAfterOneMinute() {
         assertEquals(0, minutesToLog(0))
-        assertEquals(1, minutesToLog(1))
+        assertEquals(0, minutesToLog(1))
+        assertEquals(0, minutesToLog(59))
         assertEquals(1, minutesToLog(60))
         assertEquals(2, minutesToLog(61))
         assertEquals(62, minutesToLog(3661))

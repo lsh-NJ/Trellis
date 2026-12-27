@@ -7,6 +7,9 @@ import java.nio.file.StandardOpenOption
 import java.sql.Connection
 import java.time.OffsetDateTime
 
+const val MIN_FOCUS_SECONDS = 60
+const val MIN_FOCUS_MS = MIN_FOCUS_SECONDS * 1_000L
+
 data class FocusInterval(val fromMs: Long, val toMs: Long? = null)
 
 data class FocusTimerCheckpoint(
@@ -54,20 +57,22 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
         }
     }
 
+    private fun deleteSession(db: Connection, id: String) {
+        for (table in listOf("focus_timer", "focus_record_detail", "focus_interval", "focus_session")) {
+            val key = if (table == "focus_session") "id" else "session_id"
+            db.prepareStatement("DELETE FROM $table WHERE $key = ?").use {
+                it.setString(1, id)
+                it.executeUpdate()
+            }
+        }
+    }
+
     @Synchronized
     fun discard(id: String) {
         if (owner == null) owner = checkNotNull(tryOwn()) { "已有另一个 Trellis 实例在记录专注" }
         try {
             access { db ->
-                transaction(db) {
-                    for (table in listOf("focus_timer", "focus_record_detail", "focus_interval", "focus_session")) {
-                        val key = if (table == "focus_session") "id" else "session_id"
-                        db.prepareStatement("DELETE FROM $table WHERE $key = ?").use {
-                            it.setString(1, id)
-                            it.executeUpdate()
-                        }
-                    }
-                }
+                transaction(db) { deleteSession(db, id) }
             }
         } finally {
             if (activeId == null || activeId == id) close()
@@ -228,6 +233,14 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
                 WHERE ended_at IS NULL AND session_id IN (
                     SELECT id FROM focus_session WHERE status = 'open'
                     AND id NOT IN (SELECT session_id FROM focus_timer))""")
+            // Only orphaned desktop sessions are finalized here. Android checkpoints can still resume.
+            val shortIds = sql.executeQuery("""SELECT s.id FROM focus_session s
+                JOIN focus_interval i ON i.session_id = s.id
+                WHERE s.status = 'open' AND s.id NOT IN (SELECT session_id FROM focus_timer)
+                GROUP BY s.id HAVING SUM(i.ended_at - i.started_at) < $MIN_FOCUS_MS""").use { rows ->
+                buildList { while (rows.next()) add(rows.getString(1)) }
+            }
+            shortIds.forEach { deleteSession(db, it) }
             sql.executeUpdate("""UPDATE focus_session SET status = 'recovered', ended_at = (
                 SELECT MAX(ended_at) FROM focus_interval WHERE session_id = focus_session.id)
                 WHERE status = 'open' AND id NOT IN (SELECT session_id FROM focus_timer)""")

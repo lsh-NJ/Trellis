@@ -12,19 +12,28 @@ class FocusSessionStoreTest {
     fun recoversOnlyThroughHeartbeatAndExcludesThePause() = withStoreDirectory { db, legacy ->
         val store = FocusSessionStore(db, legacy)
         store.save(FocusSession("one", "task:a", "读笔记", "待办", null,
-            listOf(FocusInterval(1000, 2000), FocusInterval(3000)), 4000))
-        assertTrue(store.sessions(0, 9000).isEmpty())
-        assertTrue(FocusSessionStore(db, legacy).sessions(0, 9000).isEmpty())
+            listOf(FocusInterval(1000, 2000), FocusInterval(3000)), 62000))
+        assertTrue(store.sessions(0, 69000).isEmpty())
+        assertTrue(FocusSessionStore(db, legacy).sessions(0, 69000).isEmpty())
         store.close()
 
-        val recovered = FocusSessionStore(db, legacy).sessions(0, 9000).single()
+        val recovered = FocusSessionStore(db, legacy).sessions(0, 69000).single()
         assertEquals("recovered", recovered.status)
-        assertEquals(listOf(FocusInterval(1000, 2000), FocusInterval(3000, 4000)), recovered.intervals)
+        assertEquals(listOf(FocusInterval(1000, 2000), FocusInterval(3000, 62000)), recovered.intervals)
         assertTrue(FocusSessionStore(db, legacy).sessions(2000, 3000).isEmpty())
         val late = FocusSessionStore(db, legacy).sessions(3000, 8000).single()
         assertEquals(1000L, late.startedAt)
         store.discard("one")
-        assertTrue(store.sessions(0, 9000).isEmpty())
+        assertTrue(store.sessions(0, 69000).isEmpty())
+    }
+
+    @Test
+    fun dropsShortOrphansEvenWithALongPause() = withStoreDirectory { db, legacy ->
+        FocusSessionStore(db, legacy).use {
+            it.save(FocusSession("short", "task:a", "读笔记", "待办", null,
+                listOf(FocusInterval(1000, 31000), FocusInterval(100000)), 129999))
+        }
+        FocusSessionStore(db, legacy).use { assertTrue(it.sessions(0, Long.MAX_VALUE).isEmpty()) }
     }
 
     @Test

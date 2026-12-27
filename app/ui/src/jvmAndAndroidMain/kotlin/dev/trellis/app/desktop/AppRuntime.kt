@@ -98,6 +98,8 @@ import dev.trellis.activity.ActivityClassifier
 import dev.trellis.activity.ActivitySettings
 import dev.trellis.activity.ActivityStore
 import dev.trellis.activity.FocusInterval
+import dev.trellis.activity.MIN_FOCUS_MS
+import dev.trellis.activity.MIN_FOCUS_SECONDS
 import dev.trellis.activity.FocusSession
 import dev.trellis.activity.FocusSessionStore
 import dev.trellis.activity.FocusTimerCheckpoint
@@ -683,6 +685,10 @@ class AppRuntime private constructor() {
     internal var focusBootCount: () -> Int? = HostPlatform::focusBootCount
     private var timerSampleMs: Long? = null
     private val timerSettlement = Mutex()
+    internal val timerMeetsMinimum: Boolean get() = timerElapsedSeconds >= MIN_FOCUS_SECONDS
+    internal val endTimerLabel: String
+        get() = if (timerMeetsMinimum) "结束并记入" else "结束不记入"
+
     internal val timerPendingCredit: Boolean get() = activeFocus?.timer?.pendingNote != null
     internal var timerCreditInProgress by mutableStateOf(false)
         private set
@@ -906,6 +912,7 @@ class AppRuntime private constructor() {
             record.intervals.zipWithNext().all { (left, right) -> checkNotNull(left.toMs) <= right.fromMs }) {
             "请填写有效且互不重叠的起止时间"
         }
+        require(delete || record.focusDurationMs() >= MIN_FOCUS_MS) { "专注时长合计须满 1 分钟，请调整起止时间。" }
         withContext(Dispatchers.IO) {
             focusRecordMutex.withLock {
                 val store = focusStore()
@@ -989,9 +996,10 @@ class AppRuntime private constructor() {
     private fun focusEndAt(): Long {
         val now = clock.nowMs()
         val last = activeFocus?.intervals?.lastOrNull() ?: return now
-        val sample = timerSampleMs ?: return now
+        val countedEnd = last.fromMs + (timerElapsedSeconds - timerElapsedAtResumeSeconds).coerceAtLeast(0) * 1_000L
+        val sample = timerSampleMs ?: return maxOf(now, countedEnd)
         val elapsedMs = focusElapsedRealtimeMs()?.let { (it - sample).coerceIn(0, 999) } ?: 0
-        return last.fromMs + (timerElapsedSeconds - timerElapsedAtResumeSeconds).coerceAtLeast(0) * 1_000L + elapsedMs
+        return countedEnd + elapsedMs
     }
 
     private fun updateFocusClock(running: Boolean, now: Long = clock.nowMs()) {
@@ -1100,12 +1108,12 @@ class AppRuntime private constructor() {
 
     private fun finishFocusRecord(commit: Boolean, note: String = "") {
         val session = activeFocus ?: return
-        val now = clock.nowMs()
         val last = session.intervals.last()
+        val now = last.toMs ?: focusEndAt()
         val intervals = if (last.toMs == null) {
             session.intervals.dropLast(1) + last.copy(toMs = now.coerceAtLeast(last.fromMs))
         } else session.intervals
-        if (commit && intervals.any { (it.toMs ?: it.fromMs) > it.fromMs }) {
+        if (commit && timerMeetsMinimum) {
             persistFocus(session.copy(
                 intervals = intervals, lastSeenMs = now, status = "closed", timer = null, note = note,
             ))
@@ -1332,7 +1340,7 @@ class AppRuntime private constructor() {
         if (step.finished) {
             timerFinished = true
             timerRunning = false
-            updateFocusClock(false, finishAtMs ?: now)
+            updateFocusClock(false, finishAtMs ?: focusEndAt())
             if (!notify) return
             // C-25：到点提醒。提示音每次都响（前台也能提醒），系统通知只在不在前台时发，
             // 避免用户正看着窗口还被通知中心打扰（审查 P2）。两者失败都静默。
@@ -1358,12 +1366,19 @@ class AppRuntime private constructor() {
     /**
      * 结束并记入。
      *
-     * 待办任务记「投入分钟」（不足一分钟按一分钟算）；计划节点没有分钟字段，落的是 session ——
+     * 待办任务满一分钟后向上取整；计划节点没有分钟字段，落的是 session ——
      * 计划侧要的是「这段时间在做什么」，分钟由 session 的起止自己算。
      * 计划节点记完后再看一眼累计计时：够预估时长就自动勾上（[autoCompleteNodeFromTimer]）。
      */
     suspend fun stopTimerAndLog(note: String = "计时") {
         if (timerCreditInProgress || (!timerVisible && treeTimerTarget == null && timerNodeTarget == null && activeFocus == null)) return
+        refreshTimerFromClock(notify = false)
+        if (!timerMeetsMinimum) {
+            // 升级前可能已经为短计时写入了待结算标记。
+            if (timerPendingCredit) finishFocusRecord(commit = false)
+            closeTimer()
+            return
+        }
         if (activeFocus?.timer != null) {
             if (!timerSettlement.tryLock()) return
             timerCreditInProgress = true
@@ -1376,11 +1391,10 @@ class AppRuntime private constructor() {
             }
             return
         }
-        refreshTimerFromClock()
         val minutes = minutesToLog(timerElapsedSeconds)
         timerRunning = false
         val session = activeFocus
-        val endedAt = session?.intervals?.lastOrNull()?.toMs ?: clock.nowMs()
+        val endedAt = session?.intervals?.lastOrNull()?.toMs ?: focusEndAt()
         finishFocusRecord(commit = true, note = note)
         val treeTarget = treeTimerTarget
         if (treeTarget != null) {
@@ -1430,7 +1444,6 @@ class AppRuntime private constructor() {
 
     /** 先持久化结算意图，再写入目标账本。重复执行始终使用同一个会话 ID。 */
     private suspend fun settlePersistedTimer(note: String) {
-        refreshTimerFromClock(notify = false)
         val session = activeFocus ?: return
         val pendingNote = session.timer?.pendingNote ?: note
         val last = session.intervals.last()
@@ -1813,7 +1826,8 @@ class AppRuntime private constructor() {
         timerSessionId = null
         val planId = timerNodeTarget?.planId
         val service = learningPlan() ?: return
-        runCatching { service.endSession(uiCommand(planId), sessionId) }
+        val duration = if (!timerMeetsMinimum) 0 else null
+        runCatching { service.endSession(uiCommand(planId), sessionId, duration) }
             .onFailure { planMessage = "这段计时没记上：" + (it.message ?: "未知原因") }
     }
 

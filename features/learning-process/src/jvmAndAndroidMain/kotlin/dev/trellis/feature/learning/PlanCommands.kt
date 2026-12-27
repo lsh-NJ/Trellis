@@ -2010,6 +2010,20 @@ internal fun SqliteLearningPlanService.cmdEndSession(
             if (rs.next()) Triple(rs.getString(1), rs.getString(2), rs.getString(3)) else null
         }
     } ?: return@write fail(ErrorCode.E_NOT_FOUND, "找不到这段正在跑的计时。")
+    if (elapsedSeconds == 0) {
+        val removed = connection.prepareStatement("DELETE FROM session WHERE id = ? AND source = 'timer' AND ended_at IS NULL").use {
+            it.setString(1, sessionId)
+            it.executeUpdate()
+        }
+        if (removed > 0) {
+            appendEvent(
+                type = "session.discarded", entity = "session", entityId = sessionId, planId = startedAt.third,
+                payload = eventJson("occurrenceId" to JsonPrimitive(startedAt.second)),
+                actor = env.actor, commandId = env.commandId,
+            )
+            return@write ok(Unit)
+        }
+    }
     val now = elapsedSeconds?.let {
         java.time.OffsetDateTime.parse(startedAt.first).plusSeconds(it.coerceAtLeast(0).toLong()).toString()
     } ?: nowIso()

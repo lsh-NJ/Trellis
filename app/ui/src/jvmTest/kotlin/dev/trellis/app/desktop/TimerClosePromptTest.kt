@@ -119,7 +119,8 @@ class TimerClosePromptTest {
     @Test
     fun loggedMinutesStillRoundUp() {
         assertEquals(0, minutesToLog(0))
-        assertEquals(1, minutesToLog(1))
+        assertEquals(0, minutesToLog(1))
+        assertEquals(0, minutesToLog(59))
     }
 
     @Test

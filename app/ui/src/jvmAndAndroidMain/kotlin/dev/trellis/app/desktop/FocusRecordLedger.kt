@@ -64,8 +64,10 @@ internal fun FocusSession.treeFocusNode(): PlanNodeRef? {
     return PlanNodeRef(kind, target.substringAfter(':'))
 }
 
+internal fun FocusSession.focusDurationMs(): Long = intervals.sumOf { checkNotNull(it.toMs) - it.fromMs }
+
 internal fun FocusSession.focusMinutes(): Int =
-    ((intervals.sumOf { (checkNotNull(it.toMs) - it.fromMs) } + 59_999L) / 60_000L)
+    ((focusDurationMs() + 59_999L) / 60_000L)
         .coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
 
 internal fun TreeWorkLog.asFocusRecord(snapshot: TreePlanSnapshot): FocusSession {

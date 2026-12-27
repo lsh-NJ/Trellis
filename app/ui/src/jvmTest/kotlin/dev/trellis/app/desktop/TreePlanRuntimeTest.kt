@@ -110,6 +110,12 @@ class TreePlanRuntimeTest {
             val themeId = assertNotNull(runtime.createTreeTheme(planId, null, "主题"))
 
             runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.THEME, themeId.value), "主题")
+            runtime.startTimer()
+            runtime.timerTick(59)
+            runtime.stopTimerAndLog()
+            assertTrue(runtime.treePlanSnapshot?.workLogs.orEmpty().isEmpty())
+
+            runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.THEME, themeId.value), "主题")
             runtime.hideTimerWindow()
             runtime.startTimer()
             runtime.timerTick(150)

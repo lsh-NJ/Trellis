@@ -30,6 +30,38 @@ class FocusTimerRecoveryTest {
     )
 
     @Test
+    fun onlyActiveTimeCountsTowardTheFirstMinute() = runTest {
+        val home = tempHome()
+        var uptime = 10_000L
+        val app = runtime(home, { uptime })
+        try {
+            app.addTask("专注")
+            for (seconds in listOf(59, 60)) {
+                app.openTimer(app.tasks.single())
+                app.chooseTimerMode(FocusMode.Stopwatch)
+                app.startTimer()
+                uptime += 30_000
+                app.toggleTimerPause()
+                uptime += 120_000
+                app.toggleTimerPause()
+                uptime += (seconds - 30) * 1000L
+                app.stopTimerAndLog()
+                assertNull(app.activeFocus)
+                assertFalse(app.timerVisible)
+                val expected = if (seconds == 60) 1 else 0
+                assertEquals(expected, app.planService.task(app.tasks.single().id)?.spentMinutes)
+                store(home).use {
+                    assertEquals(expected, it.sessions(0, Long.MAX_VALUE).size)
+                    assertNull(it.takeOpenTimer())
+                }
+            }
+        } finally {
+            app.shutdown()
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
     fun stopwatchNotificationUsesStableAnchorAndReopensOnlyItsOwnSession() = runTest {
         val home = tempHome()
         var uptime = 10_000L

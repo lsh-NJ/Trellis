@@ -650,13 +650,13 @@ private fun TimerBar(runtime: AppRuntime, openFromNotification: Boolean, onNotif
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else if (runtime.timerClosePromptVisible) {
-                    PhoneButton("结束并记入", {
+                    PhoneButton(runtime.endTimerLabel, {
                         scope.launch { runtime.confirmCloseTimerAndLog(); if (!runtime.timerVisible) open = false }
                     }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(Gap.s))
                     Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                         PhoneButton("继续计时", runtime::cancelTimerClose, filled = false, modifier = Modifier.weight(1f))
-                        if (runtime.timerNodeTarget == null) {
+                        if (runtime.timerMeetsMinimum && runtime.timerNodeTarget == null) {
                             PhoneButton("丢弃本次", { runtime.confirmCloseTimerDiscard(); open = false },
                                 filled = false, danger = true, modifier = Modifier.weight(1f))
                         }
@@ -694,7 +694,7 @@ private fun TimerBar(runtime: AppRuntime, openFromNotification: Boolean, onNotif
                     }
                     Spacer(Modifier.height(Gap.s))
                     Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                        PhoneButton("结束并记入", {
+                        PhoneButton(runtime.endTimerLabel, {
                             scope.launch { runtime.stopTimerAndLog(); if (!runtime.timerVisible) open = false }
                         }, modifier = Modifier.weight(1f))
                         PhoneButton("关闭", { runtime.requestCloseTimer(); if (!runtime.timerVisible) open = false },

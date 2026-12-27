@@ -23,6 +23,27 @@ import kotlinx.coroutines.test.runTest
 
 class FocusRecordLedgerTest {
     @Test
+    fun manualRecordsMustTotalOneActiveMinuteBeforeRounding() = runTest {
+        val home = Files.createTempDirectory("trellis-focus-minute").toFile()
+        val runtime = AppRuntime.create(home, planTreeEnabled = true)
+        try {
+            val plan = assertNotNull(runtime.createTreePlan("算法"))
+            val target = runtime.focusRecordTrees().single().target
+            val end = runtime.clock.nowMs()
+            val first = FocusInterval(end - 120_000, end - 90_000)
+            assertFailsWith<IllegalArgumentException> {
+                runtime.addManualFocusRecord("short", target, listOf(first, FocusInterval(end - 29_999, end)), "")
+            }
+            assertTrue(assertNotNull(runtime.treePlanService.snapshot(plan)).workLogs.isEmpty())
+            runtime.addManualFocusRecord("minute", target, listOf(first, FocusInterval(end - 30_000, end)), "")
+            assertEquals(1, runtime.treePlanService.snapshot(plan)?.workLogs?.single()?.minutes)
+        } finally {
+            runtime.shutdown()
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
     fun homeSummaryUsesAllPlansAndTheSameCalendarBoundariesAsActivity() {
         val today = LocalDate.parse("2026-12-14") // Monday
         val zone = ZoneId.of("Asia/Shanghai")
