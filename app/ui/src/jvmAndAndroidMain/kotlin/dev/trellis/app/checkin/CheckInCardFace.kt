@@ -24,11 +24,12 @@ internal fun CheckInCardFace(
     onOpen: () -> Unit,
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
+    interactive: Boolean = true,
 ) {
     val colors = cardPalette(card.settings.color)
     val shape = RoundedCornerShape(17.dp)
     BoxWithConstraints(
-        modifier.cardPress(card, colors.accent, onOpen, onConfirm)
+        (if (interactive) modifier.cardPress(card, colors.accent, onOpen, onConfirm) else modifier)
             .clip(shape).background(Brush.linearGradient(listOf(colors.start, colors.end))),
     ) {
         val s = (maxWidth / 380.dp).coerceIn(.82f, 1.38f)

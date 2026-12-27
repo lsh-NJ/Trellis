@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.dp
+import dev.trellis.app.checkin.CheckInRuntime
 import dev.trellis.ai.CapabilityCatalog
 import dev.trellis.ai.LlmConfig
 import dev.trellis.ai.LlmImport
@@ -366,6 +367,8 @@ class AppRuntime private constructor() {
     lateinit var pluginsDir: File
         private set
 
+    internal val checkIns = CheckInRuntime(this)
+
     lateinit var home: File
         private set
 
@@ -500,6 +503,7 @@ class AppRuntime private constructor() {
             )
         }
         if (scope == WipeScope.All) {
+            checkIns.close()
             // 「全部清空」会连 account.json 和 sync/ 一起删：先把定时同步停掉、内存里的账号清掉。
             // 只 cancel 不够——SyncEngine 的取消点很少，跑到一半的那轮会在删完文件后把
             // state.json（baseline）写回来，甚至把远端笔记重新拉回空目录。所以这里等它真的退出。
@@ -8066,6 +8070,7 @@ class AppRuntime private constructor() {
     fun isBuiltin(id: PluginId): Boolean = manifestCache[id]?.builtin ?: false
 
     suspend fun shutdown() {
+        checkIns.close()
         if (activeFocus?.timer == null) updateFocusClock(false)
         focusStore?.close()
         chatScope.cancel()

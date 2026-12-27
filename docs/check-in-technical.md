@@ -1,8 +1,8 @@
 # 打卡技术设计
 
-> 2026-12-27 · 技术方案 v1 · P0 后端、P1 卡片与 P1.5 卡池原型已实现，页面待接入，移动端未真机验证
+> 2026-12-27 · 技术方案 v1 · P2 桌面收藏墙已接入，卡池仍为原型，移动端未真机验证
 >
-> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P1.5 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
+> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P2 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
 
 **核心选择**　两端共用一个打卡服务。每次用户操作产生一条不可变事件，SQLite 本地持久化，按事件同步。服务从有效区间、历史周期和日期事实计算结果，界面只消费卡片快照。即使删掉计划节点，也能独立打开原卡片。
 
@@ -10,7 +10,7 @@
 
 - [命令与查询](../sdk-domain/src/commonMain/kotlin/dev/trellis/domain/checkin/CheckInService.kt)和[服务入口](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/SqliteCheckInService.kt)已落地。宿主后续为每个 home 持有一个实例，注入数据库路径、today、nowMs 和节点存在性检查。生命周期及模式变更必须携带卡片 version。requestId 使用 UUID。
 - [事件重放](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInReducer.kt)和[日历投影](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInCalendar.kt)按卡重算，摘要按业务日期缓存。暂按同日重开次日生效、中断次日最早重启执行。可从 periodStart 判断是否待生效。
-- [SQLite 存储](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInDatabase.kt)为 v1，未知版本拒绝打开。高水位从持久化事件最大序号重建。单实例锁覆盖校验、事务与提交后的缓存更新。exportEvents / importEvents 支持离线交换和乱序重放，unresolvedEventIds 返回待核对的 ID。尚未接入同步引擎、宿主运行时或页面。
+- [SQLite 存储](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInDatabase.kt)为 v1，未知版本拒绝打开。高水位从持久化事件最大序号重建。单实例锁覆盖校验、事务与提交后的缓存更新。exportEvents / importEvents 支持离线交换和乱序重放，unresolvedEventIds 返回待核对的 ID。P2 已接入桌面宿主，尚未接入同步引擎。
 - [服务测试](../features/check-in/src/jvmTest/kotlin/dev/trellis/feature/checkin/CheckInServiceTest.kt)使用临时路径。已验证 SQLite 事务回滚、重新打开、跨日统计、两份库离线交换等。实际断电、Android 数据库运行和网络同步仍需后续验证。
 
 ~~~sh
@@ -43,6 +43,13 @@
 - [完整装饰卡背](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CardSpine.kt)的顶部或左侧保留 58 dp 标题区，余下空间绘制双色图标水印、像素和字标。每张卡按相同尺寸绘制，后来的卡片自然遮住前一张。最后一张没有遮挡，滚动范围额外计入它的完整宽度或高度。
 - [卡池](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInPool.kt)原型固定为 336 × 256 dp。拖动初期保持原绘制层级，出槽后翻转，旧卡回到原序列中。松手不足行程 22% 回弹。卡面采用两层阴影和约 1.25 dp 的半透明底边，按压时阴影和底边收缩。
 - [测试](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInPoolTest.kt)用离屏场景验证。原型用于评审卡片、方向和手感，正式页面布局、大列表虚拟化、惯性吸附与业务接线留给后续阶段。
+
+## P2 桌面收藏墙
+
+- [PlanWorkspace](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/PlanWorkspace.kt) 在两套计划后端之外提供「学习计划 / 打卡」分段。收藏墙按窗口宽度分列，按名称搜索。长按确认今天，单击打开详情。清空搜索后可进入「整理」，拖到可见目标卡上松手保存顺序，整理时禁用打卡和详情手势。
+- [CheckInPanel](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInPanel.kt) 暂用弹窗承载详情、编辑、规则、归档与重新开启。历史月历先选日期，再显式确认操作。持续模式可记录中断和重新开始。P3 将把详情和月历接入卡池。
+- [CheckInRuntime](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInRuntime.kt) 首次访问时打开 `<home>/check-ins/check-in.db`。恢复窗口焦点、模拟日期变化及跨日时刷新。命令携带预期日期和已有卡片版本。退出或清空全部数据前关闭数据库。
+- [CheckInWorkspaceTest](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInWorkspaceTest.kt) 使用隔离目录和固定日期。运行 `./gradlew :app:ui:jvmTest --tests '*CheckInWorkspaceTest*'` 验证表单、历史操作、跨日、重排及重启，在 `app/ui/build/check-in-*.png` 查看离屏截图。
 
 ## 1. 现有入口与限制
 

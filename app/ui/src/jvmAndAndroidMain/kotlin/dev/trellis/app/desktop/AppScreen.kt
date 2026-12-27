@@ -1,5 +1,6 @@
 package dev.trellis.app.desktop
 
+import dev.trellis.app.checkin.PlanWorkspace
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -621,7 +622,9 @@ private fun NavRailItem(runtime: AppRuntime, nav: NavColors, tab: Int) {
 private fun TabContent(runtime: AppRuntime, modifier: Modifier) {
     when (runtime.currentTab) {
         TAB_TASKS -> TasksTab(runtime, modifier)
-        TAB_PLAN -> if (runtime.planTreeEnabled) TreePlanScreen(runtime, modifier) else PlanScreen(runtime, modifier)
+        TAB_PLAN -> PlanWorkspace(runtime, modifier) { content ->
+            if (runtime.planTreeEnabled) TreePlanScreen(runtime, content) else PlanScreen(runtime, content)
+        }
         TAB_KNOWLEDGE -> KnowledgeScreen(runtime, modifier)
         TAB_PRACTICE -> PracticeScreen(runtime, modifier)
         TAB_GOALS -> GoalScreen(runtime, modifier)
