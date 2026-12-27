@@ -1,8 +1,8 @@
 # 打卡技术设计
 
-> 2026-12-27 · 技术方案 v1 · P0 后端与 P1 卡片组件已实现，页面待接入，移动端未真机验证
+> 2026-12-27 · 技术方案 v1 · P0 后端、P1 卡片与 P1.5 卡池原型已实现，页面待接入，移动端未真机验证
 >
-> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0、P1 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
+> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P1.5 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
 
 **核心选择**　两端共用一个打卡服务。每次用户操作产生一条不可变事件，SQLite 本地持久化，按事件同步。服务从有效区间、历史周期和日期事实计算结果，界面只消费卡片快照。即使删掉计划节点，也能独立打开原卡片。
 
@@ -21,7 +21,7 @@
 
 ## P1 共享卡片原型
 
-[组件目录](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin)包含正面 CheckInCardFace、管理背面 CheckInCardBack、横竖 CardSpine、按压手势 CardPress 与主题色。正面直接读取 P0 的 91 个日期格和五档等级。按压时显示底边进度，短按打开，移动超出阈值取消。长按 600 ms 请求确认，Enter 打开，空格确认。宿主负责保存并传回新快照，卡面不预先增加天数。
+[组件目录](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin)包含正面 CheckInCardFace、管理背面 CheckInCardBack、横竖卡背 DecorativeBack、按压手势 CardPress 与主题色。正面直接读取 P0 的 91 个日期格和五档等级。按压时显示底边进度，短按打开，移动超出阈值取消。长按 600 ms 请求确认，Enter 打开，空格确认。宿主负责保存并传回新快照，卡面不预先增加天数。
 
 预设 8 组配色和 32 个 [Phosphor Duotone](https://github.com/phosphor-icons/core) 图标。路径来自 @phosphor-icons/core 2.1.1 的 assets/duotone，随包附带 [MIT 许可](../app/ui/src/jvmAndAndroidMain/resources/licenses/Phosphor.txt)。未知键回退到薄荷绿和书本。
 
@@ -30,6 +30,19 @@
 ~~~sh
 ./gradlew :app:ui:jvmTest --tests '*CheckInCardTest*' --rerun
 ~~~
+
+## P1.5 光影与实体卡池原型
+
+运行下列命令打开独立 Compose 窗口。预览入口仅在 jvmTest 中，启动时用临时 SQLite 生成样例快照，操作只影响本次预览。关闭后不保留数据。
+
+~~~sh
+./gradlew :app:ui:previewCheckIn
+~~~
+
+- 工具栏数字表示池内张数，另有一张展示卡。切换 1、3、8 张，观察最后一张完整卡背。手机模式横向浏览、向上抽，桌面模式纵向浏览、向右抽。两者都支持单击抽出、长按确认及滚轮浏览。
+- [完整装饰卡背](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CardSpine.kt)的顶部或左侧保留 58 dp 标题区，余下空间绘制双色图标水印、像素和字标。每张卡按相同尺寸绘制，后来的卡片自然遮住前一张。最后一张没有遮挡，滚动范围额外计入它的完整宽度或高度。
+- [卡池](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInPool.kt)原型固定为 336 × 256 dp。拖动初期保持原绘制层级，出槽后翻转，旧卡回到原序列中。松手不足行程 22% 回弹。卡面采用两层阴影和约 1.25 dp 的半透明底边，按压时阴影和底边收缩。
+- [测试](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInPoolTest.kt)用离屏场景验证。原型用于评审卡片、方向和手感，正式页面布局、大列表虚拟化、惯性吸附与业务接线留给后续阶段。
 
 ## 1. 现有入口与限制
 
@@ -165,7 +178,7 @@ CREATE TABLE checkin_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
 
 - CheckInRuntime 对外提供只读 StateFlow，包含按 ID 索引的卡片、顺序、关联反查、今天、加载与错误。日历计算在后台执行。UI 更新以提交结果为准，受影响组件使用 cardId 作稳定 key。
 - 页面本地保存当前视图、选中 ID、搜索、首个可见 ID 与偏移、正背面及操作中的指针。切换视图不改业务排序。有活跃卡时卡池始终展开一张，首次选第一张，当前项归档后优先选下一张，再选上一张。无结果时区分空库、搜索无匹配和加载失败。
-- 共享 CheckInCardFace、CheckInCardBack、CardSpine、CheckInHeatmap 和 IconRegistry。抽取使用装饰卡背，翻面管理使用功能背面。图标键和色板键跨端一致，缺失时有默认图标。双色素材在收录前记录来源和许可证。
+- 共享 CheckInCardFace、CheckInCardBack、DecorativeBack、CheckInHeatmap 和 IconRegistry。抽取使用装饰卡背，翻面管理使用功能背面。图标键和色板键跨端一致，缺失时有默认图标。双色素材在收录前记录来源和许可证。
 - 订阅应用日期变更，在恢复前台、跨日、时区或调试日期改变时重新查询。日期作为显式输入，不能在卡片重组时各取一次系统时间。
 
 ### 6.2 一次按压只归一个动作

@@ -123,3 +123,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+// Isolated interactive review. The fixture and entry point live only in jvmTest.
+tasks.register<JavaExec>("previewCheckIn") {
+    group = "application"
+    dependsOn("jvmTestClasses")
+    classpath = tasks.named<Test>("jvmTest").get().classpath
+    mainClass.set("dev.trellis.app.checkin.CheckInPreviewKt")
+}

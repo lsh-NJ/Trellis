@@ -10,6 +10,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -55,13 +59,31 @@ internal fun Modifier.cardPress(
         if (contact != null && enabled) 1f else 0f,
         tween(if (contact != null) HOLD_MS.toInt() else 90, easing = LinearEasing),
     )
+    val shape = RoundedCornerShape(17.dp)
     return graphicsLayer {
-        translationY = 3.dp.toPx() * pressure
+        this.shape = shape
+        shadowElevation = (8f - pressure * 6f).dp.toPx()
+        ambientShadowColor = Color.Black.copy(alpha = .45f)
+        spotShadowColor = Color.Black.copy(alpha = .48f)
+        translationY = 2.5.dp.toPx() * pressure
         rotationX = tilt.y * -2.5f * pressure
         rotationY = tilt.x * 2.5f * pressure
-        cameraDistance = 14f * density
+        cameraDistance = 16f * density
+    }.graphicsLayer {
+        this.shape = shape
+        shadowElevation = (2f - pressure * 1.6f).dp.toPx()
+        spotShadowColor = Color.Black.copy(alpha = .4f)
     }.drawWithContent {
+        // The underlay is visible only past the curved lower edge, never a solid stripe.
+        val radius = CornerRadius(17.dp.toPx())
+        val depth = 1.25.dp.toPx() * (1f - pressure * .83f)
+        drawRoundRect(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = .13f),
+            tint.copy(alpha = .33f), Color.Black.copy(alpha = .18f))),
+            topLeft = Offset(-tilt.x * pressure * depth, depth), size = size, cornerRadius = radius)
         drawContent()
+        drawRoundRect(Brush.linearGradient(listOf(Color.White.copy(alpha = .7f),
+            Color.White.copy(alpha = .16f), tint.copy(alpha = .10f))),
+            cornerRadius = radius, style = Stroke(.9.dp.toPx()))
         if (progress > 0f) {
             val x = 18.dp.toPx()
             val y = size.height - 6.dp.toPx()

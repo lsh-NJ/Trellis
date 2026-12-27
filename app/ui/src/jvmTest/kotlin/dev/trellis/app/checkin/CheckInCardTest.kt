@@ -52,8 +52,8 @@ class CheckInCardTest {
         }
     }
 
-    private fun ImageComposeScene.shot(name: String) {
-        val data = render(System.nanoTime()).use { image -> image.encodeToData()!!.use { it.bytes } }
+    private fun ImageComposeScene.shot(name: String, frame: Long = System.nanoTime()) {
+        val data = render(frame).use { image -> image.encodeToData()!!.use { it.bytes } }
         assertTrue(data.size > 5000)
         File("build/check-in-$name.png").writeBytes(data)
     }
@@ -107,15 +107,19 @@ class CheckInCardTest {
         assertEquals("阅\n读\n📚", verticalLabel("阅读 📚"))
         assertFalse(cards.first().canConfirm())
         assertTrue(cards.last().canConfirm())
-        val scene = ImageComposeScene(width = 1392, height = 608, density = Density(2f)) {
+        val scene = ImageComposeScene(width = 1620, height = 864, density = Density(2f)) {
             MaterialTheme {
                 Row(Modifier.fillMaxSize().background(Color(0xffeff6f3)).padding(24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy((-3).dp)) {
-                        cards.forEach { CardSpine(it, true, {}, {}) }
-                    }
-                    Column(Modifier.width(280.dp), verticalArrangement = Arrangement.spacedBy((-12).dp)) {
-                        cards.drop(1).forEach { CardSpine(it, false, {}, {}) }
+                    horizontalArrangement = Arrangement.spacedBy(36.dp)) {
+                    for (vertical in listOf(true, false)) {
+                        Box {
+                            cards.take(3).forEachIndexed { i, item ->
+                                val position = if (vertical) Modifier.offset(x = spineStep*i).size(cardHeight, cardWidth)
+                                    else Modifier.offset(y = spineStep*i).size(cardWidth, cardHeight)
+                                DecorativeBack(item, vertical, {}, {}, position)
+                            }
+                        }
+                        if (vertical) Spacer(Modifier.width(spineStep * 2 - 36.dp))
                     }
                 }
             }
@@ -127,10 +131,11 @@ class CheckInCardTest {
         val card = fixture()
         var clicks = 0
         var holds = 0
+        var confirmedAt = 0L
         val scene = ImageComposeScene(width = 420, height = 320, density = Density(1f)) {
             MaterialTheme {
                 Box(Modifier.fillMaxSize().background(Color.White).padding(20.dp)) {
-                    CheckInCardFace(card, { clicks++ }, { holds++ }, Modifier.fillMaxWidth())
+                    CheckInCardFace(card, { clicks++ }, { holds++; confirmedAt = System.nanoTime() }, Modifier.fillMaxWidth())
                 }
             }
         }
@@ -147,13 +152,18 @@ class CheckInCardTest {
             send(PointerEventType.Press)
             send(PointerEventType.Move, Offset(155f, 90f))
             send(PointerEventType.Release)
-            send(PointerEventType.Press)
-            repeat(6) { delay(60); scene.render(System.nanoTime()).close() }
-            scene.shot("press")
             assertEquals(0, holds)
-            repeat(7) { delay(60); scene.render(System.nanoTime()).close() }
+            val started = System.nanoTime()
+            send(PointerEventType.Press)
+            // Frame time is independent of gesture timeout. Capture the half-press without sleeping.
+            scene.render(started + 100_000_000L).close()
+            scene.render(started + 360_000_000L).close()
+            scene.shot("press", started + 370_000_000L)
+            delay(720)
+            scene.render(System.nanoTime()).close()
             send(PointerEventType.Release)
             assertEquals(1, holds)
+            assertTrue(confirmedAt - started >= 590_000_000L, "长按过早提交")
             assertEquals(1, clicks)
         } finally { scene.close() }
     }

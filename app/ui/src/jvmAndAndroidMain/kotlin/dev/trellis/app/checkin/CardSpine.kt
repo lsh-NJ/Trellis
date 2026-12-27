@@ -7,7 +7,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -19,9 +21,9 @@ import dev.trellis.app.desktop.AppFonts
 import dev.trellis.domain.checkin.CheckInCard
 import java.text.BreakIterator
 
-/** Only the exposed strip participates in hit testing. The pool owns scrolling and extraction. */
+/** One complete, opaque reverse. The next card covers all but the title band. */
 @Composable
-internal fun CardSpine(
+internal fun DecorativeBack(
     card: CheckInCard,
     vertical: Boolean,
     onOpen: () -> Unit,
@@ -29,14 +31,47 @@ internal fun CardSpine(
     modifier: Modifier = Modifier,
 ) {
     val colors = cardPalette(card.settings.color)
-    val shape = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(17.dp)
     val stops = listOf(colors.end, colors.spine)
     val background = if (vertical) Brush.horizontalGradient(stops) else Brush.verticalGradient(stops)
-    val strip = modifier.cardPress(card, colors.accent, onOpen, onConfirm)
-        .shadow(4.dp, shape).background(background, shape)
+    val surface = modifier.cardPress(card, colors.accent, onOpen, onConfirm)
+        .clip(shape).background(background)
         .semantics { contentDescription = "${card.settings.name}，连续 ${card.streak} 天" }
+    Box(surface) {
+        val inset = if (vertical) Modifier.padding(start = spineStep) else Modifier.padding(top = spineStep)
+        Box(inset.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val pitch = 11.dp.toPx()
+                for (i in 0..7) for (j in 0..7) {
+                    if (i+j > 7 || (i+2*j)%4 == 1) continue
+                    val dot = pitch * .64f
+                    val origin = Offset(size.width - (i+1)*pitch, j*pitch)
+                    val tint = colors.accent.copy(alpha = .16f * (8-i-j)/8f)
+                    drawRoundRect(tint, origin, Size(dot,dot), CornerRadius(dot*.2f))
+                    drawRoundRect(tint, Offset(i*pitch, size.height-(j+1)*pitch), Size(dot,dot), CornerRadius(dot*.2f))
+                }
+                val line = colors.accent.copy(alpha = .17f)
+                val margin = 14.dp.toPx()
+                if (vertical) drawLine(line, Offset(0f, margin), Offset(0f, size.height-margin))
+                else drawLine(line, Offset(margin, 0f), Offset(size.width-margin, 0f))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CheckInIcon(card.settings.icon, colors.accent.copy(alpha = .29f), Modifier.size(82.dp))
+                Spacer(Modifier.height(9.dp))
+                Text("TRELLIS", fontFamily = AppFonts.mono, fontSize = 10.sp, letterSpacing = 3.sp,
+                    color = colors.accent.copy(alpha = .7f))
+            }
+        }
+        TitleBand(card, vertical, colors)
+    }
+}
+
+internal val spineStep = 58.dp
+
+@Composable
+private fun TitleBand(card: CheckInCard, vertical: Boolean, colors: CardPalette) {
     if (vertical) {
-        Column(strip.width(58.dp).height(252.dp).padding(vertical = 14.dp),
+        Column(Modifier.width(spineStep).fillMaxHeight().padding(vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             CheckInIcon(card.settings.icon, colors.accent, Modifier.size(26.dp))
             Spacer(Modifier.height(12.dp))
@@ -49,7 +84,7 @@ internal fun CardSpine(
             StatusMark(card, colors.accent, Modifier.size(17.dp))
         }
     } else {
-        Row(strip.height(62.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().height(spineStep).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             CheckInIcon(card.settings.icon, colors.accent, Modifier.size(24.dp))
             Text(card.settings.name, Modifier.weight(1f), color = colors.ink, fontSize = 15.sp,
