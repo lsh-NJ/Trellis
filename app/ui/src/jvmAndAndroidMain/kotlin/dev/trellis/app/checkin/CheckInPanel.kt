@@ -21,7 +21,7 @@ import java.time.YearMonth
 import kotlinx.coroutines.launch
 
 internal enum class Panel(val title: String) {
-    DETAIL("卡片详情"), EDIT("编辑卡片"), HISTORY("历史记录"), RULE("打卡规则"),
+    LINKS("关联计划"), DETAIL("卡片详情"), EDIT("编辑卡片"), HISTORY("历史记录"), RULE("打卡规则"),
     ARCHIVE("归档卡片"), REOPEN("重新开启"), INTERRUPT("记录中断"), RESTART("重新开始")
 }
 
@@ -33,6 +33,7 @@ internal fun CheckInPanel(
     onPanel: (Panel) -> Unit,
     onClose: () -> Unit,
     onCreated: () -> Unit,
+    source: CheckInLink? = null,
 ) {
     val scope = rememberCoroutineScope()
     val stamp = remember(card?.id) { model.stamp }
@@ -44,10 +45,11 @@ internal fun CheckInPanel(
     }
     fun submit(command: CheckInCommand) {
         scope.launch {
-            if (model.save(card, command, stamp)) {
+            val request = if (command is Create && source != null) command.copy(links = setOf(source)) else command
+            if (model.save(card, request, stamp)) {
                 when {
                     card == null -> { onCreated(); onClose() }
-                    panel == Panel.HISTORY -> Unit
+                    panel == Panel.HISTORY || panel == Panel.LINKS -> Unit
                     command is Lifecycle -> onClose()
                     else -> onPanel(Panel.DETAIL)
                 }
@@ -59,7 +61,7 @@ internal fun CheckInPanel(
             Column(Modifier.widthIn(max = 460.dp).fillMaxWidth().padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (card == null) "新建打卡" else panel.title, Modifier.weight(1f),
+                    Text(if (source != null) "创建并关联" else if (card == null) "新建打卡" else panel.title, Modifier.weight(1f),
                         style = MaterialTheme.typography.titleLarge)
                     if (card != null && panel != Panel.DETAIL) {
                         TextButton({ model.error = null; onPanel(Panel.DETAIL) }, enabled = !model.saving) { Text("返回") }
@@ -72,7 +74,13 @@ internal fun CheckInPanel(
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (panel == Panel.EDIT) CardEditor(card, stamp, model.saving, ::submit)
                         else if (card != null) when (panel) {
-                            Panel.DETAIL -> Details(card, onPanel) { submit(Confirm(card.today.date)) }
+                            Panel.LINKS -> CardLinks(model, card, ::submit)
+                            Panel.DETAIL -> {
+                                Details(card, onPanel) { submit(Confirm(card.today.date)) }
+                                if (!card.archived && (model.treeEnabled || card.settings.links.isNotEmpty())) {
+                                    TextButton({ onPanel(Panel.LINKS) }) { Text("关联计划 · " + card.settings.links.size) }
+                                }
+                            }
                             Panel.HISTORY -> History(model, card, ::submit)
                             Panel.RULE -> ChangeRule(card, model.saving, ::submit)
                             else -> {

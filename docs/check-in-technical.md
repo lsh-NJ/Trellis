@@ -1,8 +1,8 @@
 # 打卡技术设计
 
-> 2026-12-27 · 技术方案 v1 · P3 桌面收藏墙与卡池已接入，移动端未真机验证
+> 2026-12-27 · 技术方案 v1 · P4 桌面计划树关联已接入，移动端未真机验证
 >
-> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P3 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
+> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P4 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
 
 **核心选择**　两端共用一个打卡服务。每次用户操作产生一条不可变事件，SQLite 本地持久化，按事件同步。服务从有效区间、历史周期和日期事实计算结果，界面只消费卡片快照。即使删掉计划节点，也能独立打开原卡片。
 
@@ -57,6 +57,14 @@
 - [DesktopDetail](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/DesktopDetail.kt) 根据内容区尺寸排版。多卡时宽度达到 1060 dp 展开月历，低于 736 dp 或高度不足 396 dp 时收起侧边卡池。单卡直接展示，宽度达到 750 dp 可展开月历。折叠后通过「历史记录」弹窗完成同样的操作。
 - [CheckInPool](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInPool.kt) 复用抽卡动画，只组合窗口附近的卡背与正在交换的卡片。左右键、前后按钮切换相邻卡，滚轮和上下拖动只浏览卡池。换卡后按 ID 重建月历选择，避免沿用上一张的日期操作。Esc 优先翻回正面，再返回收藏墙。
 - 运行 CheckInWorkspaceTest 和 CheckInPoolTest，检查离屏截图 `app/ui/build/check-in-detail.png`、`check-in-detail-back.png`、`check-in-history.png`。独立预览任务仍保留，用于单独调试抽卡手感。
+
+## P4 桌面计划树关联
+
+- [TreePlanPage](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/desktop/TreePlanPage.kt) 的计划根、递归主题和行动三种行共用标题手势和「打卡」入口。仅桌面树版通过 PlanWorkspace 提供 TreeCheckIns。旧计划页保留独立打卡，手机入口留给 P5。首次进入桌面树版计划页时加载卡片，按直接关联建立索引，不继承父节点的关联。
+- [CheckInLinks](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInLinks.kt) 支持从节点搜索、关联、解除、直接确认或创建并关联。创建和初始关联使用同一条 Create 命令。从卡片管理进入「关联计划」后按树快照解析路径，删除或归档目标显示暂不可用，仍可解除。解绑不删除历史。
+- [TreeCheckIns](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/TreeCheckIns.kt) 只拦截关联标题的长按。600 ms 后单卡直接请求确认，多卡浮层保留已签、休息和中断状态。使用工作区坐标统一绘制和命中，初始点与卡片错开，边缘停留可滚动。松手再次命中可确认项才提交，空白处、Esc、失焦或窗口尺寸改变均取消选择。
+- [CheckInRuntime](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInRuntime.kt) 在创建关联、添加关联和带来源确认前重读计划快照，校验计划可用、节点类型和 ID。打卡服务校验日期、卡片版本和直接关联。两个数据库独立，计划变更与打卡提交不构成跨库事务。入口不修改完成状态、计时或里程碑。
+- [CheckInLinkTest](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInLinkTest.kt) 使用临时目录中的树和打卡库，覆盖深层路径、同名节点、计划归档、失效引用、长按与滑选。截图见 `app/ui/build/check-in-tree-picker.png`、`check-in-tree-links.png`、`check-in-card-links.png`。
 
 ## 1. 现有入口与限制
 

@@ -1,6 +1,9 @@
 package dev.trellis.app.desktop
 
 import androidx.compose.ui.unit.sp
+import dev.trellis.app.checkin.NodeCheckInButton
+import dev.trellis.app.checkin.nodeCheckIn
+import dev.trellis.domain.checkin.CheckInLink
 import dev.trellis.app.mobile.Forest
 import dev.trellis.app.mobile.LocalForest
 
@@ -991,6 +994,7 @@ private fun TreeTopicsCard(
             }
             Spacer(Modifier.height(t.space.s))
             TreeRootRow(
+                link = CheckInLink(plan.id, PlanNodeRef(PlanNodeKind.PLAN, plan.id.value)),
                 planTitle = plan.title,
                 stats = stats,
                 childThemeCount = snapshot.themes.count { it.parentId == null },
@@ -1054,6 +1058,7 @@ private fun TreeTopicsCard(
 
 @Composable
 private fun TreeRootRow(
+    link: CheckInLink,
     planTitle: String,
     stats: TreePlanStats,
     childThemeCount: Int,
@@ -1080,7 +1085,7 @@ private fun TreeRootRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Spacer(Modifier.width(18.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Column(Modifier.weight(1f).then(if (onAdd != null) Modifier.nodeCheckIn(link, planTitle) else Modifier), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.space.xs)) {
                 Text(
                     planTitle,
@@ -1105,6 +1110,7 @@ private fun TreeRootRow(
             if (!LocalForest.current) Text("今天 " + treeTodayMinutes(stats.todayMinutes), style = t.type.caption, color = t.colors.ink3)
         }
         Spacer(Modifier.width(t.space.s))
+        if (onAdd != null) NodeCheckInButton(link, planTitle)
         TreeTimerButton(running = running, onClick = onTimer)
         if (onAdd != null) TreeBranchAddMenu(onAdd)
     }
@@ -1139,6 +1145,7 @@ private fun TreeThemeBranch(
     val hasKids = kids.isNotEmpty() || acts.isNotEmpty() || draft?.parent == theme.id
     val selectedRow = selected?.kind == PlanNodeKind.THEME && selected.id == id
     val runningRow = runningRef?.kind == PlanNodeKind.THEME && runningRef.id == id
+    val link = CheckInLink(theme.planId, PlanNodeRef(PlanNodeKind.THEME, id))
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1159,7 +1166,7 @@ private fun TreeThemeBranch(
             enabled = hasKids,
             onClick = { onToggleCollapse(id) },
         )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Column(Modifier.weight(1f).then(if (!archived) Modifier.nodeCheckIn(link, theme.title) else Modifier), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 theme.title,
                 style = t.type.control,
@@ -1184,6 +1191,7 @@ private fun TreeThemeBranch(
             if (!LocalForest.current) Text("今天 " + treeTodayMinutes(stats.themeToday[id] ?: 0), style = t.type.caption, color = t.colors.ink3)
         }
         Spacer(Modifier.width(t.space.s))
+        if (!archived) NodeCheckInButton(link, theme.title)
         TreeTimerButton(
             enabled = !archived,
             running = runningRow,
@@ -1262,6 +1270,7 @@ private fun TreeActionRow(
     val t = LocalTrellisTokens.current
     val id = action.id.value
     val selectedRow = selected?.kind == PlanNodeKind.ACTION && selected.id == id
+    val link = CheckInLink(action.planId, PlanNodeRef(PlanNodeKind.ACTION, id))
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1290,10 +1299,11 @@ private fun TreeActionRow(
             textDecoration = if (action.done) TextDecoration.LineThrough else null,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).then(if (!archived) Modifier.nodeCheckIn(link, action.title) else Modifier),
         )
         Text(treeShortMinutes(stats.actionMinutes[id] ?: 0), style = t.type.meta, color = t.colors.ink3)
         Spacer(Modifier.width(t.space.s))
+        if (!archived) NodeCheckInButton(link, action.title)
         TreeTimerButton(enabled = !archived, running = running, onClick = onStartTimer)
         if (compact && !archived) {
             if (onEdit != null) TreeNodeMenu(title = action.title, onEdit = onEdit)
@@ -2129,7 +2139,7 @@ private fun TreeTimerGlyph(size: Dp, tint: androidx.compose.ui.graphics.Color) {
 // 统计与格式化
 // ---------------------------------------------------------------------------
 
-private fun treeNodeExists(ref: PlanNodeRef, snapshot: TreePlanSnapshot?): Boolean {
+internal fun treeNodeExists(ref: PlanNodeRef, snapshot: TreePlanSnapshot?): Boolean {
     if (snapshot == null) return false
     return when (ref.kind) {
         PlanNodeKind.PLAN -> ref.id == snapshot.plan.id.value

@@ -39,7 +39,7 @@ internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composab
     val colors = MaterialTheme.colorScheme
     val state = rememberLazyGridState()
     LaunchedEffect(model.visible, app.simulatedToday, focused) {
-        if (model.visible) {
+        if (model.visible || app.planTreeEnabled) {
             model.refresh()
             while (focused) {
                 delay(1000)
@@ -107,7 +107,9 @@ internal fun PlanWorkspace(app: AppRuntime, modifier: Modifier, plans: @Composab
         }
         HorizontalDivider(color = colors.outlineVariant.copy(alpha = .45f))
         if (!model.visible) {
-            plans(Modifier.weight(1f).fillMaxWidth())
+            val body = Modifier.weight(1f).fillMaxWidth()
+            if (app.planTreeEnabled) TreeCheckIns(model, body) { plans(Modifier.fillMaxSize()) }
+            else plans(body)
             return@Column
         }
         if (panel == null) model.error?.let { message ->

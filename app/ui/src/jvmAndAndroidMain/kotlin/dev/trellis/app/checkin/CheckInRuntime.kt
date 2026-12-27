@@ -3,6 +3,7 @@ package dev.trellis.app.checkin
 import androidx.compose.runtime.*
 import dev.trellis.app.desktop.AppRuntime
 import dev.trellis.domain.checkin.*
+import dev.trellis.app.desktop.treeNodeExists
 import dev.trellis.feature.checkin.SqliteCheckInService
 import dev.trellis.feature.checkin.openSqliteCheckInService
 import java.time.YearMonth
@@ -11,7 +12,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Owned by one app home. Open only when the user visits the check-in workspace. */
+/** Owned by one app home. Opened by the tree and check-in workspaces. */
 internal class CheckInRuntime(private val app: AppRuntime) {
     private val mutex = Mutex()
     private var db: SqliteCheckInService? = null
@@ -59,11 +60,47 @@ internal class CheckInRuntime(private val app: AppRuntime) {
 
     suspend fun month(id: String, month: YearMonth) = guarded { service().month(id, month.toString()) }
 
+    val treeEnabled get() = app.planTreeEnabled
+
+    suspend fun targets(): Map<CheckInLink, String> = guarded {
+        if (!treeEnabled) return@guarded emptyMap()
+        withContext(Dispatchers.IO) {
+            val plans = app.treePlanService
+            buildMap {
+                for (summary in plans.plans()) {
+                    val snapshot = plans.snapshot(summary.plan.id) ?: continue
+                    putAll(snapshot.checkInPaths())
+                }
+            }
+        }
+    }.orEmpty()
+
+    private suspend fun validTargets(command: CheckInCommand): Boolean {
+        val targets = when (command) {
+            is CheckInCommand.Create -> command.links
+            is CheckInCommand.Link -> if (command.enabled) setOf(command.target) else emptySet()
+            is CheckInCommand.Confirm -> setOfNotNull(command.source)
+            else -> emptySet()
+        }
+        if (targets.isEmpty()) return true
+        if (!treeEnabled) return false
+        return withContext(Dispatchers.IO) {
+            targets.groupBy { it.plan }.all { (id, links) ->
+                val snapshot = app.treePlanService.snapshot(id)
+                snapshot != null && !snapshot.plan.isArchived && links.all { treeNodeExists(it.node, snapshot) }
+            }
+        }
+    }
+
     suspend fun save(card: CheckInCard?, cmd: CheckInCommand, expectedDate: String): Boolean {
         if (saving) return false
         saving = true
         try {
             return guarded {
+                if (!validTargets(cmd)) {
+                    error = "关联节点已不可用，请刷新计划后重试"
+                    return@guarded false
+                }
                 val request = CheckInRequest(UUID.randomUUID().toString(), card?.id ?: UUID.randomUUID().toString(),
                     cmd, expectedDate, card?.version)
                 val result = service().submit(request)
