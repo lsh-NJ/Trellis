@@ -164,6 +164,15 @@ class PhoneTodoDateFlowTest {
             repeat(30) { frame(); delay(20) }
             shot("edit-dialog")
             assertTrue(hasText("修改专注记录"), "点待办里的记录应打开同一个修改专注记录弹窗")
+            clickNode(waitClick("取消"))
+            repeat(20) { frame(); delay(20) }
+            clickNode(waitClick("开始计时"))
+            repeat(30) { frame(); delay(20) }
+            assertTrue(runtime.timerVisible, "待办开始计时也应显示底部计时气泡")
+            assertTrue(runtime.timerRunning, "待办计时应当正在运行")
+            val timerTexts = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text)?.map { t -> t.text } ?: emptyList() }
+            assertTrue(timerTexts.any { Regex("^\\d{1,2}:\\d{2}$").matches(it) }, "底部计时气泡应显示计时读数：$timerTexts")
+            shot("todo-timer-bar")
         } finally {
             scene.close(); surface.close(); runtime.shutdown();
         }

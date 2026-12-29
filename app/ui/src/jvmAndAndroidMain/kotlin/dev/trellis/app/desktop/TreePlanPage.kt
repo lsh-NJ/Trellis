@@ -236,8 +236,9 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                         val startTimer: (PlanNodeRef, String) -> Unit = { ref, title ->
                             if (!snapshot.plan.isArchived) {
                                 if (runtime.openTreeActionTimer(snapshot.plan.id, ref, title)) {
-                                    // 计划页的计时只走右栏内联卡，不再弹独立计时窗。
-                                    runtime.hideTimerWindow()
+                                    // 桌面计划页的计时只走右栏内联卡，不再弹独立计时窗；
+                                    // 手机（compactLayout）没有右栏，保留 timerVisible 让底部悬浮气泡显示。
+                                    if (!compactLayout) runtime.hideTimerWindow()
                                     runtime.startTimer()
                                 } else if (runtime.treePlanMessage == null) {
                                     runtime.treePlanMessage = "上一段计时还没结束：先结束并记入，或取消它，再开新的。"
