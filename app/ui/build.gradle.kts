@@ -84,6 +84,7 @@ kotlin {
         // 测试跟着代码走：这 60 多个用例直接调 AppRuntime 的 internal 方法
         // （dueLabel、endOfDayMs…），留在 :app:desktop 里就跨模块看不见了。
         jvmTest.dependencies {
+            implementation(project(":sync-server"))
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
             implementation(compose.desktop.currentOs)

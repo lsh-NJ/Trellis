@@ -1,8 +1,8 @@
 # 打卡技术设计
 
-> 2026-12-27 · 技术方案 v1 · P5 桌面及手机打卡已接入，移动端未真机验证
+> 2026-12-27 · 技术方案 v1 · P6 打卡同步已接入，移动端未真机验证
 >
-> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P5 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
+> 产品依据为[打卡功能设计 v1.1](check-in.md)。以下先列 P0 至 P6 实现情况，其余章节保留总体设计。第 1 节描述当前代码。工程取舍与边界默认值可在原型验证后调整。
 
 **核心选择**　两端共用一个打卡服务。每次用户操作产生一条不可变事件，SQLite 本地持久化，按事件同步。服务从有效区间、历史周期和日期事实计算结果，界面只消费卡片快照。即使删掉计划节点，也能独立打开原卡片。
 
@@ -10,7 +10,7 @@
 
 - [命令与查询](../sdk-domain/src/commonMain/kotlin/dev/trellis/domain/checkin/CheckInService.kt)和[服务入口](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/SqliteCheckInService.kt)已落地。宿主后续为每个 home 持有一个实例，注入数据库路径、today、nowMs 和节点存在性检查。生命周期及模式变更必须携带卡片 version。requestId 使用 UUID。
 - [事件重放](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInReducer.kt)和[日历投影](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInCalendar.kt)按卡重算，摘要按业务日期缓存。暂按同日重开次日生效、中断次日最早重启执行。可从 periodStart 判断是否待生效。
-- [SQLite 存储](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInDatabase.kt)为 v1，未知版本拒绝打开。高水位从持久化事件最大序号重建。单实例锁覆盖校验、事务与提交后的缓存更新。exportEvents / importEvents 支持离线交换和乱序重放，unresolvedEventIds 返回待核对的 ID。P2 已接入桌面宿主，尚未接入同步引擎。
+- [SQLite 存储](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInDatabase.kt)为 v1，未知版本拒绝打开。高水位从持久化事件最大序号重建。单实例锁覆盖校验、事务与提交后的缓存更新。exportEvents / importEvents 支持离线交换和乱序重放，unresolvedEventIds 返回待核对的 ID。P6 桌面与手机共用可选同步域。
 - [服务测试](../features/check-in/src/jvmTest/kotlin/dev/trellis/feature/checkin/CheckInServiceTest.kt)使用临时路径。已验证 SQLite 事务回滚、重新打开、跨日统计、两份库离线交换等。实际断电、Android 数据库运行和网络同步仍需后续验证。
 
 ~~~sh
@@ -74,6 +74,15 @@
 - 计划根节点在「＋」菜单、主题及行动在「⋯」菜单提供关联入口。窄窗口的多卡浮层选择按压点上方或下方的较大空间，原地松手取消。
 - [CheckInPhoneTest](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInPhoneTest.kt) 在临时数据目录渲染 PhoneApp，使用 390 × 844 和 834 × 1112 窗口。运行 `./gradlew :app:ui:jvmTest --tests '*CheckInPhoneTest*' :app:mobile:assembleDebug`，截图在 `app/ui/build/check-in-phone-*.png` 和 `app/ui/build/check-in-tablet-page.png`。JVM 离屏触控测试不覆盖 Android 系统输入法、物理设备触摸或 SQLDroid 运行时。
 
+## P6 打卡同步
+
+- [CheckInSyncDomain](../sync/src/jvmAndAndroidMain/kotlin/dev/trellis/sync/CheckInSyncDomain.kt) 通过 [CheckInRuntime](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/checkin/CheckInRuntime.kt) 读写同一个 SQLite 服务。配置域为 `check-ins`，默认关闭。远端保存原始事件，包括卡片说明和历史，关闭开关不会清除远端副本。
+- 每台设备只发布自己的索引。扫描所有设备索引取事件并集，同 ID 不同内容、意外删除和非法事件隔离到 `sync/conflicts/check-ins/`。异常索引停止该域。有效事件批量导入，校验失败时拆分定位，入库后刷新卡片。无法重放的事件保留并报告待核对数量。缺失的前置事件到达后重新计算。
+- [CheckInSyncTest](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInSyncTest.kt) 使用临时目录和本机回环 HTTP 账号服务。覆盖并发同日确认、两端同时撤销、离线新增确认、失败重试、异常隔离与本地库恢复。没有使用生产账号或真实数据。
+- [CheckInVolumeTest](../app/ui/src/jvmTest/kotlin/dev/trellis/app/checkin/CheckInVolumeTest.kt) 默认跑两张卡。执行 `TRELLIS_VOLUME=1 ./gradlew :app:ui:jvmTest --tests '*CheckInVolumeTest*' --rerun` 可运行百卡测试，耗时和堆内存池峰值之和见测试 XML 的 CHECKIN_VOLUME 行。内存传输不代表公网速度，各内存池峰值之和也不是同一时刻的进程占用。
+
+本机 JVM 回归样本包含 100 张卡、36,500 次确认和 100 条创建事件。一次运行中，冷开库并生成卡片耗时 240 ms，内存传输拉取及重放 605 ms，单次追加 1 ms，再同步一条新增事件 185 ms。测试进程各堆池峰值之和为 330 MiB。这是单次观测，未测 Android 真机内存。
+
 ## 1. 现有入口与限制
 
 | 现有代码 | 对实现的影响 |
@@ -82,7 +91,7 @@
 | [AppRuntime.kt](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/desktop/AppRuntime.kt) | createForLaunch 根据 TRELLIS_PLAN_TREE 和 useLegacyLearningPlans 选择后端。树库可能打开失败，不能把独立打卡服务的初始化放到树库成功分支内 |
 | [AppScreen.kt](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/desktop/AppScreen.kt)、[PhoneApp.kt](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/mobile/PhoneApp.kt) | 两端分别进入 TreePlanScreen 或旧 PlanScreen / PlanPage。将「学习计划 / 打卡」分段放在分支外，旧版仅保留独立打卡，节点入口限定树版 |
 | [TreePlanPage.kt](../app/ui/src/jvmAndAndroidMain/kotlin/dev/trellis/app/desktop/TreePlanPage.kt) | TreeRootRow、TreeThemeBranch、TreeActionRow 已处理点击和子控件。只给标题命中区增加关联手势，保留子控件优先级。现有里程碑相关代码不接入 |
-| [TrellisSyncService.kt](../sync/src/jvmAndAndroidMain/kotlin/dev/trellis/sync/TrellisSyncService.kt)、[SyncConfig.kt](../sync/src/jvmAndAndroidMain/kotlin/dev/trellis/sync/SyncConfig.kt) | 目前只装配 notes 和 plan-docs。同步计划文档不会复制计划树 SQLite。另一端可能只有关联 ID，无法解析节点 |
+| [TrellisSyncService.kt](../sync/src/jvmAndAndroidMain/kotlin/dev/trellis/sync/TrellisSyncService.kt)、[SyncConfig.kt](../sync/src/jvmAndAndroidMain/kotlin/dev/trellis/sync/SyncConfig.kt) | 默认装配 notes 和 plan-docs，按需增加 check-ins。同步计划文档不会复制计划树 SQLite。另一端可能只有关联 ID，无法解析节点 |
 | [SyncEngine.kt](../sync/src/jvmAndAndroidMain/kotlin/dev/trellis/sync/SyncEngine.kt) | 按 key 比对本地内容、远端 head 和 baseline。已同步 key 从本地消失会被视为删除。不能用整库或整卡 JSON 作为一个 key |
 
 ## 2. 模块与接口
@@ -198,9 +207,7 @@ CREATE TABLE checkin_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
 | 已换模式后收到旧模式离线记录 | 保存原事件，标记冲突，展示可核对的日期，不把旧确认转成持续区间。换模式与已有事实冲突时优先保护历史 |
 | 同时排序 | 按稳定事件顺序重放 Move，自身作为锚点时忽略，否则先移除自身再插到目标前。锚点失效则放末尾。只在用户明确排序时写入 |
 
-**P6 前需处理的同步风险**　现有引擎会将本地缺失推为删除，且在最终上传设备 head 之前更新 baseline。打卡域扫描失败必须中止该域，不能返回空集或不完整结果。建议为追加域增加缺失保护，发现基线中仍有效的 key 在本地消失时从远端恢复或停止并报告。每域用临时 baseline 工作副本，head 上传成功后才替换正式基线。用模拟断网验证重试，回归原有笔记和计划文档同步。
-
-现有接口每轮扫描全域。先在 100 张卡、每张 365 次确认的样本上记录冷启动、同步峰值内存、增量写入与重放时间。若全量扫描成为瓶颈，优先扩展分页扫描或按需读取，不能直接清理历史事件。
+打卡域直接比较不可变事件集合，不使用文件域的删除推断与 baseline。本地缺失的记录从远端恢复。先写内容对象，再发布本设备索引。索引提交失败时，下轮仍会发现未发布事件。远端读写期间不持有本地数据库锁。当前每轮仍扫描全部事件，首次上传逐个写入内容对象，大批历史通过公网同步时可能较慢。
 
 ## 6. 页面、手势和动画
 

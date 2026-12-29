@@ -47,7 +47,8 @@ data class SyncConfig(
 
         const val DOMAIN_NOTES: String = "notes"
         const val DOMAIN_PLAN_DOCS: String = "plan-docs"
-        val SUPPORTED_DOMAINS: Set<String> = setOf(DOMAIN_NOTES, DOMAIN_PLAN_DOCS)
+        const val DOMAIN_CHECK_INS = "check-ins"
+        val SUPPORTED_DOMAINS: Set<String> = setOf(DOMAIN_NOTES, DOMAIN_PLAN_DOCS, DOMAIN_CHECK_INS)
     }
 }
 

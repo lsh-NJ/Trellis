@@ -10,7 +10,7 @@ import java.io.File
  * - folder：本地/挂载目录；
  * - http：自建 HTTP 服务（GET/PUT/LIST），可以放在 token 网关 + 隧道后面。
  *
- * 域：知识库笔记与计划文档（文件域）。追加日志、结构化 JSON、plan.db 快照按
+ * 域：默认同步知识库笔记和计划文档。打卡事件单独开启。其它数据按
  * docs/multi-device-sync.md 的 P1/P2 继续接。
  */
 class TrellisSyncService(
@@ -20,6 +20,7 @@ class TrellisSyncService(
     wallClock: () -> Long = System::currentTimeMillis,
     /** 登录后的用户会话 token；HTTP 服务用它做数据归属。 */
     bearerToken: String? = null,
+    checkIns: CheckInSyncDomain? = null,
 ) {
 
     private val syncStore = SyncStore(home)
@@ -36,7 +37,10 @@ class TrellisSyncService(
             )
             else -> FolderTransport(File(config.remotePath))
         }
-        val domains = buildList {
+        val domains = buildList<SyncDomain> {
+            if (SyncConfig.DOMAIN_CHECK_INS in config.domains) {
+                add(requireNotNull(checkIns) { "打卡服务不可用" })
+            }
             if (SyncConfig.DOMAIN_NOTES in config.domains) {
                 add(
                     FileTreeDomain(

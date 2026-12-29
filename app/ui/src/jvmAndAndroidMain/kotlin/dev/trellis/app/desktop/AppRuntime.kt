@@ -503,7 +503,6 @@ class AppRuntime private constructor() {
             )
         }
         if (scope == WipeScope.All) {
-            checkIns.close()
             // 「全部清空」会连 account.json 和 sync/ 一起删：先把定时同步停掉、内存里的账号清掉。
             // 只 cancel 不够——SyncEngine 的取消点很少，跑到一半的那轮会在删完文件后把
             // state.json（baseline）写回来，甚至把远端笔记重新拉回空目录。所以这里等它真的退出。
@@ -518,6 +517,9 @@ class AppRuntime private constructor() {
             if (running != null) {
                 running.cancel()
                 withTimeoutOrNull(5_000) { running.join() }
+            }
+            syncMutex.withLock {
+                checkIns.close()
             }
         }
         if (scope == WipeScope.Plans || scope == WipeScope.All) {
@@ -2392,6 +2394,7 @@ class AppRuntime private constructor() {
                 config = syncConfig,
                 platform = if (HostPlatform.isDesktop) "desktop" else "android",
                 bearerToken = currentAccount?.token,
+                checkIns = checkIns.syncDomain,
             )
         }.getOrElse { error ->
             syncError = "同步没启动：${error.message ?: error::class.simpleName}"
@@ -2437,8 +2440,13 @@ class AppRuntime private constructor() {
         remotePath: String = "",
         baseUrl: String = "",
         token: String = "",
+        includeCheckIns: Boolean = SyncConfig.DOMAIN_CHECK_INS in syncConfig.domains,
     ): String {
+        val domains = if (includeCheckIns) syncConfig.domains + SyncConfig.DOMAIN_CHECK_INS
+            else syncConfig.domains - SyncConfig.DOMAIN_CHECK_INS
+        if (enabled && domains.isEmpty()) return "请至少选择一个同步范围"
         val config = SyncConfig(
+            domains = domains.ifEmpty { SyncConfig().domains },
             enabled = enabled,
             transport = transport,
             remotePath = remotePath.trim(),
@@ -8070,13 +8078,14 @@ class AppRuntime private constructor() {
     fun isBuiltin(id: PluginId): Boolean = manifestCache[id]?.builtin ?: false
 
     suspend fun shutdown() {
-        checkIns.close()
         if (activeFocus?.timer == null) updateFocusClock(false)
         focusStore?.close()
         chatScope.cancel()
         undoScope.cancel()
         syncJob?.cancel()
         syncScope.cancel()
+        syncService = null
+        syncMutex.withLock { checkIns.close() }
         if (this::treePlanService.isInitialized) runCatching { treePlanService.close() }
         if (this::kernel.isInitialized) kernel.shutdown()
     }

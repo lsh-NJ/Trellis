@@ -3,7 +3,8 @@ package dev.trellis.sync
 /**
  * 同步引擎：一次 [sync] 对所有已配置的域做 pull → 合并 → push。
  *
- * 约定（对应 docs/multi-device-sync.md §3.5）：
+ * 打卡域使用不可变事件并集，跳过文件删除与覆盖逻辑。
+ * 文件域约定（对应 docs/multi-device-sync.md §3.5）：
  * - 远端 head 合并：对每个 key 取所有设备 head 里 `(hlc)` 最大的；
  * - 本地用 baseline（上次同步后双方认可的版本）判断「谁改了」；
  * - 两边都改：文件/记录域保留本地版本为主，把远端版本落成冲突副本；
@@ -34,7 +35,11 @@ class SyncEngine(
         for (domain in domains) {
             val domainState = state.domains.getOrPut(domain.id) { DomainState() }
             val result = try {
-                syncDomain(domain, domainState)
+                if (domain is CheckInSyncDomain) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    domain.exchange(remote, store, clock)
+                } else syncDomain(domain, domainState)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 SyncReport(errors = listOf("${domain.id}：${t.message ?: t::class.simpleName}"))
             }

@@ -871,7 +871,7 @@ private fun LlmConfigDialog(
  * 账号区不再重复播报同步状态，也不再出现「去改同步地址」这种用户做不到的指引
  * （HTTP 服务器地址与口令是内置的，界面上没有可改的输入框）。
  *
- * 这一版只同步「知识库笔记 + 计划文档」两个文件域。HTTP 模式下带登录 token；
+ * 默认同步笔记和计划文档，打卡可选。HTTP 模式下带登录 token；
  * 文件夹模式下两台设备填同一个目录即可。
  */
 @Composable
@@ -885,6 +885,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
 
     var open by remember { mutableStateOf(false) }
     var openLogin by remember { mutableStateOf(false) }
+    var includeCheckIns by remember(config, open) { mutableStateOf(SyncConfig.DOMAIN_CHECK_INS in config.domains) }
     var transport by remember(config.transport) { mutableStateOf(config.transport) }
     var path by remember(config.remotePath) { mutableStateOf(config.remotePath) }
     var baseUrl by remember(config.baseUrl, runtime.account?.serverUrl) {
@@ -978,6 +979,8 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
         // F-22：开启同步前先交代「传什么、传到哪、是否加密、关掉后远端数据怎么办」。
         // 只写事实，不写营销句；HTTP / 文件夹两种传输的数据去向不同，分开说。
         SettingsStatusLine(syncPrivacyNote(isHttp, config.baseUrl, config.remotePath))
+        SettingsStatusLine(if (SyncConfig.DOMAIN_CHECK_INS in config.domains)
+            "已选择打卡同步，含卡片说明、历史和关联 ID，远端明文保存。" else "打卡仅保存在本机，可在同步配置中开启。")
 
         if (needsLogin) {
             // C17：状态由下面的按钮承担，不再写「第一步/第二步」这种解说。
@@ -1088,6 +1091,10 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                         )
                     }
                     Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(includeCheckIns, { includeCheckIns = it })
+                        Text("同步打卡（含卡片说明、历史和关联 ID）")
+                    }
                     if (transport == SyncConfig.TRANSPORT_HTTP) {
                         Text(
                             "同步服务器固定在 " + SyncConfig.DEFAULT_BASE_URL + "，地址与口令已内置，无需填写。",
@@ -1095,7 +1102,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "只同步知识库笔记与计划文档。",
+                            "打卡数据以明文存储，关闭同步不会清除远端记录。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     } else {
@@ -1125,7 +1132,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "两台设备填同一个目录即可。只同步知识库笔记与计划文档；清空地址并保存等于关闭同步。" +
+                            "两台设备填同一个目录即可。清空地址并保存等于关闭同步。" +
                                 if (!HostPlatform.isDesktop) " 手机上暂不支持选文件夹，请手输路径。" else "",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -1141,6 +1148,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                         remotePath = path,
                         baseUrl = baseUrl,
                         token = token,
+                        includeCheckIns = includeCheckIns,
                     )
                     open = false
                 }) { Text("保存") }
@@ -1162,11 +1170,11 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
  */
 internal fun syncPrivacyNote(isHttp: Boolean, baseUrl: String, remotePath: String): String =
     if (isHttp) {
-        "会传到哪：只上传知识库笔记与计划文档（Markdown 明文）到 " + baseUrl +
+        "会传到哪：默认上传知识库笔记与计划文档（Markdown 明文）到 " + baseUrl +
             " 上你这个账号自己的目录，传输走 HTTPS；服务端做的是账号隔离，不是端到端加密。" +
             "会话、活动记录、模型 key 不上传。关闭同步不会删除服务器上已有的数据。"
     } else {
-        "会传到哪：只把知识库笔记与计划文档以明文 Markdown 写进「" + remotePath.ifBlank { "所选目录" } +
+        "会传到哪：默认把知识库笔记与计划文档以明文 Markdown 写进「" + remotePath.ifBlank { "所选目录" } +
             "」；是否加密取决于这个目录所在的磁盘或网盘。会话、活动记录、模型 key 不会写进去。" +
             "关闭同步不会删除目录里已有的文件。"
     }

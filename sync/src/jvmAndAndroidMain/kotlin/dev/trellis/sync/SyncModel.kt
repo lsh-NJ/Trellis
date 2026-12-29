@@ -79,20 +79,23 @@ fun encodeDeviceHeads(heads: DeviceHeads): ByteArray {
     return root.toString().toByteArray(Charsets.UTF_8)
 }
 
-fun decodeDeviceHeads(raw: ByteArray): DeviceHeads? = runCatching {
+fun decodeDeviceHeads(raw: ByteArray, strict: Boolean = false): DeviceHeads? = runCatching {
     val root = json.parseToJsonElement(raw.toString(Charsets.UTF_8).removePrefix("﻿")).jsonObject
     val deviceId = root["deviceId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
     val objectsObj = root["objects"] as? JsonObject ?: JsonObject(emptyMap())
+    if (strict) require(root["objects"] is JsonObject && root["schema"]?.jsonPrimitive?.contentOrNull == "1")
     val objects = buildMap {
         objectsObj.forEach { (key, element) ->
             val obj = element as? JsonObject ?: return@forEach
             val hlc = obj["hlc"]?.jsonPrimitive?.contentOrNull?.let(Hlc::parse) ?: return@forEach
             val sha = obj["sha"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
+            if (strict) require(obj["deleted"]?.jsonPrimitive?.booleanOrNull != null)
             val deleted = obj["deleted"]?.jsonPrimitive?.booleanOrNull ?: false
             put(key, ObjectHead(hlc, sha, size, deleted))
         }
     }
+    if (strict) require(objects.size == objectsObj.size)
     DeviceHeads(schema = (root["schema"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 1), deviceId = deviceId, objects = objects)
 }.getOrNull()
 

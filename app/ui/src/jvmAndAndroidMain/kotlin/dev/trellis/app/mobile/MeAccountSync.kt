@@ -163,6 +163,7 @@ fun AccountSheet(runtime: AppRuntime, onDone: () -> Unit) {
 fun SyncSheet(runtime: AppRuntime, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val config = runtime.syncConfig
+    var includeCheckIns by remember(config) { mutableStateOf(SyncConfig.DOMAIN_CHECK_INS in config.domains) }
     val account = runtime.account
     val baseUrl = SyncConfig.DEFAULT_BASE_URL
     val token = SyncConfig.DEFAULT_TOKEN
@@ -171,7 +172,7 @@ fun SyncSheet(runtime: AppRuntime, onDone: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = Gap.xl).padding(bottom = Gap.xxl)) {
         SheetHeading(
             "多端同步",
-            "只同步知识库笔记与计划文档；会话、活动、密钥不会同步。手机上只支持 HTTP 服务。",
+            "默认同步笔记与计划文档。打卡可选，含说明、历史和关联 ID，远端明文保存。关闭不会删除远端记录。",
         )
         Spacer(Modifier.height(Gap.l))
 
@@ -191,6 +192,10 @@ fun SyncSheet(runtime: AppRuntime, onDone: () -> Unit) {
         )
         Spacer(Modifier.height(Gap.l))
 
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(includeCheckIns, { includeCheckIns = it })
+            Text("同步打卡")
+        }
         if (config.isValid()) {
             Text("HTTP 地址：" + config.baseUrl, style = MaterialTheme.typography.labelSmall)
             val report = runtime.syncReport
@@ -232,6 +237,7 @@ fun SyncSheet(runtime: AppRuntime, onDone: () -> Unit) {
                     enabled = baseUrl.isNotBlank(),
                     transport = SyncConfig.TRANSPORT_HTTP,
                     remotePath = "",
+                    includeCheckIns = includeCheckIns,
                     baseUrl = baseUrl,
                     token = token,
                 )

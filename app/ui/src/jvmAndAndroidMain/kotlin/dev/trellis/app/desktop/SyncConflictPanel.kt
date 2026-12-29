@@ -84,6 +84,7 @@ internal fun syncDomainLocalRoot(home: File, domain: String): File? = when (doma
 
 /** 域 id → 界面上的短名；认不出的域原样显示，别把用户数据藏起来。 */
 internal fun syncDomainLabel(domain: String): String = when (domain) {
+    SyncConfig.DOMAIN_CHECK_INS -> "打卡事件"
     SyncConfig.DOMAIN_NOTES -> "笔记"
     SyncConfig.DOMAIN_PLAN_DOCS -> "计划文档"
     else -> domain.ifBlank { "未知域" }
@@ -163,7 +164,8 @@ private fun copyFileOf(syncDir: File, copyPath: String?): File? {
 
 /** 本机一侧的摘要：在不在、多大。不读正文，避免设置页碰到隐私内容。 */
 internal fun conflictLocalSummary(row: SyncConflictRow): String =
-    if (row.localExists) "本机：文件在，${formatByteSize(row.localSize)}" else "本机：文件已不存在"
+    if (row.domain == SyncConfig.DOMAIN_CHECK_INS) "本机保留原记录，异常事件已隔离"
+    else if (row.localExists) "本机：文件在，${formatByteSize(row.localSize)}" else "本机：文件已不存在"
 
 /** 远端一侧的摘要：删除 / sha 前 8 位 + 副本大小。 */
 internal fun conflictRemoteSummary(row: SyncConflictRow): String = when {
@@ -223,8 +225,7 @@ internal fun SyncConflictPanel(
             ChromeTextLink("打开冲突目录", onClick = onOpenConflictsFolder)
         }
         Text(
-            "同步不会自动合并两个版本：应用会挑一份作为当前文件（多数情况是本机改动优先），" +
-                "另一份留成下面的副本。目前没有「保留远端」的一键操作；需要远端内容时，从副本文件里手动取回。",
+            "文件冲突保留副本，可手动取回。异常打卡事件单独隔离，不会覆盖本机记录。",
             style = tokens.type.meta,
             color = tokens.colors.ink3,
         )

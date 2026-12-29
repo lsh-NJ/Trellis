@@ -36,6 +36,18 @@ internal class CheckInRuntime(private val app: AppRuntime) {
         }
     }
 
+    val syncDomain = dev.trellis.sync.CheckInSyncDomain(
+        export = { mutex.withLock { service().exportEvents() } },
+        ingest = { batch ->
+            mutex.withLock {
+                val count = service().importEvents(batch)
+                if (count > 0) readCards()
+                count
+            }
+        },
+        unresolved = { mutex.withLock { service().unresolvedEventIds() } },
+    )
+
     private suspend fun readCards() {
         val day = app.clock.today().toString()
         val store = service()

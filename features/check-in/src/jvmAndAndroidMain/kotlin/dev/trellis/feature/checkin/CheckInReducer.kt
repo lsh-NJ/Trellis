@@ -78,6 +78,7 @@ internal class CardState(first: Event) {
     val periods = mutableListOf(Period(date(config.start)))
     private val schedules = TreeMap<LocalDate, Set<Int>>().apply { put(periods.first().start, config.weekdays) }
     val marks = mutableMapOf<LocalDate, MutableMap<String, Boolean>>()
+    private val withdrawn = mutableMapOf<String, LocalDate>()
     private var everConfirmed = false
     val continuous get() = config.mode == CheckInMode.CONTINUOUS
     val canChangeMode get() = !continuous && !everConfirmed && periods.size == 1 && archivedOn == null
@@ -123,9 +124,13 @@ internal class CardState(first: Event) {
                 everConfirmed = true
             }
             is Undo -> {
-                val active = marks[date(c.date)] ?: return CheckInResult.STALE
-                if (!active.keys.containsAll(c.observed) && local) return CheckInResult.STALE
-                if (!active.keys.removeAll(c.observed)) return CheckInResult.STALE
+                val target = date(c.date)
+                val active = marks[target] ?: return CheckInResult.STALE
+                // Concurrent undos may refer to the same facts. Missing predecessors still need replay.
+                if (local && !active.keys.containsAll(c.observed)) return CheckInResult.STALE
+                val missing = c.observed.any { it !in active && withdrawn[it] != target }
+                for (id in c.observed) if (active.remove(id) != null) withdrawn[id] = target
+                if (missing) return CheckInResult.STALE
             }
             is Link -> config = config.copy(links = if (c.enabled) config.links + c.target else config.links - c.target)
             is Move -> Unit // Global order has its own projection.
