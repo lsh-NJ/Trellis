@@ -147,9 +147,9 @@ private fun TodayPageContent(runtime: AppRuntime) {
         }
 
         item {
-            val input = if (forest) Modifier.background(Forest.card, RoundedCornerShape(50)).padding(2.dp) else Modifier
-            Column {
-                Row(input, verticalAlignment = Alignment.CenterVertically) {
+            // 输入与日期是一个动作的两个字段：包在同一个大圆角模块里，不拆成两块悬浮胶囊。
+            CardBox(padding = Gap.m) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
                         ChromeTextField(
                             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = Touch),
