@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -30,11 +33,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import dev.trellis.activity.FocusInterval
+import dev.trellis.activity.FocusSession
 import dev.trellis.app.desktop.AppRuntime
 import dev.trellis.app.desktop.ChromeTextField
 import dev.trellis.app.desktop.ContentShape
+import dev.trellis.app.desktop.FocusRecordEditor
+import dev.trellis.app.desktop.focusDuration
+import dev.trellis.app.desktop.focusDurationMs
 import dev.trellis.app.desktop.LocalTrellisTokens
 import dev.trellis.app.desktop.TrellisDivider
 import dev.trellis.app.desktop.trellisRadius
@@ -44,6 +53,11 @@ import dev.trellis.domain.Task
 import dev.trellis.domain.TaskStatus
 import dev.trellis.kernel.slot.Slots
 import dev.trellis.ui.SlotArea
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -75,6 +89,8 @@ private fun TodayPageContent(runtime: AppRuntime) {
     val doneBefore = runtime.tasks.filter { it.isDone && (it.completedAt ?: 0) < startToday }
 
     var draft by remember { mutableStateOf("") }
+    var draftDate by remember(today) { mutableStateOf<LocalDate?>(today) }
+    var dueDateEditor by remember { mutableStateOf<DueDateEditor?>(null) }
     var sheetTaskId by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
     val planNames = remember(runtime.planAll) { runtime.planAll.associate { it.id to it.title } }
@@ -132,24 +148,38 @@ private fun TodayPageContent(runtime: AppRuntime) {
 
         item {
             val input = if (forest) Modifier.background(Forest.card, RoundedCornerShape(50)).padding(2.dp) else Modifier
-            Row(input, verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    ChromeTextField(
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = Touch),
-                        value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = "加一件要做的事",
+            Column {
+                Row(input, verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        ChromeTextField(
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = Touch),
+                            value = draft,
+                            onValueChange = { draft = it },
+                            placeholder = "加一件要做的事",
+                        )
+                    }
+                    if (!forest) Spacer(Modifier.width(Gap.s))
+                    PhoneButton(
+                        label = if (forest) "+" else "加入",
+                        accessibilityLabel = if (forest) "加入" else null,
+                        enabled = draft.isNotBlank(),
+                        onClick = {
+                            val text = draft
+                            val date = draftDate
+                            draft = ""
+                            draftDate = today
+                            scope.launch {
+                                runtime.addTask(text, date?.let { endOfDayMs(it, runtime.clock.zone) })
+                            }
+                        },
                     )
                 }
-                if (!forest) Spacer(Modifier.width(Gap.s))
-                PhoneButton(
-                    label = if (forest) "+" else "加入",
-                    accessibilityLabel = if (forest) "加入" else null,
-                    enabled = draft.isNotBlank(),
+                Spacer(Modifier.height(Gap.s))
+                DueDateChip(
+                    date = draftDate,
+                    today = today,
                     onClick = {
-                        val text = draft
-                        draft = ""
-                        scope.launch { runtime.addTask(text) }
+                        dueDateEditor = DueDateEditor(null, draft.trim().ifBlank { "新待办" }, draftDate)
                     },
                 )
             }
@@ -239,6 +269,41 @@ private fun TodayPageContent(runtime: AppRuntime) {
             task = sheetTask,
             planTitle = planNames[sheetTask.planId?.value],
             onDismiss = { sheetTaskId = null },
+            onPickDate = {
+                dueDateEditor = DueDateEditor(
+                    taskId = sheetTask.id.value,
+                    title = sheetTask.title,
+                    current = dueDateOf(sheetTask.dueAt, runtime.clock.zone),
+                )
+                sheetTaskId = null
+            },
+        )
+    }
+
+    dueDateEditor?.let { editor ->
+        DueDatePickerSheet(
+            taskTitle = editor.title,
+            current = editor.current,
+            today = today,
+            onDismiss = {
+                val target = editor.taskId
+                dueDateEditor = null
+                if (target != null) sheetTaskId = target
+            },
+            onPick = { picked ->
+                val target = editor.taskId
+                dueDateEditor = null
+                if (target == null) {
+                    draftDate = picked
+                } else {
+                    val latest = runtime.tasks.firstOrNull { it.id.value == target }
+                    val currentDate = latest?.let { dueDateOf(it.dueAt, runtime.clock.zone) }
+                    if (latest != null && picked != currentDate) {
+                        scope.launch { setDue(runtime, latest, picked?.let { endOfDayMs(it, runtime.clock.zone) }) }
+                    }
+                    sheetTaskId = target
+                }
+            },
         )
     }
 }
@@ -464,18 +529,41 @@ private fun TaskDetailSheet(
     task: Task,
     planTitle: String?,
     onDismiss: () -> Unit,
+    onPickDate: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val today = runtime.clock.today()
+    val zone = runtime.clock.zone
     var note by remember(task.id.value) { mutableStateOf(task.note) }
     var editingTitle by remember(task.id.value) { mutableStateOf(task.title) }
+    var focusRecords by remember(task.id.value) { mutableStateOf<List<FocusSession>?>(null) }
+    var focusReadFailed by remember(task.id.value) { mutableStateOf(false) }
+    var addFocusRecord by remember(task.id.value) { mutableStateOf(false) }
+    var editFocusRecord by remember(task.id.value) { mutableStateOf<FocusSession?>(null) }
+
+    // 待办的专注记录和活动页读的是同一份 focus_session：这里按 task_ref 收窄，
+    // 补记 / 修改之后 focusRevision 变化，重新读一次。
+    LaunchedEffect(task.id.value, runtime.focusRevision) {
+        try {
+            focusRecords = runtime.focusSessions(LocalDate.of(1970, 1, 2), today)
+                .filter { it.taskRef == "task:" + task.id.value }
+                .sortedByDescending { it.intervals.lastOrNull()?.fromMs ?: 0L }
+            focusReadFailed = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            focusReadFailed = true
+            if (focusRecords == null) focusRecords = emptyList()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.background,
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = Gap.xl).padding(bottom = Gap.xxl)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Gap.xl).padding(bottom = Gap.xxl)) {
             Text("任务", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(Gap.s))
             PhoneField(
@@ -520,39 +608,45 @@ private fun TaskDetailSheet(
             }
 
             Spacer(Modifier.height(Gap.m))
-            SectionLabel("记一笔投入")
+            SectionLabel("专注记录")
             Spacer(Modifier.height(Gap.s))
-            Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                listOf(15, 25, 45).forEach { minutes ->
-                    PhoneButton("+$minutes 分", {
-                        scope.launch {
-                            runtime.logTime(task, minutes)
-                        }
-                    }, modifier = Modifier.weight(1f), filled = false)
+            PhoneButton(
+                "＋ 补记",
+                { addFocusRecord = true },
+                modifier = Modifier.fillMaxWidth(),
+                filled = false,
+            )
+            Spacer(Modifier.height(Gap.xs))
+            when {
+                focusRecords == null -> Text(
+                    "正在读取专注记录…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                focusReadFailed -> Text(
+                    "专注记录读取失败",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                focusRecords!!.isEmpty() -> Text(
+                    "还没有专注记录。计时或补记之后，这里会列出每一条。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                else -> focusRecords!!.forEachIndexed { index, record ->
+                    if (index > 0) TrellisDivider()
+                    TaskFocusRecordRow(runtime, record, zone) { editFocusRecord = record }
                 }
             }
 
             Spacer(Modifier.height(Gap.m))
-            SectionLabel("排到别的日子")
+            SectionLabel("日期")
             Spacer(Modifier.height(Gap.s))
-            Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                PhoneButton("今天", {
-                    scope.launch { setDue(runtime, task, endOfDayMs(runtime.clock.today())); onDismiss() }
-                }, modifier = Modifier.weight(1f), filled = false)
-                PhoneButton("明天", {
-                    scope.launch { setDue(runtime, task, endOfDayMs(runtime.clock.today().plusDays(1))); onDismiss() }
-                }, modifier = Modifier.weight(1f), filled = false)
-                PhoneButton("下周", {
-                    scope.launch { setDue(runtime, task, endOfDayMs(runtime.clock.today().plusDays(7))); onDismiss() }
-                }, modifier = Modifier.weight(1f), filled = false)
-                PhoneButton("清空", {
-                    scope.launch {
-                        runtime.planService.save(task.copy(dueAt = null))
-                        runtime.refresh()
-                        onDismiss()
-                    }
-                }, modifier = Modifier.weight(1f), filled = false)
-            }
+            DueDateChip(
+                date = dueDateOf(task.dueAt, zone),
+                today = today,
+                onClick = onPickDate,
+            )
 
             Spacer(Modifier.height(Gap.m))
             SectionLabel("做完之后的总结")
@@ -585,6 +679,13 @@ private fun TaskDetailSheet(
             }
         }
     }
+
+    if (addFocusRecord || editFocusRecord != null) {
+        FocusRecordEditor(runtime, today, editFocusRecord, task = task) {
+            addFocusRecord = false
+            editFocusRecord = null
+        }
+    }
 }
 
 /** 改截止时间：走领域契约整条保存，不碰存储细节。 */
@@ -592,3 +693,57 @@ private suspend fun setDue(runtime: AppRuntime, task: Task, dueAt: Long?) {
     runtime.planService.save(task.copy(dueAt = dueAt))
     runtime.refresh()
 }
+
+private val taskFocusTime = DateTimeFormatter.ofPattern("HH:mm")
+
+/** 一条待办专注记录的每段起止：不裁到某一天，跨日也照实写。 */
+private fun taskFocusIntervalLabel(interval: FocusInterval, zone: ZoneId): String {
+    val from = Instant.ofEpochMilli(interval.fromMs).atZone(zone)
+    val fromDate = from.monthValue.toString() + "月" + from.dayOfMonth + "日"
+    val end = interval.toMs?.let { Instant.ofEpochMilli(it).atZone(zone) } ?: return fromDate + " " + from.format(taskFocusTime) + " – 进行中"
+    return if (from.toLocalDate() == end.toLocalDate()) {
+        fromDate + " " + from.format(taskFocusTime) + " – " + end.format(taskFocusTime)
+    } else {
+        fromDate + " " + from.format(taskFocusTime) + " – " + end.monthValue + "月" + end.dayOfMonth + "日 " + end.format(taskFocusTime)
+    }
+}
+
+/** 待办的一条专注记录：点整行进入与活动页相同的「修改专注记录」弹窗。 */
+@Composable
+private fun TaskFocusRecordRow(runtime: AppRuntime, record: FocusSession, zone: ZoneId, onClick: () -> Unit) {
+    val tokens = LocalTrellisTokens.current
+    val shape = RoundedCornerShape(trellisRadius(ContentShape.Block, tokens.radius))
+    Row(
+        Modifier.fillMaxWidth().clip(shape).clickable(onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Gap.s),
+    ) {
+        Box(Modifier.size(7.dp).clip(RoundedCornerShape(2.dp)).background(runtime.focusPlanColor(record.planId)))
+        Column(Modifier.weight(1f)) {
+            record.intervals.forEach { interval ->
+                Text(taskFocusIntervalLabel(interval, zone), style = MaterialTheme.typography.bodyMedium)
+            }
+            if (record.note.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    record.note,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text(
+            focusDuration(record.focusDurationMs()),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text("›", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 日期弹层的编辑对象：taskId 为 null 时是今日页的快速添加草稿。 */
+private data class DueDateEditor(val taskId: String?, val title: String, val current: LocalDate?)
+
+/** task.dueAt（毫秒）→ 业务时区里的日期。 */
+private fun dueDateOf(dueAt: Long?, zone: ZoneId): LocalDate? =
+    dueAt?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }

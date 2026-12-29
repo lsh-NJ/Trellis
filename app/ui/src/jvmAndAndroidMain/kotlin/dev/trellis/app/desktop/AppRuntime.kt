@@ -912,6 +912,36 @@ class AppRuntime private constructor() {
         ))
     }
 
+    /**
+     * 从待办详情的「补记」：复用专注记录的起止时间与备注校验，但关联的是任务而不是计划节点。
+     *
+     * 记录仍写进活动账本（focus_session），活动页按 task_ref 当作待办专注记录展示；
+     * 记入后通过 creditedFocusSessions 更新待办的 spentMinutes，之后在同一个修改界面改时长
+     * 或删除时，由 [changeFocusRecord] 的 setFocusTime 逻辑覆盖 / 退回。
+     */
+    internal suspend fun addManualTaskFocusRecord(
+        task: Task,
+        id: String,
+        intervals: List<FocusInterval>,
+        note: String,
+    ) {
+        require(intervals.isNotEmpty() && intervals.all { it.toMs != null }) { "请填写有效的起止时间。" }
+        require(intervals.last().toMs!! <= clock.nowMs()) { "请填写有效的结束时间，且不能晚于现在。" }
+        val current = planService.task(task.id) ?: throw IllegalArgumentException("原待办已不存在")
+        changeFocusRecord(FocusSession(
+            id = id,
+            taskRef = "task:" + current.id.value,
+            title = current.title,
+            subtitle = "待办",
+            planId = null,
+            intervals = intervals,
+            lastSeenMs = checkNotNull(intervals.last().toMs),
+            status = "closed",
+            note = note,
+            creditTask = true,
+        ))
+    }
+
     internal suspend fun changeFocusRecord(record: FocusSession, delete: Boolean = false, target: FocusRecordTarget? = null) {
         require(record.id != activeFocus?.id && record.status != "open") { "请先结束这段专注" }
         require(record.intervals.isNotEmpty() && record.intervals.all { interval -> interval.toMs?.let { it > interval.fromMs } == true } &&
@@ -1148,7 +1178,7 @@ class AppRuntime private constructor() {
         }
     }
 
-    /** 从任务行点 ⏱ 进来：默认倒计时 25 分钟，等人点「开始」。 */
+    /** 从任务行点 ⏱ 进来：和树计划一样默认正计时，等人点「开始」。 */
     fun openTimer(task: Task) {
         if (keepExistingTimer()) return
         endNodeSession()
@@ -1159,7 +1189,7 @@ class AppRuntime private constructor() {
         timerTaskId = task.id
         timerTaskTitle = task.title
         timerVisible = true
-        timerMode = FocusMode.Countdown
+        timerMode = FocusMode.Stopwatch
         timerMinutes = 25
         timerTotalSeconds = 0
         timerElapsedSeconds = 0

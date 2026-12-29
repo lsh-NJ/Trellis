@@ -682,9 +682,6 @@ private fun TimerBar(runtime: AppRuntime, openFromNotification: Boolean, onNotif
                     Text("已专注 " + clockText(runtime.timerElapsedSeconds), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(Gap.s))
                     Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                        if (runtime.timerMode == FocusMode.Countdown) {
-                            PhoneButton("+5 分", { runtime.extendTimer(5) }, modifier = Modifier.weight(1f), filled = false)
-                        }
                         PhoneButton(
                             if (runtime.timerFinished) "再来一轮" else if (runtime.timerRunning) "暂停" else "继续",
                             { if (runtime.timerFinished) runtime.restartTimer() else runtime.toggleTimerPause() },

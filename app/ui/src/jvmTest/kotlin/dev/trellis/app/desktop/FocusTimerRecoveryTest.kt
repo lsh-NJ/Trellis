@@ -109,6 +109,7 @@ class FocusTimerRecoveryTest {
         try {
             app.addTask("倒计时")
             app.openTimer(app.tasks.single())
+            app.chooseTimerMode(FocusMode.Countdown)
             app.chooseTimerMinutes(5)
             app.startTimer()
             val running = assertNotNull(app.focusNotificationState())
@@ -139,6 +140,7 @@ class FocusTimerRecoveryTest {
         first.addTask("倒计时")
         val task = first.tasks.single()
         first.openTimer(task)
+        first.chooseTimerMode(FocusMode.Countdown)
         first.chooseTimerMinutes(5)
         first.startTimer()
         val session = assertNotNull(first.activeFocus)

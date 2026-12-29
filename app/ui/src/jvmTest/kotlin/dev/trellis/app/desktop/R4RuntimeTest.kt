@@ -84,6 +84,7 @@ class R4RuntimeTest {
 
         runtime.addTask("第 1 章 计算机组成")
         runtime.openTimer(runtime.tasks.first())
+        runtime.chooseTimerMode(FocusMode.Countdown)
         runtime.startTimer()
         // C-25 审查 P2：通知只在失焦时发（前台有窗口内提示+提示音）；测试要模拟失焦。
         runtime.onWindowLostFocus()

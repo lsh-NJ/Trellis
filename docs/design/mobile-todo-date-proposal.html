@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>移动端待办 · 日期与计时方案样片</title>
+<style>@font-face{font-family:"PlexMono";src:url("../../app/ui/src/jvmMain/resources/fonts/IBMPlexMono-Regular.ttf") format("truetype");font-weight:400}
+@font-face{font-family:"PlexMono";src:url("../../app/ui/src/jvmMain/resources/fonts/IBMPlexMono-SemiBold.ttf") format("truetype");font-weight:600}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{width:1600px;background:#EDF3EE;color:#222B2A;font-family:-apple-system,"PingFang SC","Helvetica Neue",sans-serif}
+.wrap{padding:46px 56px 42px 56px}
+.top{display:flex;align-items:flex-end;justify-content:space-between}
+.eyebrow{font-family:"PlexMono",monospace;font-size:13px;letter-spacing:2px;color:#216F54}
+h1{font-size:44px;line-height:56px;letter-spacing:-1.2px;margin:10px 0 0 0;font-weight:600}
+.sub{margin-top:10px;color:#53615F;font-size:16px;line-height:24px}
+.tag{font-family:"PlexMono",monospace;font-size:12px;letter-spacing:1px;color:#53615F;border:1px solid #CDDDD5;border-radius:999px;padding:8px 14px;background:rgba(255,255,255,.6)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:22px;margin-top:34px}
+.panel{background:rgba(255,255,255,.5);border:1px solid #D8E5DE;border-radius:24px;padding:14px 14px 18px 14px}
+.shot{display:block;width:100%;height:auto;border-radius:22px;border:1px solid #CADCD3;box-shadow:0 12px 28px rgba(26,56,44,.13)}
+.cap{padding:14px 6px 0 6px}
+.idx{font-family:"PlexMono",monospace;font-size:11px;color:#216F54;letter-spacing:1.2px}
+.cap h2{font-size:19px;line-height:27px;margin:6px 0 0 0;font-weight:600;letter-spacing:-.2px}
+.cap p{font-size:12.5px;line-height:19px;color:#53615F;margin:7px 0 0 0}
+.cap p b{color:#175941;font-weight:600}
+.rule{height:1px;background:#D3E0D9;margin:28px 0 22px 0}
+.bottom{display:flex;gap:36px;align-items:flex-start}
+.bottom h3{margin:0 0 8px 0;font-size:18px;font-weight:600}
+.bottom p{margin:4px 0;color:#53615F;font-size:13.5px;line-height:21px}
+.bottom .left{flex:1.45}.bottom .right{flex:1}
+.dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:#216F54;vertical-align:3px;margin-right:7px}
+.note{font-size:11.5px;color:#76847F;line-height:17px}</style></head><body><div class="wrap">
+<div class="top">
+  <div><div class="eyebrow">TRELLIS · MOBILE · TODO</div><h1>移动端待办：日期分配 &amp; 正计时</h1><div class="sub">方案样片 · 用现有「林间 C」的色、字、圆角；确认后再落 Compose 实现。</div></div>
+  <div class="tag">仅方案样片 · 未改代码 · 390×844 @2×</div>
+</div>
+<div class="grid">
+<div class="panel">
+<img class="shot" src="mobile-todo-date-01-today.png" alt="">
+<div class="cap">
+<div class="idx">01 / 今日页 · 添加</div>
+<h2>日期入口放在输入框下面</h2>
+<p><span class="dot"></span>输入框下面新增一条日期入口，<b>默认「今天」</b></p>
+<p><span class="dot"></span>点它打开 02 日期弹层；选完回来照常点 <b>＋</b> 加入</p>
+<p><span class="dot"></span>选「清除日期」后，入口显示「选择日期」</p>
+</div></div>
+<div class="panel">
+<img class="shot" src="mobile-todo-date-02-picker.png" alt="">
+<div class="cap">
+<div class="idx">02 / 排到哪天 · 弹层</div>
+<h2>快捷日 + 整月日历</h2>
+<p><span class="dot"></span>替换原来的 <b>今天｜明天｜下周(+7天)｜清空</b></p>
+<p><span class="dot"></span>快捷日带完整日期：今天 · 明天 · 下周一 (1/4)</p>
+<p><span class="dot"></span>也可在日历里点任意一天；底部「排到 X月X日」确认</p>
+</div></div>
+<div class="panel">
+<img class="shot" src="mobile-todo-date-03-detail.png" alt="">
+<div class="cap">
+<div class="idx">03 / 任务详情</div>
+<h2>四个按钮收成一行</h2>
+<p><span class="dot"></span>原「今天｜明天｜下周｜清空」→ <b>一行日期入口</b></p>
+<p><span class="dot"></span>点它，打开 <b>同一个「排到哪天」弹层</b></p>
+<p><span class="dot"></span>显示相对日 + 完整日期：「今天 · 12月29日 周二」</p>
+</div></div>
+<div class="panel">
+<img class="shot" src="mobile-todo-date-04-timer.png" alt="">
+<div class="cap">
+<div class="idx">04 / 计时</div>
+<h2>待办默认正计时</h2>
+<p><span class="dot"></span>待办点「开始计时」→ <b>直接进正计时</b>，和树计划一致</p>
+<p><span class="dot"></span><b>删掉「+5 分」</b> 这个调试按钮</p>
+<p><span class="dot"></span>开始前仍保留「倒计时 / 正计时」模式切换</p>
+</div></div>
+</div>
+<div class="rule"></div>
+<div class="bottom">
+  <div class="left"><h3>这次为什么要改</h3>
+  <p>现在只有「今天 / 明天 / 下周 / 清空」四个按钮：「下周」其实是 +7 天，不能选下周三或别的日期；添加时也没有日期入口，新待办默认落进「没有日期」。</p>
+  <p><b>新方案</b>：日期入口跟任务放在一起（添加 + 详情同一套），点开是「快捷日 + 整月日历 + 清除日期」的弹层；待办计时与树计划一样默认正计时，「+5 分」只作调试保留的日子结束。</p></div>
+  <div class="right"><h3>想请你拍板</h3>
+  <p>① 今日页新加的待办，默认排「今天」，对吗？</p>
+  <p>② 「+5 分」只删移动端，桌面同款保留可吗？</p>
+  <p>③ 过去日期在样片里可以点（会落逾期组）；要不要禁掉？</p>
+  <p class="note">样片是 HTML 合成图，底图沿用当前真实离屏截图；落实现时按 Compose 组件与真实字号对齐。</p></div>
+</div>
+</div></body></html>

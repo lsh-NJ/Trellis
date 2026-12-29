@@ -169,7 +169,8 @@ class PhoneScreenContractTest {
         val required = listOf(
             // 今日
             Entry("openTimer", "任务计时"),
-            Entry("logTime", "记投入分钟"),
+            // 手机待办不再直接调 logTime：统一走活动页同一套专注记录补记/修改界面。
+            Entry("FocusRecordEditor", "待办专注补记/修改"),
             Entry("planDoToday", "待办提到今天"),
             // 计划
             Entry("openOccurrenceTimer", "计划节点计时"),

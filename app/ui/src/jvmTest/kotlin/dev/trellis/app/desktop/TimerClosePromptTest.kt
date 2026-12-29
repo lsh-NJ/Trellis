@@ -178,4 +178,21 @@ class TimerClosePromptTest {
             runtime.shutdown()
         }
     }
+
+    @Test
+    fun todoTimerDefaultsToStopwatchWithoutCountdownTotal() = runTest {
+        val runtime = AppRuntime.create(tempHome())
+        try {
+            runtime.addTask("待办正计时")
+            runtime.openTimer(runtime.tasks.single())
+            assertEquals(FocusMode.Stopwatch, runtime.timerMode)
+            runtime.startTimer()
+            assertEquals(0, runtime.timerTotalSeconds, "正计时不该预置倒计时总时长")
+            runtime.timerTick(seconds = 120)
+            assertEquals(120, runtime.timerElapsedSeconds)
+            assertFalse(runtime.timerFinished, "正计时不会在等时点自动结束")
+        } finally {
+            runtime.shutdown()
+        }
+    }
 }

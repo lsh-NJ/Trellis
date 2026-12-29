@@ -224,6 +224,41 @@ class FocusRecordLedgerTest {
     }
 
     @Test
+    fun manualTaskRecordIsSharedWithActivityAndRevisesTaskCredit() = runTest {
+        val home = Files.createTempDirectory("trellis-focus-task-manual").toFile()
+        val runtime = AppRuntime.create(home, planTreeEnabled = true)
+        try {
+            runtime.addTask("整理错题本")
+            val task = runtime.tasks.single()
+            val day = runtime.clock.today()
+            val end = runtime.clock.nowMs()
+            runtime.addManualTaskFocusRecord(
+                task, "manual-task", listOf(FocusInterval(end - 20 * 60_000, end)), "回看例题",
+            )
+            assertEquals(20, runtime.planService.task(task.id)?.spentMinutes)
+            val loaded = runtime.focusSessions(day, day).single()
+            assertEquals("task:" + task.id.value, loaded.taskRef)
+            assertEquals(task.title, loaded.title)
+            assertEquals("待办", loaded.subtitle)
+            assertEquals("回看例题", loaded.note)
+            assertEquals(20 * 60_000L, loaded.focusDurationMs())
+
+            val revised = loaded.copy(
+                intervals = listOf(FocusInterval(end - 30 * 60_000, end)), lastSeenMs = end,
+            )
+            runtime.changeFocusRecord(revised)
+            assertEquals(30, runtime.planService.task(task.id)?.spentMinutes)
+            assertEquals(30 * 60_000L, runtime.focusSessions(day, day).single().focusDurationMs())
+            runtime.changeFocusRecord(revised, delete = true)
+            assertEquals(0, runtime.planService.task(task.id)?.spentMinutes)
+            assertTrue(runtime.focusSessions(day, day).isEmpty())
+        } finally {
+            runtime.shutdown()
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
     fun reassigningMovesTheSameRecordAcrossPlansAndRemovesOldTaskCredit() = runTest {
         val home = Files.createTempDirectory("trellis-focus-reassign").toFile()
         val runtime = AppRuntime.create(home, planTreeEnabled = true)

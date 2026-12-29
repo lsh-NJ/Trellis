@@ -29,7 +29,7 @@ fun startOfDayMs(date: LocalDate): Long = date.atStartOfDay(zone).toInstant().to
  * 任务 dueAt 表示“这一天结束前”，不是“这一天开始”；用 00:00 写入的话，
  * 用户刚选完「今天」就会在对账时被当成逾期。和桌面 `DueDates.endOfDayMs` 同一口径。
  */
-fun endOfDayMs(date: LocalDate): Long =
+fun endOfDayMs(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Long =
     date.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli()
 
 fun parseDay(raw: String?): LocalDate? =
@@ -40,8 +40,10 @@ fun dueLabel(dueAt: Long?, nowMs: Long): String {
     if (dueAt == null) return "没有日期"
     val today = dayOf(nowMs)
     val date = dayOf(dueAt)
-    val time = Instant.ofEpochMilli(dueAt).atZone(zone).toLocalTime().format(hhmm)
-    val midnight = Instant.ofEpochMilli(dueAt).atZone(zone).toLocalTime().toSecondOfDay() == 0
+    val localTime = Instant.ofEpochMilli(dueAt).atZone(zone).toLocalTime()
+    val time = localTime.format(hhmm)
+    // 只选「哪一天」时存的是 23:59:59：和 00:00 一样按天显示，不把 23:59 当成一个具体时刻。
+    val midnight = localTime.toSecondOfDay() == 0 || (localTime.hour == 23 && localTime.minute == 59)
     return when {
         date == today -> if (midnight) "今天" else "今天 $time"
         date == today.plusDays(1) -> if (midnight) "明天" else "明天 $time"

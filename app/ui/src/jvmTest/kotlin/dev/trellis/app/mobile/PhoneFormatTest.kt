@@ -22,4 +22,14 @@ class PhoneFormatTest {
         val noon = day.atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         assertTrue(endOfDayMs(day) > noon, "今天 23:59 到期不应该在中午就逾期")
     }
+
+    @Test
+    fun endOfDayStoredForADayShowsOnlyDayName() {
+        val day = LocalDate.of(2026, 11, 21)
+        val zone = java.time.ZoneId.systemDefault()
+        val noon = day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals("今天", dueLabel(endOfDayMs(day), noon))
+        assertEquals("明天", dueLabel(endOfDayMs(day.plusDays(1)), noon))
+        assertEquals("今天 20:51", dueLabel(day.atTime(20, 51).atZone(zone).toInstant().toEpochMilli(), noon))
+    }
 }

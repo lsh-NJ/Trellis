@@ -35,6 +35,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.trellis.activity.FocusInterval
 import dev.trellis.activity.FocusSession
+import dev.trellis.domain.Task
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -64,10 +65,18 @@ internal fun focusRecordTimestamp(ms: Long, zone: ZoneId, date: LocalDate? = nul
 private data class FocusDateTimePick(val index: Int, val from: Boolean, val date: Boolean)
 
 @Composable
-internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: FocusSession?, onDismiss: () -> Unit) {
+internal fun FocusRecordEditor(
+    runtime: AppRuntime,
+    day: LocalDate,
+    existing: FocusSession?,
+    task: Task? = null,
+    onDismiss: () -> Unit,
+) {
     val t = LocalTrellisTokens.current
     val scope = rememberCoroutineScope()
     val zone = runtime.clock.zone
+    // 只有从待办详情进来才锁目标；活动页点开一条旧的待办记录时，仍保持原来的「更换关联」入口。
+    val taskBound = task != null
     val id = remember(existing?.id) { existing?.id ?: UUID.randomUUID().toString() }
     val initial = remember(existing?.id, day) {
         val dayStart = day.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -79,8 +88,8 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
     var dateTimePick by remember(id) { mutableStateOf<FocusDateTimePick?>(null) }
     var title by remember(id) { mutableStateOf(existing?.title.orEmpty()) }
     var note by remember(id) { mutableStateOf(existing?.note.orEmpty()) }
-    var target by remember(id) {
-        mutableStateOf(if (existing == null) runtime.selectedPlanFocusRecordTarget() else null)
+    var target by remember(id, task?.id) {
+        mutableStateOf(if (existing == null && task == null) runtime.selectedPlanFocusRecordTarget() else null)
     }
     val originalTarget = existing?.takeIf { it.taskRef.startsWith("tree:") }?.let { record ->
         record.planId?.let { planId ->
@@ -114,7 +123,7 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
     fun submit() {
         if (saving) return
         val selected = target
-        if (existing == null && selected == null) {
+        if (existing == null && task == null && selected == null) {
             error = "请选择计划、主题或行动。"
             return
         }
@@ -137,7 +146,11 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
             try {
                 when {
                     deleting -> runtime.changeFocusRecord(checkNotNull(existing), delete = true)
-                    existing == null -> runtime.addManualFocusRecord(id, checkNotNull(selected), parsed, note.trim())
+                    existing == null -> if (task != null) {
+                        runtime.addManualTaskFocusRecord(task, id, parsed, note.trim())
+                    } else {
+                        runtime.addManualFocusRecord(id, checkNotNull(selected), parsed, note.trim())
+                    }
                     else -> runtime.changeFocusRecord(existing.copy(
                         title = if (existing.taskRef == "focus:") title.trim().ifBlank { "专注" } else existing.title,
                         intervals = parsed,
@@ -218,7 +231,11 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
                         }
                     }
                     else -> {
-                        if (existing == null || runtime.planTreeEnabled) {
+                        if (taskBound) {
+                            // 从待办进来：关联对象已经锁定，不进入只会列计划树的「选择关联对象」。
+                            Text(task?.title ?: existing?.title ?: "待办", style = t.type.control)
+                            Text("待办", style = t.type.meta, color = t.colors.ink3)
+                        } else if (existing == null || runtime.planTreeEnabled) {
                             Text(target?.title ?: existing?.title ?: "尚未选择关联对象", style = t.type.control)
                             ChromeButton(
                                 if (target != null || existing != null) "更换关联" else "选择关联对象",
@@ -233,7 +250,7 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
                         }
                         if (existing?.taskRef == "focus:" && target == null) {
                             ChromeTextField(title, { title = it }, Modifier.fillMaxWidth(), placeholder = "专注名称")
-                        } else if (existing != null && !runtime.planTreeEnabled) {
+                        } else if (existing != null && !taskBound && !runtime.planTreeEnabled) {
                             Text(existing.title, style = t.type.control)
                         }
                         intervals.forEachIndexed { index, interval ->
@@ -255,7 +272,7 @@ internal fun FocusRecordEditor(runtime: AppRuntime, day: LocalDate, existing: Fo
             if (!picking) TrellisButton(
                 label = if (deleting) "删除" else "保存",
                 onClick = ::submit,
-                enabled = !saving && (existing != null || target != null),
+                enabled = !saving && (existing != null || target != null || task != null),
                 kind = if (deleting) TrellisButtonKind.Danger else TrellisButtonKind.Primary,
             )
         },
