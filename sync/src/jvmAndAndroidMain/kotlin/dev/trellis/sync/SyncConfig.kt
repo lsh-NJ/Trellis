@@ -27,6 +27,8 @@ data class SyncConfig(
     val enabled: Boolean = false,
     val transport: String = TRANSPORT_HTTP,
     // 试用服务器：地址与网关口令内置成默认值，两端不用手填。
+    // 直连（不走 Cloudflare Tunnel）：域名 A 记录直接指 VPS，8443 由 Caddy
+    // 终结 TLS 后转给 127.0.0.1:8000；443 留给同一台机器上的代理。
     val remotePath: String = "",
     val baseUrl: String = DEFAULT_BASE_URL,
     val token: String = DEFAULT_TOKEN,
@@ -38,7 +40,7 @@ data class SyncConfig(
     }
 
     companion object {
-        const val DEFAULT_BASE_URL: String = "https://sync.br3akm.top"
+        const val DEFAULT_BASE_URL: String = "https://sync.br3akm.top:8443"
         const val DEFAULT_TOKEN: String = "yaUx5ZQkgbGdUpdQfPowpLxMcbRIBGQ6"
 
         const val TRANSPORT_FOLDER: String = "folder"
