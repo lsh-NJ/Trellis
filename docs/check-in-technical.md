@@ -10,7 +10,7 @@
 
 - [命令与查询](../sdk-domain/src/commonMain/kotlin/dev/trellis/domain/checkin/CheckInService.kt)和[服务入口](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/SqliteCheckInService.kt)已落地。宿主后续为每个 home 持有一个实例，注入数据库路径、today、nowMs 和节点存在性检查。生命周期及模式变更必须携带卡片 version。requestId 使用 UUID。
 - [事件重放](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInReducer.kt)和[日历投影](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInCalendar.kt)按卡重算，摘要按业务日期缓存。暂按同日重开次日生效、中断次日最早重启执行。可从 periodStart 判断是否待生效。
-- [SQLite 存储](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInDatabase.kt)为 v1，未知版本拒绝打开。高水位从持久化事件最大序号重建。单实例锁覆盖校验、事务与提交后的缓存更新。exportEvents / importEvents 支持离线交换和乱序重放，unresolvedEventIds 返回待核对的 ID。P6 桌面与手机共用可选同步域。
+- [SQLite 存储](../features/check-in/src/jvmAndAndroidMain/kotlin/dev/trellis/feature/checkin/CheckInDatabase.kt)为 v1，未知版本拒绝打开。Android 的 SQLDroid 把 `PRAGMA` 开头一律当查询：写 `user_version` 必须用 `executeUpdate`（`execute` 不读游标就不生效）；v0 初始化用 `IF NOT EXISTS` / `INSERT OR IGNORE` 幂等补建，兼容「表已存在但版本还是 0」的旧库。高水位从持久化事件最大序号重建。单实例锁覆盖校验、事务与提交后的缓存更新。exportEvents / importEvents 支持离线交换和乱序重放，unresolvedEventIds 返回待核对的 ID。P6 桌面与手机共用可选同步域。
 - [服务测试](../features/check-in/src/jvmTest/kotlin/dev/trellis/feature/checkin/CheckInServiceTest.kt)使用临时路径。已验证 SQLite 事务回滚、重新打开、跨日统计、两份库离线交换等。实际断电、Android 数据库运行和网络同步仍需后续验证。
 
 ~~~sh

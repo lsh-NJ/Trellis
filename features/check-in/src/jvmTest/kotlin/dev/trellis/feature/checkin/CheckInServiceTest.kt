@@ -306,6 +306,29 @@ class CheckInServiceTest {
         assertEquals("a", card().settings.name)
     }
 
+    @Test fun zeroVersionWithTablesAlreadyCreatedIsRepairedInsteadOfCrashing() = runTest {
+        // Android SQLDroid 把 execute("PRAGMA user_version=1") 当查询，游标不读就不写库：
+        // 表已建好但版本还是 0。再打开时必须补版本，不能撞 CREATE TABLE already exists。
+        save(Create("旧库", day))
+        db.close()
+        DriverManager.getConnection("jdbc:sqlite:$path").use { sql ->
+            sql.createStatement().use { it.execute("PRAGMA user_version=0") }
+        }
+        db = open()
+        assertEquals("旧库", card().settings.name)
+        db.close()
+        DriverManager.getConnection("jdbc:sqlite:$path").use { sql ->
+            sql.createStatement().use { st ->
+                st.executeQuery("PRAGMA user_version").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(1, rs.getInt(1))
+                }
+            }
+        }
+        db = open()
+        assertEquals("旧库", card().settings.name)
+    }
+
     @Test fun interruptedBeforeArchiveNeverAccruesWhileArchived() = runTest {
         save(Create("戒糖", now.minusDays(2).toString(), CheckInMode.CONTINUOUS))
         save(Confirm(day))

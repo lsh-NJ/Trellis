@@ -32,14 +32,18 @@ internal class CheckInDatabase(private val db: Connection) : AutoCloseable {
         check(version in 0..1) { "不支持的打卡数据库版本 $version" }
         if (version == 0) transaction {
             db.createStatement().use { s ->
-                s.execute("CREATE TABLE checkin_meta(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-                s.execute("""CREATE TABLE checkin_event(
+                // 全部幂等：Android 上 SQLDroid 的 Statement.execute 会把 PRAGMA 开头当查询走
+                // rawQuery，游标不读就写不进版本号——于是可能出现「表已经建好，但
+                // user_version 还是 0」的库。再打开时不能直接 CREATE TABLE 撞 already exists。
+                s.execute("CREATE TABLE IF NOT EXISTS checkin_meta(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+                s.execute("""CREATE TABLE IF NOT EXISTS checkin_event(
                     event_id TEXT PRIMARY KEY NOT NULL, card_id TEXT NOT NULL,
                     logical_seq INTEGER NOT NULL, actor_id TEXT NOT NULL, kind TEXT NOT NULL,
                     business_date TEXT NOT NULL, occurred_ms INTEGER NOT NULL, wire_json TEXT NOT NULL)""")
-                s.execute("CREATE INDEX checkin_by_card ON checkin_event(card_id,logical_seq,actor_id,event_id)")
-                s.execute("INSERT INTO checkin_meta VALUES('actor','" + UUID.randomUUID() + "')")
-                s.execute("PRAGMA user_version=1")
+                s.execute("CREATE INDEX IF NOT EXISTS checkin_by_card ON checkin_event(card_id,logical_seq,actor_id,event_id)")
+                s.execute("INSERT OR IGNORE INTO checkin_meta VALUES('actor','" + UUID.randomUUID() + "')")
+                // 写版本号必须走 executeUpdate（SQLDroid 会直接 execSQL）；execute 只会拿到一个没推进的游标。
+                s.executeUpdate("PRAGMA user_version=1")
             }
         }
         actor = db.createStatement().use { s ->
