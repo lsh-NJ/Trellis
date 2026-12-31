@@ -30,7 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trellis.activity.ActivitySettings
 import dev.trellis.app.desktop.AppRuntime
@@ -47,12 +49,11 @@ import java.io.File
 import kotlinx.coroutines.launch
 
 /**
- * 我的：外观、投入、模型、管家、入口。
+ * 我的：手机上的设置页。
  *
- * 桌面的设置页有「导航位置」这类选项；手机上导航固定在底部，摆出来只会让人困惑，
- * 所以这里**不出现**。其余真正影响结果的开关一个不少：外观、主题包、每日投入、
- * 模型 API、管家（含自动采纳与每周排周）、笔记联动、活动数据源、调试模式、
- * 时间调试、清除数据、插件、活动、诊断。
+ * 区块顺序和桌面设置页一条线：配置（模型 API / 账号 / 多端同步 / 插件）→ 外观 →
+ * 学习 → 通知 → 管家 → 活动数据源 → 活动 / 诊断入口 → 高级 / 开发者 → 关于。
+ * 桌面的「导航位置」「密度」这类只对桌面的偏好不出现；其余影响结果的开关一个不少。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,236 +70,42 @@ fun MePage(runtime: AppRuntime, onOpen: (PhoneSubPage) -> Unit) {
         contentPadding = PaddingValues(start = Gap.l, end = Gap.l, top = Gap.s, bottom = Gap.xxl),
         verticalArrangement = Arrangement.spacedBy(Gap.m),
     ) {
-        item { PageHead("我的", "外观、投入、模型与管家") }
+        item(key = "header") { PageHead("我的", "配置、外观、学习与管家") }
 
-        item {
-            CardBox {
-                SectionLabel("外观")
-                Spacer(Modifier.height(Gap.m))
-                val modes = listOf("auto" to "跟随系统", "light" to "浅色", "dark" to "深色")
-                Segmented(
-                    items = modes.map { it.second },
-                    selected = modes.indexOfFirst { it.first == runtime.uiPrefs.appearance }.coerceAtLeast(0),
-                    onSelect = {
-                        runtime.updateUiPrefs(runtime.uiPrefs.copy(appearance = modes[it].first))
-                    },
-                )
-                Spacer(Modifier.height(Gap.m))
-                Text(
-                    "字号",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(Gap.xs))
-                // 会在系统字号之上再乘一次（见 AppTheme），所以「标准」不等于「忽略系统设置」。
-                // 区间取 UiPrefs.normalized() 允许的 0.85–1.25：摆一个按下去被夹回去的档位更糟。
-                val scales = listOf(0.85f to "小", 1f to "标准", 1.15f to "大", 1.25f to "特大")
-                Segmented(
-                    items = scales.map { it.second },
-                    selected = scales.indexOfFirst { kotlin.math.abs(it.first - runtime.uiPrefs.fontScale) < 0.01f }
-                        .coerceAtLeast(0),
-                    onSelect = {
-                        runtime.updateUiPrefs(runtime.uiPrefs.copy(fontScale = scales[it].first))
-                    },
-                )
-                Spacer(Modifier.height(Gap.xs))
-                Text(
-                    "这四档在系统字号的基础上再放大或缩小。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                )
-            }
-        }
-
-        item {
-            CardBox {
-                SectionLabel("主题包")
-                Spacer(Modifier.height(Gap.m))
-                val themes = remember(runtime.tick) { runtime.themeOptions() }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(Gap.s),
-                ) {
-                    themes.forEach { (key, label) ->
-                        val active = runtime.uiPrefs.theme == key ||
-                            (key == "builtin" && runtime.uiPrefs.theme.isBlank())
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (active) MaterialTheme.colorScheme.primary
-                                    else LocalCardColor.current,
-                                )
-                                .clickable { runtime.applyTheme(key) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                if (key == dev.trellis.app.desktop.DEFAULT_THEME && runtime.uiPrefs.palette == "default" &&
-                                    !LocalPhoneDark.current
-                                ) "林间 C" else label.substringBefore("(").substringBefore("（").trim(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (active) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            CardBox {
-                SectionLabel("每天预计投入")
-                Spacer(Modifier.height(Gap.m))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            runtime.studyPrefs.dailyMinutes.toString() + " 分钟",
-                            style = MaterialTheme.typography.headlineSmall,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "×7 只是学习计划每周的参考投入，不硬性限制",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    PhoneButton("−15", { runtime.bumpDailyMinutes(-15) }, filled = false)
-                    Spacer(Modifier.width(Gap.s))
-                    PhoneButton("+15", { runtime.bumpDailyMinutes(15) })
-                }
-            }
-        }
-
-        item {
-            CardBox {
-                SectionLabel("模型 API")
-                Spacer(Modifier.height(Gap.m))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (runtime.llmConfigured()) "已配置" else "未配置",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "来源：" + runtime.llmSource(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    PhoneButton("导入配置", { importOpen = true }, filled = !runtime.llmConfigured())
-                }
-                importResult?.takeIf { it.ok }?.let { result ->
-                    Spacer(Modifier.height(Gap.s))
-                    Text(
-                        result.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (result.verified) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-        }
-
-        item { StewardCard(runtime) }
-
-        item {
-            CardBox {
-                SectionLabel("笔记联动")
-                Spacer(Modifier.height(Gap.s))
-                val on = runtime.uiPrefs.notifyAutoCompletion
-                Text(
-                    "笔记整理完若自动完成了计划节点，要不要弹系统通知。记录始终会出现在计划页「AI 自动完成」里。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(Gap.m))
-                Segmented(
-                    items = listOf("通知已关", "通知已开"),
-                    selected = if (on) 1 else 0,
-                    onSelect = { runtime.updateUiPrefs(runtime.uiPrefs.copy(notifyAutoCompletion = it == 1)) },
-                )
-            }
-        }
-
-        item {
-            CardBox {
-                SectionLabel("活动数据源")
-                Spacer(Modifier.height(Gap.s))
-                val settingsFile = remember(runtime) { File(runtime.home, "activity/settings.json") }
-                val current = remember(runtime, activityOpen) {
-                    runCatching { ActivitySettings.load(settingsFile.toPath()) }.getOrNull()
-                }
-                Text(
-                    current?.baseUrl ?: "还没有活动库",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.height(Gap.xs))
-                Text(
-                    "手机上的 localhost 是手机自己。填局域网里那台跑 ActivityWatch 的地址，例如 http://192.168.1.10:5600/api/0。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(Gap.s))
-                PhoneButton("改数据源", { activityOpen = true }, filled = false)
-            }
-        }
-
-        item {
-            CardBox {
-                SectionLabel("学习计划")
-                Spacer(Modifier.height(Gap.s))
-                val useLegacy = runtime.uiPrefs.useLegacyLearningPlans
-                Segmented(listOf("主题与行动", "旧计划"), if (useLegacy) 1 else 0, {
-                    runtime.updateUiPrefs(runtime.uiPrefs.copy(useLegacyLearningPlans = it == 1))
-                })
-                Spacer(Modifier.height(Gap.s))
-                Text(
-                    if (useLegacy == runtime.planTreeEnabled) "重新启动 Trellis 后切换。"
-                    else "原有计划保存在对应的计划库中。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        item { DebugModeCard(runtime) }
-
-        if (runtime.devModeEnabled) item { DevTimeCard(runtime) }
-
-        if (runtime.devModeEnabled) item { DevDataCard(runtime) }
-
-        item {
-            AccountSyncCard(
-                runtime,
-                onOpenAccount = { accountOpen = true },
-                onOpenSync = { syncOpen = true },
+        // 与桌面设置页同一套区段顺序：配置（模型 / 账号 / 同步 / 插件）最重要，置顶；
+        // 外观、学习、通知、管家随后；工具入口与开发者项沉到页面底部。
+        item(key = "config") {
+            MeConfigCard(
+                runtime = runtime,
+                importResult = importResult,
+                onImport = { importOpen = true },
+                onAccount = { accountOpen = true },
+                onSync = { syncOpen = true },
+                onPlugins = { onOpen(PhoneSubPage.Plugins) },
             )
         }
 
-        item {
-            CardBox(padding = 0.dp) {
-                EntryRow("插件", runtime.pluginInfos.size.toString() + " 个") { onOpen(PhoneSubPage.Plugins) }
-                DividerLine()
-                EntryRow("活动", "采集与分类") { onOpen(PhoneSubPage.Activity) }
-                DividerLine()
-                EntryRow("诊断", "错误与日志") { onOpen(PhoneSubPage.Diagnostics) }
-            }
+        item(key = "appearance") { AppearanceCard(runtime) }
+
+        item(key = "study") { StudyCard(runtime) }
+
+        item(key = "notifications") { NotificationCard(runtime) }
+
+        item(key = "steward") { StewardCard(runtime) }
+
+        item(key = "activity-source") {
+            ActivitySourceCard(runtime, refreshKey = activityOpen, onOpenSource = { activityOpen = true })
         }
 
-        item {
-            CardBox {
-                SectionLabel("关于")
-                Spacer(Modifier.height(Gap.s))
-                InfoRow("版本", "1.0.0")
-                DividerLine()
-                InfoRow("数据目录", runtime.home.absolutePath)
-                DividerLine()
-                InfoRow("内核", "sdk 1.0.0 · " + (if (HostPlatform.isDesktop) "JVM" else "ANDROID"))
-            }
-        }
+        item(key = "entries") { MeEntriesCard(onOpen) }
+
+        item(key = "advanced") { DebugModeCard(runtime) }
+
+        if (runtime.devModeEnabled) item(key = "dev-time") { DevTimeCard(runtime) }
+
+        if (runtime.devModeEnabled) item(key = "dev-data") { DevDataCard(runtime) }
+
+        item(key = "about") { AboutCard(runtime) }
     }
 
     if (importOpen) {
@@ -336,7 +143,293 @@ fun MePage(runtime: AppRuntime, onOpen: (PhoneSubPage) -> Unit) {
     }
 }
 
-/** 管家：早晚两次主动问候的时间，以及要不要弹系统通知。 */
+/**
+ * 顶部「配置」卡：模型 API / 账号 / 多端同步 / 插件，分组和桌面设置页的「配置」一致。
+ * 这里直接放最上面——连接模型、登录、同步和插件是进设置页最常处理的四件事。
+ */
+@Composable
+private fun MeConfigCard(
+    runtime: AppRuntime,
+    importResult: LlmSaveResult?,
+    onImport: () -> Unit,
+    onAccount: () -> Unit,
+    onSync: () -> Unit,
+    onPlugins: () -> Unit,
+) {
+    val account = runtime.account
+    val plugins = runtime.pluginInfos
+    val broken = plugins.count { it.errors.isNotEmpty() }
+    val pluginStatus = when {
+        plugins.isEmpty() -> "还没装插件"
+        broken > 0 -> plugins.size.toString() + " 个 · " + broken + " 个有错误"
+        else -> plugins.size.toString() + " 个 · 都在跑"
+    }
+    CardBox {
+        SectionLabel("配置")
+        Spacer(Modifier.height(Gap.xs))
+        ConfigRow(
+            title = "模型 API",
+            summary = if (runtime.llmConfigured()) "已配置 · 来源：" + runtime.llmSource() else "未配置",
+            action = "导入",
+            onClick = onImport,
+        )
+        DividerLine()
+        ConfigRow(
+            title = "账号",
+            summary = account?.let { it.displayName + "（" + it.username + "）" } ?: "未登录",
+            action = if (account == null) "登录" else "管理",
+            onClick = onAccount,
+        )
+        DividerLine()
+        ConfigRow(title = "多端同步", summary = syncStatusText(runtime), action = "配置", onClick = onSync)
+        DividerLine()
+        ConfigRow(title = "插件", summary = pluginStatus, action = "进入", onClick = onPlugins)
+        importResult?.takeIf { it.ok }?.let { result ->
+            Spacer(Modifier.height(Gap.s))
+            Text(
+                result.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (result.verified) MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+/** 配置卡里的一行：名称 + 当前状态，右端是动作与 ›。整行可点。 */
+@Composable
+private fun ConfigRow(title: String, summary: String, action: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(vertical = Gap.m),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(Gap.s))
+        Text(action, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(Gap.xs))
+        Text(
+            "›",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.clearAndSetSemantics { },
+        )
+    }
+}
+
+/** 外观：主题包 → 深浅色 → 字号，和桌面设置页「外观」的先后一致。 */
+@Composable
+private fun AppearanceCard(runtime: AppRuntime) {
+    CardBox {
+        SectionLabel("外观")
+        Spacer(Modifier.height(Gap.m))
+        Text("主题包", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(Gap.xs))
+        val themes = remember(runtime.tick) { runtime.themeOptions() }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(Gap.s),
+        ) {
+            themes.forEach { (key, label) ->
+                val active = runtime.uiPrefs.theme == key ||
+                    (key == "builtin" && runtime.uiPrefs.theme.isBlank())
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (active) MaterialTheme.colorScheme.primary
+                            else LocalCardColor.current,
+                        )
+                        .clickable { runtime.applyTheme(key) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        if (key == dev.trellis.app.desktop.DEFAULT_THEME && runtime.uiPrefs.palette == "default" &&
+                            !LocalPhoneDark.current
+                        ) "林间 C" else label.substringBefore("(").substringBefore("（").trim(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (active) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(Gap.m))
+        Text("深浅色", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(Gap.xs))
+        val modes = listOf("auto" to "跟随系统", "light" to "浅色", "dark" to "深色")
+        Segmented(
+            items = modes.map { it.second },
+            selected = modes.indexOfFirst { it.first == runtime.uiPrefs.appearance }.coerceAtLeast(0),
+            onSelect = {
+                runtime.updateUiPrefs(runtime.uiPrefs.copy(appearance = modes[it].first))
+            },
+        )
+        Spacer(Modifier.height(Gap.m))
+        Text("字号", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(Gap.xs))
+        // 会在系统字号之上再乘一次（见 AppTheme），所以「标准」不等于「忽略系统设置」。
+        // 区间取 UiPrefs.normalized() 允许的 0.85–1.25：摆一个按下去被夹回去的档位更糟。
+        val scales = listOf(0.85f to "小", 1f to "标准", 1.15f to "大", 1.25f to "特大")
+        Segmented(
+            items = scales.map { it.second },
+            selected = scales.indexOfFirst { kotlin.math.abs(it.first - runtime.uiPrefs.fontScale) < 0.01f }
+                .coerceAtLeast(0),
+            onSelect = {
+                runtime.updateUiPrefs(runtime.uiPrefs.copy(fontScale = scales[it].first))
+            },
+        )
+        Spacer(Modifier.height(Gap.xs))
+        Text(
+            "这四档在系统字号的基础上再放大或缩小。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+        )
+    }
+}
+
+/** 学习：每天预计投入 + 学习计划（主题与行动 / 旧计划）。 */
+@Composable
+private fun StudyCard(runtime: AppRuntime) {
+    CardBox {
+        SectionLabel("学习")
+        Spacer(Modifier.height(Gap.m))
+        Text("每天预计投入", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(Gap.xs))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    runtime.studyPrefs.dailyMinutes.toString() + " 分钟",
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "×7 只是学习计划每周的参考投入，不硬性限制",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            PhoneButton("−15", { runtime.bumpDailyMinutes(-15) }, filled = false)
+            Spacer(Modifier.width(Gap.s))
+            PhoneButton("+15", { runtime.bumpDailyMinutes(15) })
+        }
+        Spacer(Modifier.height(Gap.m))
+        DividerLine()
+        Spacer(Modifier.height(Gap.m))
+        Text("学习计划", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(Gap.xs))
+        val useLegacy = runtime.uiPrefs.useLegacyLearningPlans
+        Segmented(listOf("主题与行动", "旧计划"), if (useLegacy) 1 else 0, {
+            runtime.updateUiPrefs(runtime.uiPrefs.copy(useLegacyLearningPlans = it == 1))
+        })
+        Spacer(Modifier.height(Gap.s))
+        Text(
+            if (useLegacy == runtime.planTreeEnabled) "重新启动 Trellis 后切换。"
+            else "原有计划保存在对应的计划库中。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 通知：笔记自动完成与管家主动消息两类开关，分组参照桌面设置页的「通知」。 */
+@Composable
+private fun NotificationCard(runtime: AppRuntime) {
+    val auto = runtime.uiPrefs.notifyAutoCompletion
+    val desktop = runtime.stewardSettings.notifyDesktop
+    CardBox {
+        SectionLabel("通知")
+        Spacer(Modifier.height(Gap.m))
+        Text("笔记自动完成", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(Gap.xs))
+        Text(
+            "笔记整理完若自动完成了计划节点，要不要弹系统通知。记录始终会出现在计划页「AI 自动完成」里。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(Gap.s))
+        Segmented(
+            items = listOf("通知已关", "通知已开"),
+            selected = if (auto) 1 else 0,
+            onSelect = { runtime.updateUiPrefs(runtime.uiPrefs.copy(notifyAutoCompletion = it == 1)) },
+        )
+        Spacer(Modifier.height(Gap.m))
+        Text("管家主动消息", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(Gap.xs))
+        Text(
+            "应用在后台时才弹通知；前台只留对话页签上的小圆点。手机上系统通知受「通知权限」控制。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(Gap.s))
+        Segmented(
+            items = listOf("关", "开"),
+            selected = if (desktop) 1 else 0,
+            onSelect = { runtime.updateStewardSettings(runtime.stewardSettings.copy(notifyDesktop = it == 1)) },
+        )
+    }
+}
+
+/** 活动数据源：手机与桌面共用 ActivityWatch 的地址设置。 */
+@Composable
+private fun ActivitySourceCard(runtime: AppRuntime, refreshKey: Any?, onOpenSource: () -> Unit) {
+    CardBox {
+        SectionLabel("活动数据源")
+        Spacer(Modifier.height(Gap.s))
+        val settingsFile = remember(runtime) { File(runtime.home, "activity/settings.json") }
+        val current = remember(runtime, refreshKey) {
+            runCatching { ActivitySettings.load(settingsFile.toPath()) }.getOrNull()
+        }
+        Text(
+            current?.baseUrl ?: "还没有活动库",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.height(Gap.xs))
+        Text(
+            "手机上的 localhost 是手机自己。填局域网里那台跑 ActivityWatch 的地址，例如 http://192.168.1.10:5600/api/0。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(Gap.s))
+        PhoneButton("改数据源", onOpenSource, filled = false)
+    }
+}
+
+/** 入口卡：活动页没有手机页签，从「我的」进；插件已搬去顶部配置卡。 */
+@Composable
+private fun MeEntriesCard(onOpen: (PhoneSubPage) -> Unit) {
+    CardBox(padding = 0.dp) {
+        EntryRow("活动", "采集与分类") { onOpen(PhoneSubPage.Activity) }
+        DividerLine()
+        EntryRow("诊断", "错误与日志") { onOpen(PhoneSubPage.Diagnostics) }
+    }
+}
+
+/** 关于：版本、数据目录与内核，收在整页最后。 */
+@Composable
+private fun AboutCard(runtime: AppRuntime) {
+    CardBox {
+        SectionLabel("关于")
+        Spacer(Modifier.height(Gap.s))
+        InfoRow("版本", "1.0.0")
+        DividerLine()
+        InfoRow("数据目录", runtime.home.absolutePath)
+        DividerLine()
+        InfoRow("内核", "sdk 1.0.0 · " + (if (HostPlatform.isDesktop) "JVM" else "ANDROID"))
+    }
+}
+
+/** 管家：早晚两次主动问候的时间、自动采纳与每周排周；通知开关在「通知」卡。 */
 @Composable
 private fun StewardCard(runtime: AppRuntime) {
     val settings = runtime.stewardSettings
@@ -384,21 +477,6 @@ private fun StewardCard(runtime: AppRuntime) {
                     runtime.updateStewardSettings(settings.copy(eveningEnabled = true, eveningTime = eveningTimes[index]))
                 }
             },
-        )
-
-        Spacer(Modifier.height(Gap.m))
-        Text("系统通知", style = MaterialTheme.typography.labelMedium)
-        Spacer(Modifier.height(Gap.xs))
-        Segmented(
-            items = listOf("关", "开"),
-            selected = if (settings.notifyDesktop) 1 else 0,
-            onSelect = { runtime.updateStewardSettings(settings.copy(notifyDesktop = it == 1)) },
-        )
-        Spacer(Modifier.height(Gap.s))
-        Text(
-            "应用在后台时才弹通知；前台只留对话页签上的小圆点。手机上系统通知受「通知权限」控制。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         Spacer(Modifier.height(Gap.m))
@@ -484,12 +562,14 @@ private fun DebugModeCard(runtime: AppRuntime) {
     var message by remember { mutableStateOf<String?>(null) }
     CardBox {
         SectionLabel(
-            "调试模式",
+            "高级 / 开发者",
             action = "说明" to {
                 message = "开启后出现「时间调试」与「清除数据」。两者都会改真实数据：时间调试会按模拟日期真的结算/补周" +
                     "（主数据目录也会生效，卡片里会提示先备份），清除数据前会二次确认。"
             },
         )
+        Spacer(Modifier.height(Gap.s))
+        Text("调试模式", style = MaterialTheme.typography.labelMedium)
         Spacer(Modifier.height(Gap.xs))
         Text(
             when {

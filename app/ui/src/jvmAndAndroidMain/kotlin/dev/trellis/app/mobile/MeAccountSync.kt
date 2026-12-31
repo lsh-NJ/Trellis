@@ -50,7 +50,7 @@ fun AccountSyncCard(runtime: AppRuntime, onOpenAccount: () -> Unit, onOpenSync: 
     }
 }
 
-private fun syncStatusText(runtime: AppRuntime): String {
+internal fun syncStatusText(runtime: AppRuntime): String {
     val config = runtime.syncConfig
     val error = runtime.syncError
     return when {
