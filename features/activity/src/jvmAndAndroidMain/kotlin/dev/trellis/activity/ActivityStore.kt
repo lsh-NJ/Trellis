@@ -273,6 +273,31 @@ class ActivityStore private constructor(val connection: Connection) : AutoClosea
             ps.executeUpdate() > 0
         }
 
+    /** 多端同步：按稳定 key 找到本地归因并更新可变字段；不存在则插入一条新行。 */
+    fun upsertAttributionBySyncKey(row: Attribution) {
+        val key = attributionSyncKey(row)
+        val existing = allAttributions().firstOrNull { attributionSyncKey(it) == key }
+        if (existing == null) {
+            insertAttribution(row.copy(id = 0))
+            return
+        }
+        connection.prepareStatement(
+            "UPDATE activity_attribution SET confidence = ?, status = ?, reason = ?, updated_at = ? WHERE id = ?",
+        ).use { ps ->
+            ps.setDouble(1, row.confidence)
+            ps.setString(2, row.status)
+            ps.setString(3, row.reason)
+            ps.setLong(4, row.updatedAt)
+            ps.setLong(5, existing.id)
+            ps.executeUpdate()
+        }
+    }
+
+    /** 多端同步：删除本地所有对应同一稳定 key 的归因（正常只有一条）。 */
+    fun deleteAttributionBySyncKey(key: String) {
+        allAttributions().filter { attributionSyncKey(it) == key }.forEach { deleteAttribution(it.id) }
+    }
+
     /** 与给定区间有交集的归因（含 proposed / rejected，AI 靠它判断哪些时间已经分析过）。 */
     fun attributionsInRange(fromMs: Long, toMs: Long): List<Attribution> =
         connection.prepareStatement(

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -160,6 +161,55 @@ internal class ConceptMetaStore(home: File) {
             changed = true
         }
         return if (changed) write(current.values.toList()) else true
+    }
+
+    /**
+     * 多端同步：按「一个概念一条记录」导出。key 用概念身份键，值为规范名 + 定义 + 别名。
+     *
+     * 别名排序后输出，保证同样的内容得到同样的字节；定义和别名只存在这里，
+     * 不会从笔记正文的 `[[原文 => 概念名]]` 自动学习。
+     */
+    fun syncSnapshot(): Map<String, ByteArray> = load().mapValues { (key, meta) ->
+        buildJsonObject {
+            put("name", meta.name)
+            put("definition", meta.definition)
+            put(
+                "aliases",
+                buildJsonArray {
+                    meta.aliases.sortedBy(::conceptIdentityKey).forEach { add(JsonPrimitive(it)) }
+                },
+            )
+        }.toString().toByteArray(Charsets.UTF_8)
+    }
+
+    /**
+     * 多端同步：应用远端概念记录（null = 删除该概念）。
+     *
+     * 按概念为粒度合并：不同概念的修改互不冲突；同一概念两边同时改时由同步引擎选新版本、
+     * 把旧版本留作冲突副本。整批写完才落盘，写失败返回 false 让同步报错重试。
+     */
+    fun applySyncRecords(changes: Map<String, ByteArray?>): Boolean {
+        if (changes.isEmpty()) return true
+        val current = load().toMutableMap()
+        for ((key, bytes) in changes) {
+            if (bytes == null) {
+                current.remove(key)
+                continue
+            }
+            val obj = json.parseToJsonElement(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")).jsonObject
+            val name = normalizeConceptName((obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty())
+            require(isAcceptableConceptName(name)) { "概念名不合法：$key" }
+            require(conceptIdentityKey(name) == key) { "概念记录 key 与规范名不一致：$key" }
+            val definition = (obj["definition"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+            val aliases = (obj["aliases"] as? kotlinx.serialization.json.JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { alias -> alias.isString }?.content }
+                ?.map(::normalizeConceptName)
+                ?.filter { isAcceptableConceptName(it) && conceptIdentityKey(it) != key }
+                ?.distinctBy(::conceptIdentityKey)
+                .orEmpty()
+            current[key] = ConceptMeta(name, definition, aliases)
+        }
+        return write(current.values.toList())
     }
 
     private fun write(items: List<ConceptMeta>): Boolean = runCatching {

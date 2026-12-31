@@ -10,8 +10,8 @@ import java.io.File
  * - folder：本地/挂载目录；
  * - http：自建 HTTP 服务（GET/PUT/LIST），可以放在 token 网关 + 隧道后面。
  *
- * 域：默认同步知识库笔记和计划文档。打卡事件单独开启。其它数据按
- * docs/multi-device-sync.md 的 P1/P2 继续接。
+ * 域：内置文件域（知识库笔记、计划文档）与打卡域；业务记录域（计划与待办、
+ * 活动与专注、概念库、共享偏好）由宿主通过 [extraDomains] 注入，模块本身不依赖业务模块。
  */
 class TrellisSyncService(
     private val home: File,
@@ -21,6 +21,8 @@ class TrellisSyncService(
     /** 登录后的用户会话 token；HTTP 服务用它做数据归属。 */
     bearerToken: String? = null,
     checkIns: CheckInSyncDomain? = null,
+    /** 宿主按当前同步范围构造的业务数据域；已由宿主按配置筛选。 */
+    extraDomains: List<SyncDomain> = emptyList(),
 ) {
 
     private val syncStore = SyncStore(home)
@@ -57,6 +59,7 @@ class TrellisSyncService(
                     ),
                 )
             }
+            addAll(extraDomains)
         }
         engine = SyncEngine(
             remote = transport,
@@ -67,7 +70,7 @@ class TrellisSyncService(
         )
     }
 
-    suspend fun sync(): SyncReport = engine.sync()
+    suspend fun sync(onProgress: (SyncProgress) -> Unit = {}): SyncReport = engine.sync(onProgress)
 
     fun deviceId(): String = syncStore.deviceId()
 }

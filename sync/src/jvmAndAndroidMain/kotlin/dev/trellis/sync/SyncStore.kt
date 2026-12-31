@@ -80,6 +80,16 @@ class SyncStore(private val home: File) {
         )
     }
 
+    /**
+     * 忘掉本机所有 baseline（不动 device.json / 远端数据 / 冲突账本）。
+     *
+     * 下一次同步会把本地现有内容重新当作待上传；与远端不同的对象会先把远端版本留成
+     * 冲突副本，再以本地版本为准推送。用于账本与远端长期对不上时的手动兜底。
+     */
+    fun resetBaselines() {
+        if (stateFile.isFile) stateFile.delete()
+    }
+
     fun saveState(state: SyncState) {
         val root = buildJsonObject {
             put("schema", 1)

@@ -21,19 +21,27 @@ class SyncEngine(
     private val deviceId: String = store.deviceId()
     private var deviceRegistered = false
 
-    suspend fun sync(): SyncReport {
+    suspend fun sync(onProgress: (SyncProgress) -> Unit = {}): SyncReport {
         val state = store.loadState()
         val errors = mutableListOf<String>()
         var pulled = 0
         var pushed = 0
         var conflicts = 0
 
+        fun report(progress: SyncProgress) {
+            runCatching { onProgress(progress) }
+        }
+        val totalDomains = domains.size
+        report(SyncProgress(completed = 0, total = totalDomains))
+
         runCatching { registerDevice() }.onFailure {
             errors += "注册设备失败：${it.message ?: it::class.simpleName}"
         }
 
-        for (domain in domains) {
+        for ((index, domain) in domains.withIndex()) {
+            report(SyncProgress(completed = index, total = totalDomains, domainId = domain.id))
             val domainState = state.domains.getOrPut(domain.id) { DomainState() }
+            val baselineBefore = domainState.baseline.toMap()
             val result = try {
                 if (domain is CheckInSyncDomain) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     domain.exchange(remote, store, clock)
@@ -41,6 +49,10 @@ class SyncEngine(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                // 本轮该域没跑完（包括远端变更落库失败）：撤回内存里的 baseline 变更，
+                // 下一轮会重新拉取并重试，不会把「没写进本地/没推成功」当成已完成。
+                domainState.baseline.clear()
+                domainState.baseline.putAll(baselineBefore)
                 SyncReport(errors = listOf("${domain.id}：${t.message ?: t::class.simpleName}"))
             }
             pulled += result.pulled
@@ -48,6 +60,7 @@ class SyncEngine(
             conflicts += result.conflicts
             errors += result.errors
         }
+        report(SyncProgress(completed = totalDomains, total = totalDomains))
 
         store.saveState(state.copy(lastSyncAt = System.currentTimeMillis()))
 
@@ -123,16 +136,19 @@ class SyncEngine(
                 base != null && !base.deleted
             }
             val remoteChanged = remoteHead != null && (base == null || remoteHead.hlc != base.hlc)
-            if (!localChanged && !remoteChanged) continue
+            // 本地没改、远端也没改，本来无事可做；但若远端连这个 key 都没有了
+            // （服务器数据被清空、账号换了新后端等），本地确认过的文件必须重传，
+            // 否则 baseline 会永远把它当成「已同步」而跳过。
+            val remoteMissingLocal = remoteHead == null && bytes != null
+            if (!localChanged && !remoteChanged && !remoteMissingLocal) continue
 
             // 远端没有这个 key：本地新增或本地删除（墓碑）。
             if (remoteHead == null) {
                 when {
-                    bytes != null && localChanged -> {
+                    bytes != null -> {
                         push(key, bytes)
                         pushed++
                     }
-                    bytes != null -> continue
                     localChanged -> {
                         push(key, null)
                         pushed++
@@ -207,6 +223,8 @@ class SyncEngine(
                 pushed++
             }
         }
+
+        domain.flushRemote()
 
         if (ownHeadsDirty) {
             remote.put(ownHeadPath, encodeDeviceHeads(DeviceHeads(deviceId = deviceId, objects = ownHeads)))

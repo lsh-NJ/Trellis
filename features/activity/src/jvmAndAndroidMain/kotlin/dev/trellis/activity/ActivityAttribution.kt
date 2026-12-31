@@ -1,5 +1,7 @@
 package dev.trellis.activity
 
+import java.security.MessageDigest
+
 /**
  * 一段活动时间归到某个任务。
  *
@@ -49,6 +51,18 @@ object AttributionStatus {
 
 /** 用户/AI 明确判断「这一段不是任何任务」，写进归因表用于跳过重复分析。 */
 const val NO_TASK_REF: String = "#none"
+
+/**
+ * 归因记录的跨设备稳定身份：数据库自增 id 只在本机唯一，不能当同步 key。
+ *
+ * 用创建时就不变的字段（时间段、任务引用、来源、创建时间）算哈希；之后改状态/理由
+ * 不会改变 key，仍能落到同一条记录上。
+ */
+fun attributionSyncKey(row: Attribution): String {
+    val source = "${row.createdAt}|${row.fromMs}|${row.toMs}|${row.taskRef}|${row.source}"
+    val digest = MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
 
 /** 区间归因的纯函数：谁覆盖了这一段、哪段还没被判断过、时长怎么算。 */
 object Attributions {

@@ -87,6 +87,16 @@ internal fun syncDomainLabel(domain: String): String = when (domain) {
     SyncConfig.DOMAIN_CHECK_INS -> "打卡事件"
     SyncConfig.DOMAIN_NOTES -> "笔记"
     SyncConfig.DOMAIN_PLAN_DOCS -> "计划文档"
+    "plans-tree" -> "计划与待办"
+    "plans-files" -> "计划颜色"
+    "activity-focus" -> "专注记录"
+    "activity-taxonomy" -> "活动分类"
+    "activity-attribution" -> "任务归因"
+    "concepts" -> "概念库"
+    "knowledge-graph" -> "知识网络"
+    "prefs" -> "共享偏好"
+    "steward-memory" -> "管家记忆"
+    "exam-attempts" -> "练习作答"
     else -> domain.ifBlank { "未知域" }
 }
 

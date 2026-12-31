@@ -116,7 +116,7 @@ class SyncMessagesTest {
     @Test
     fun successLineWithoutTimestampDoesNotInventOne() {
         val line = syncSuccessLine(SyncReport(pulled = 0, pushed = 0), lastSyncAtMs = null, zone = ZoneId.of("UTC"))
-        assertEquals("拉取 0，推送 0", line)
+        assertEquals("已是最新", line)
     }
 
     @Test

@@ -1043,6 +1043,11 @@ internal fun KnowledgeScreen(runtime: AppRuntime, modifier: Modifier = Modifier)
         selectedId = runtime.knowledgeNoteId?.takeIf { store.exists(it) } ?: notes.firstOrNull()?.id
     }
 
+    // 多端同步拉回新笔记/概念后，列表按磁盘重读一遍；当前正在编辑的正文不在这里替换。
+    LaunchedEffect(runtime.syncRevision) {
+        notes = store.list()
+    }
+
     // 别的页（计划页「AI 自动完成」）请求打开某篇笔记并选中证据片段。
     LaunchedEffect(runtime.pendingKnowledgeReveal, notes) {
         val target = runtime.pendingKnowledgeReveal ?: return@LaunchedEffect

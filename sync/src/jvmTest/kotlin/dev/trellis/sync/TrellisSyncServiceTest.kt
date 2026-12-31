@@ -30,8 +30,22 @@ class TrellisSyncServiceTest {
         file.writeText("""{"schema":1,"enabled":true,"remotePath":"/tmp/x","domains":["notes","bogus"]}""")
         val loaded = SyncConfigStore.load(home)
         assertTrue(loaded.enabled)
-        assertEquals(setOf(SyncConfig.DOMAIN_NOTES), loaded.domains)
+        // schema=1 的旧配置：保留原有域并补上新增默认域；未知域被丢弃。
+        assertEquals(SyncConfig.DEFAULT_DOMAINS, loaded.domains)
         assertFalse(loaded.domains.contains("bogus"))
+    }
+
+    @Test
+    fun currentConfigKeepsExplicitDomainSelection() {
+        val home = Files.createTempDirectory("trellis-sync-config3").toFile()
+        val config = SyncConfig(
+            enabled = true,
+            transport = SyncConfig.TRANSPORT_HTTP,
+            domains = setOf(SyncConfig.DOMAIN_NOTES, SyncConfig.DOMAIN_CHECK_INS),
+        )
+        SyncConfigStore.save(home, config)
+        val loaded = SyncConfigStore.load(home)
+        assertEquals(setOf(SyncConfig.DOMAIN_NOTES, SyncConfig.DOMAIN_CHECK_INS), loaded.domains)
     }
 
     @Test

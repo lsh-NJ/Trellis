@@ -55,6 +55,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.trellis.app.desktop.AppRuntime
+import dev.trellis.app.desktop.AutoSyncEdgeProgress
+import dev.trellis.app.desktop.SyncCornerProgress
 import dev.trellis.app.desktop.FocusMode
 import dev.trellis.app.desktop.LocalTrellisTokens
 import dev.trellis.app.desktop.NavChatIcon
@@ -425,6 +427,22 @@ fun PhoneApp(
                     ) {
                         TimerBar(runtime, openFocusSheet) { openFocusSheet = false }
                     }
+
+                    // 自动同步：贴内容上沿的细进度条 + 极小字，保持无感。
+                    AutoSyncEdgeProgress(
+                        runtime,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 2.dp),
+                    )
+
+                    // 手动同步：贴着右上角的阶段卡片，只在手动同步中或刚拉到远端更新时短暂出现。
+                    SyncCornerProgress(
+                        runtime,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
                 }
             }
         }

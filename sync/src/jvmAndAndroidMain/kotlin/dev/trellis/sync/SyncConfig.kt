@@ -8,6 +8,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -32,7 +33,14 @@ data class SyncConfig(
     val remotePath: String = "",
     val baseUrl: String = DEFAULT_BASE_URL,
     val token: String = DEFAULT_TOKEN,
-    val domains: Set<String> = setOf(DOMAIN_NOTES, DOMAIN_PLAN_DOCS),
+    /**
+     * 同步范围分组。
+     *
+     * 旧版本（schema=1）只有 notes / plan-docs / check-ins。新增的计划与待办、活动与专注、
+     * 概念与知识网络、共享偏好默认开启；旧配置文件读取时按 schema 迁移补上这些新域，
+     * 已有用户的打卡选择保持不变。
+     */
+    val domains: Set<String> = DEFAULT_DOMAINS,
 ) {
     fun isValid(): Boolean = enabled && when (transport) {
         TRANSPORT_HTTP -> baseUrl.isNotBlank()
@@ -50,7 +58,24 @@ data class SyncConfig(
         const val DOMAIN_NOTES: String = "notes"
         const val DOMAIN_PLAN_DOCS: String = "plan-docs"
         const val DOMAIN_CHECK_INS = "check-ins"
-        val SUPPORTED_DOMAINS: Set<String> = setOf(DOMAIN_NOTES, DOMAIN_PLAN_DOCS, DOMAIN_CHECK_INS)
+        const val DOMAIN_PLANS: String = "plans"
+        const val DOMAIN_ACTIVITY: String = "activity"
+        const val DOMAIN_CONCEPTS: String = "concepts"
+        const val DOMAIN_PREFS: String = "prefs"
+        const val DOMAIN_PRACTICE: String = "practice"
+        val DEFAULT_DOMAINS: Set<String> = setOf(
+            DOMAIN_NOTES,
+            DOMAIN_PLAN_DOCS,
+            DOMAIN_PLANS,
+            DOMAIN_ACTIVITY,
+            DOMAIN_CONCEPTS,
+            DOMAIN_PREFS,
+            DOMAIN_PRACTICE,
+        )
+        val SUPPORTED_DOMAINS: Set<String> = DEFAULT_DOMAINS + DOMAIN_CHECK_INS
+
+        /** 配置结构版本：2 起带扩展域；1 的旧文件读取时自动补默认新域。 */
+        const val SCHEMA: Int = 2
     }
 }
 
@@ -66,12 +91,17 @@ object SyncConfigStore {
         val root = runCatching {
             json.parseToJsonElement(file.readText(Charsets.UTF_8).removePrefix("\uFEFF")).jsonObject
         }.getOrNull() ?: return SyncConfig()
-        val domains = (root["domains"] as? JsonArray)
+        val rawDomains = (root["domains"] as? JsonArray)
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
             ?.filter { it in SyncConfig.SUPPORTED_DOMAINS }
             ?.toSet()
-            ?.takeIf { it.isNotEmpty() }
-            ?: SyncConfig().domains
+            .orEmpty()
+        val schema = root["schema"]?.jsonPrimitive?.intOrNull ?: 1
+        val domains = when {
+            schema < SyncConfig.SCHEMA -> rawDomains + SyncConfig.DEFAULT_DOMAINS
+            rawDomains.isEmpty() -> SyncConfig().domains
+            else -> rawDomains
+        }
         val transport = root["transport"]?.jsonPrimitive?.contentOrNull
             ?.takeIf { it in SyncConfig.SUPPORTED_TRANSPORTS }
             ?: SyncConfig().transport
@@ -90,7 +120,7 @@ object SyncConfigStore {
         val file = file(home)
         file.parentFile?.mkdirs()
         val root = buildJsonObject {
-            put("schema", 1)
+            put("schema", SyncConfig.SCHEMA)
             put("enabled", config.enabled)
             put("transport", config.transport)
             put("remotePath", config.remotePath)

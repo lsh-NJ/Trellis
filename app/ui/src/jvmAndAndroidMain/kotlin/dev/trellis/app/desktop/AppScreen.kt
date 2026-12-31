@@ -229,6 +229,22 @@ fun AppScreen(runtime: AppRuntime) {
                 )
             }
         }
+
+        // 自动同步：贴屏幕上沿的细进度条 + 极小字，只在慢过阈值或拉到更新时出现。
+        AutoSyncEdgeProgress(
+            runtime,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 2.dp),
+        )
+
+        // 手动同步：角落阶段卡片，同步中/刚拉到远端更新时短暂出现，不占布局、不拦点击。
+        SyncCornerProgress(
+            runtime,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 16.dp),
+        )
     }
 }
 

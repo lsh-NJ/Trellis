@@ -21,4 +21,12 @@ interface SyncDomain {
      * @param deleted 远端已删除
      */
     suspend fun applyRemote(key: String, bytes: ByteArray?, deleted: Boolean)
+
+    /**
+     * 本轮远端变更全部交给 [applyRemote] 之后调用一次。
+     *
+     * 记录型域可以先缓冲逐条远端变更，在这里按依赖顺序/事务一次落库；
+     * 默认什么都不做（文件域每条直接原子写入）。
+     */
+    suspend fun flushRemote() {}
 }

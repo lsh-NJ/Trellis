@@ -161,6 +161,55 @@ class FocusSessionStore(private val database: File, private val legacyDatabase: 
         }
     }
 
+    /**
+     * 多端同步用：导出所有已结束（closed / recovered）的专注记录。
+     *
+     * 进行中的会话（status=open）和计时器检查点不外传：它们属于当前设备，
+     * 结束后才成为可共享的专注记录。
+     */
+    @Synchronized
+    fun exportClosedSessions(): List<FocusSession> = access { db ->
+        db.createStatement().use { query ->
+            query.executeQuery(
+                "$recordQuery WHERE s.status IN ('closed', 'recovered') ORDER BY s.started_at, s.id, i.ordinal",
+            ).use(::readRecords)
+        }
+    }
+
+    /**
+     * 多端同步用：把远端拉下来的专注记录写入本地库（null = 删除）。
+     *
+     * 只接受已结束的会话；若本地同 id 的会话还在计时中则跳过，不覆盖本机正在跑的计时。
+     * 全部变更在一个事务里提交。
+     */
+    @Synchronized
+    fun applySyncedSessions(changes: Map<String, FocusSession?>) {
+        if (changes.isEmpty()) return
+        access { db ->
+            transaction(db) {
+                for ((id, session) in changes) {
+                    if (session == null) {
+                        deleteSession(db, id)
+                        continue
+                    }
+                    require(session.id == id) { "专注记录 id 不一致：$id" }
+                    val active = db.prepareStatement("SELECT status FROM focus_session WHERE id = ?").use { ps ->
+                        ps.setString(1, id)
+                        ps.executeQuery().use { rows -> if (rows.next()) rows.getString(1) else null }
+                    }
+                    if (active == "open") continue
+                    require(session.status == "closed" || session.status == "recovered") {
+                        "只同步已结束的专注记录：$id"
+                    }
+                    require(session.intervals.isNotEmpty() && session.intervals.all { it.toMs != null }) {
+                        "专注记录缺少结束时间：$id"
+                    }
+                    writeSession(db, session.copy(timer = null))
+                }
+            }
+        }
+    }
+
     @Synchronized
     fun pendingChanges(): List<FocusSession> = access { db ->
         db.createStatement().use { query ->

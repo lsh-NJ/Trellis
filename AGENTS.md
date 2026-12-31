@@ -153,7 +153,7 @@ Set-Location C:\Users\breakM\Desktop\work\Trellis
 | 存储后端（KV → JSON 文件） | `kernel/.../storage/*`；JVM 实现 `app/desktop/.../FileStorageBackend.kt` |
 | 账号 / 登录 / 多用户隔离 | `:user`（`UserStore` / `PasswordHasher` / `HttpUserClient` / `AccountStore`）+ `:sync-server` 的 `/v1/auth/*` + 设置页「账号」；说明 `docs/user-system.md` |
 | 服务端对接契约（手机/VPS/NAS 实现同步服务端） | `docs/server-integration-contract.md`（端点/头部/目录/验收）+ `docs/api/trellis-sync-v1.openapi.yaml`；参考实现 `:sync-server` / `:user` |
-| 多端同步 / 换机搬家 | `:sync`（`SyncEngine` / `FolderTransport` / `HttpSyncTransport` / `FileTreeDomain`）+ `TrellisSyncService` + `:sync-server`；设置页「多端同步」；方案/部署 `docs/multi-device-sync.md`；笔记/计划文档已接，plan.db/WebDAV 未接 |
+| 多端同步 / 换机搬家 | `:sync`（`SyncEngine` / `FolderTransport` / `HttpSyncTransport` / `FileTreeDomain` / `KeyedFilesDomain`）+ `TrellisSyncService` + `:sync-server`；业务域在 `app/ui/.../AppSyncDomains.kt`（计划树记录、已结束专注记录/分类/归因、概念库、知识网络、共享偏好、管家记忆、作答记录），笔记/计划文档内置；设置页「多端同步」；方案/部署 `docs/multi-device-sync.md`（§12.6 为当前范围）；旧 plan.db/WebDAV/原始屏幕活动未接 |
 | 时间源 / 新增任何「今天、本周、跨周、时长、超时」逻辑 / 调试时间推移 | 先读 `docs/time-conventions.md`（规范）；时钟实现在 `app/desktop/.../TrellisClock.kt`（`TrellisClock` / `DebugTrellisClock` / `createTrellisClock`），内核时钟 `kernel/.../time/KernelClock.kt`；计划后端注入 `LearningPlanStore.open(clock, zone)`；**P0 计划链路已接**（`AppRuntime`/`PlanTools`/`PlanAdminTools`），P1/P2 存量见规范 §9；调试用设置页「调试模式」开关（或 `TRELLIS_DEV=1`；打开后是设置页「时间调试」卡片）或 `TRELLIS_TODAY=YYYY-MM-DD`（只限非默认数据目录）；**禁止直接 `System.currentTimeMillis()` / `LocalDate.now()` 取业务时间** |
 | 权限/审批 | `kernel/.../capability/*`、`kernel/.../approval/*`；桌面弹窗 `app/desktop/.../AskDialogs.kt` |
 | 诊断错误码 K001… | `kernel/.../diag/KernelError.kt` |

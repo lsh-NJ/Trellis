@@ -215,7 +215,7 @@ fun SyncSheet(runtime: AppRuntime, onDone: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                 PhoneButton(
                     if (runtime.syncRunning) "同步中…" else "立即同步",
-                    { scope.launch { runtime.syncNow() } },
+                    { scope.launch { runtime.syncNow(manual = true) } },
                     modifier = Modifier.weight(1f),
                     enabled = account != null && !runtime.syncRunning,
                 )

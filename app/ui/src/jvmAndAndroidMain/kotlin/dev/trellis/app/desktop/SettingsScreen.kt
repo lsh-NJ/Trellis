@@ -886,6 +886,11 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
     var open by remember { mutableStateOf(false) }
     var openLogin by remember { mutableStateOf(false) }
     var includeCheckIns by remember(config, open) { mutableStateOf(SyncConfig.DOMAIN_CHECK_INS in config.domains) }
+    var includePlans by remember(config, open) { mutableStateOf(SyncConfig.DOMAIN_PLANS in config.domains) }
+    var includeActivity by remember(config, open) { mutableStateOf(SyncConfig.DOMAIN_ACTIVITY in config.domains) }
+    var includeConcepts by remember(config, open) { mutableStateOf(SyncConfig.DOMAIN_CONCEPTS in config.domains) }
+    var includePrefs by remember(config, open) { mutableStateOf(SyncConfig.DOMAIN_PREFS in config.domains) }
+    var includePractice by remember(config, open) { mutableStateOf(SyncConfig.DOMAIN_PRACTICE in config.domains) }
     var transport by remember(config.transport) { mutableStateOf(config.transport) }
     var path by remember(config.remotePath) { mutableStateOf(config.remotePath) }
     var baseUrl by remember(config.baseUrl, runtime.account?.serverUrl) {
@@ -971,7 +976,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
             syncErrorHint(errorText)?.let { hint ->
                 Spacer(Modifier.height(6.dp))
                 SyncErrorBlock(hint, running = runtime.syncRunning) {
-                    if (needsLogin) openLogin = true else scope.launch { runtime.syncNow() }
+                    if (needsLogin) openLogin = true else scope.launch { runtime.syncNow(manual = true) }
                 }
             }
         }
@@ -979,6 +984,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
         // F-22：开启同步前先交代「传什么、传到哪、是否加密、关掉后远端数据怎么办」。
         // 只写事实，不写营销句；HTTP / 文件夹两种传输的数据去向不同，分开说。
         SettingsStatusLine(syncPrivacyNote(isHttp, config.baseUrl, config.remotePath))
+        SettingsStatusLine("同步范围：" + syncScopeSummary(config.domains))
         SettingsStatusLine(if (SyncConfig.DOMAIN_CHECK_INS in config.domains)
             "已选择打卡同步，含卡片说明、历史和关联 ID，远端明文保存。" else "打卡仅保存在本机，可在同步配置中开启。")
 
@@ -1010,7 +1016,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                     // 主操作：立即同步是这一区最常点的动作，给实心按钮和焦点环。
                     ChromeButton(
                         label = if (runtime.syncRunning) "同步中…" else "立即同步",
-                        onClick = { if (!runtime.syncRunning) scope.launch { runtime.syncNow() } },
+                        onClick = { if (!runtime.syncRunning) scope.launch { runtime.syncNow(manual = true) } },
                         enabled = !runtime.syncRunning,
                     )
                     if (isHttp && account != null) {
@@ -1018,6 +1024,16 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                         ChromeTextLink(
                             "测试连接",
                             onClick = { scope.launch { probe = runtime.probeSyncConnection() } },
+                        )
+                    }
+                    if (config.isValid()) {
+                        ChromeTextLink(
+                            "重置并重传",
+                            onClick = {
+                                scope.launch {
+                                    note = runtime.resetSyncBaselinesAndResync()
+                                }
+                            },
                         )
                     }
                     // 账号与同步配置对不上时，真能修的一步是「用账号重新绑定」，不是改地址。
@@ -1077,7 +1093,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
             onDismissRequest = { open = false },
             title = { Text("多端同步") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         EditorChip(
                             label = "文件夹",
@@ -1095,6 +1111,30 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                         androidx.compose.material3.Checkbox(includeCheckIns, { includeCheckIns = it })
                         Text("同步打卡（含卡片说明、历史和关联 ID）")
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(includePlans, { includePlans = it })
+                        Text("同步计划与待办（计划、主题、行动、里程碑、工作记录、计划颜色）")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(includeActivity, { includeActivity = it })
+                        Text("同步活动与专注（已结束的专注记录、分类规则）")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(includeConcepts, { includeConcepts = it })
+                        Text("同步概念与知识网络（定义、别名、手动整理）")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(includePrefs, { includePrefs = it })
+                        Text("同步共享偏好（学习节奏、管家设置与记忆）")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(includePractice, { includePractice = it })
+                        Text("同步练习作答记录")
+                    }
+                    Text(
+                        "知识库笔记与计划文档始终同步。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     if (transport == SyncConfig.TRANSPORT_HTTP) {
                         Text(
                             "同步服务器固定在 " + SyncConfig.DEFAULT_BASE_URL + "，地址与口令已内置，无需填写。",
@@ -1102,7 +1142,7 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "打卡数据以明文存储，关闭同步不会清除远端记录。",
+                            "同步数据以明文存储，关闭同步不会清除远端记录。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     } else {
@@ -1149,6 +1189,11 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
                         baseUrl = baseUrl,
                         token = token,
                         includeCheckIns = includeCheckIns,
+                        includePlans = includePlans,
+                        includeActivity = includeActivity,
+                        includeConcepts = includeConcepts,
+                        includePrefs = includePrefs,
+                        includePractice = includePractice,
                     )
                     open = false
                 }) { Text("保存") }
@@ -1170,14 +1215,27 @@ private fun SyncSection(runtime: AppRuntime, showHeader: Boolean = true) {
  */
 internal fun syncPrivacyNote(isHttp: Boolean, baseUrl: String, remotePath: String): String =
     if (isHttp) {
-        "会传到哪：默认上传知识库笔记与计划文档（Markdown 明文）到 " + baseUrl +
+        "会传到哪：上传知识库笔记与计划文档，以及勾选的计划与待办、已结束的专注记录、活动分类规则、" +
+            "任务归因、概念定义与知识网络、共享偏好与管家记忆、练习作答记录（明文）到 " + baseUrl +
             " 上你这个账号自己的目录，传输走 HTTPS；服务端做的是账号隔离，不是端到端加密。" +
-            "会话、活动记录、模型 key 不上传。关闭同步不会删除服务器上已有的数据。"
+            "原始屏幕活动、会话、模型 key 不上传。关闭同步不会删除服务器上已有的数据。"
     } else {
-        "会传到哪：默认把知识库笔记与计划文档以明文 Markdown 写进「" + remotePath.ifBlank { "所选目录" } +
-            "」；是否加密取决于这个目录所在的磁盘或网盘。会话、活动记录、模型 key 不会写进去。" +
+        "会传到哪：把知识库笔记、计划文档，以及勾选的计划与待办、已结束的专注记录、活动分类规则、" +
+            "任务归因、概念定义与知识网络、共享偏好与管家记忆、练习作答记录以明文写进「" + remotePath.ifBlank { "所选目录" } +
+            "」；是否加密取决于这个目录所在的磁盘或网盘。原始屏幕活动、会话、模型 key 不会写进去。" +
             "关闭同步不会删除目录里已有的文件。"
     }
+
+/** 设置页一行同步范围摘要：笔记与计划文档固定开启，其余按勾选列出。 */
+internal fun syncScopeSummary(domains: Set<String>): String = buildList {
+    add("笔记与计划文档")
+    if (SyncConfig.DOMAIN_PLANS in domains) add("计划与待办")
+    if (SyncConfig.DOMAIN_ACTIVITY in domains) add("活动与专注")
+    if (SyncConfig.DOMAIN_CONCEPTS in domains) add("概念与知识网络")
+    if (SyncConfig.DOMAIN_PREFS in domains) add("共享偏好")
+    if (SyncConfig.DOMAIN_PRACTICE in domains) add("练习作答")
+    if (SyncConfig.DOMAIN_CHECK_INS in domains) add("打卡")
+}.joinToString("、")
 
 /**
  * F-21：文件夹同步的占位提示按平台给。

@@ -86,7 +86,9 @@ import dev.trellis.feature.exams.summarizeMastery
 import dev.trellis.sync.HttpSyncTransport
 import dev.trellis.sync.SyncConfig
 import dev.trellis.sync.SyncConfigStore
+import dev.trellis.sync.SyncProgress
 import dev.trellis.sync.SyncReport
+import dev.trellis.sync.SyncStore
 import dev.trellis.sync.TrellisSyncService
 import dev.trellis.user.AccountStore
 import dev.trellis.user.HttpUserClient
@@ -2266,6 +2268,7 @@ class AppRuntime private constructor() {
     private var stewardJob: Job? = null
 
     /** 主窗口有没有焦点：失焦时才弹系统通知，前台只用未读红点。 */
+    @Volatile
     private var windowFocused = true
 
     /** 窗口是否聚焦（只读给 UI：E-12 判断「用户真的在看」时要用）。 */
@@ -2375,6 +2378,18 @@ class AppRuntime private constructor() {
     var syncRunning by mutableStateOf(false)
         private set
 
+    /** 本轮同步进行到哪个数据域；同步结束后清空。角落进度条读它显示阶段。 */
+    internal var syncProgress by mutableStateOf<SyncProgress?>(null)
+        private set
+
+    /** 最近一次同步是否由用户手动触发（结束不清空，角落提示据此区分手动卡片/自动细条）。 */
+    internal var syncManual by mutableStateOf(false)
+        private set
+
+    /** 多端同步拉到远端改动时自增，供活动/知识库页等刷新数据。 */
+    internal var syncRevision by mutableStateOf(0)
+        private set
+
     // ---------------------------------------------------------------- 账号
     //
     // 本地只缓存 UserPublic + 会话 token（<home>/account.json），不存密码；服务端才是
@@ -2425,6 +2440,7 @@ class AppRuntime private constructor() {
                 platform = if (HostPlatform.isDesktop) "desktop" else "android",
                 bearerToken = currentAccount?.token,
                 checkIns = checkIns.syncDomain,
+                extraDomains = buildAppSyncDomains(home, syncConfig.domains),
             )
         }.getOrElse { error ->
             syncError = "同步没启动：${error.message ?: error::class.simpleName}"
@@ -2433,20 +2449,28 @@ class AppRuntime private constructor() {
         syncService = service
         syncJob = syncScope.launch {
             while (true) {
-                syncNow()
+                // 自动同步只在应用处于焦点（前台且拥有窗口焦点）时进行；
+                // 失焦期间跳过，回到焦点时 onWindowFocused() 会立即补一次。
+                if (windowFocused) syncNow()
                 delay(60_000)
             }
         }
     }
 
     /** 立即同步一次；没配置/正在同步时直接返回。 */
-    suspend fun syncNow(): SyncReport? = syncMutex.withLock {
+    suspend fun syncNow(manual: Boolean = false): SyncReport? = syncMutex.withLock {
         val service = syncService ?: return@withLock null
+        syncManual = manual
         syncRunning = true
+        syncProgress = null
         try {
-            val report = service.sync()
+            val report = service.sync { progress -> syncProgress = progress }
             syncReport = report
             syncError = if (report.ok) null else report.summary()
+            if (report.pulled > 0 || report.conflicts > 0) {
+                refreshAfterSync()
+                syncRevision++
+            }
             if (report.pulled + report.pushed + report.conflicts > 0) tick++
             report
         } catch (t: Throwable) {
@@ -2455,6 +2479,46 @@ class AppRuntime private constructor() {
             null
         } finally {
             syncRunning = false
+            syncProgress = null
+        }
+    }
+
+    /**
+     * 手动兜底：忘掉本机同步账本后立刻同步一次。
+     *
+     * 本地内容全部重新当作待上传；和远端不同的对象先把远端版本保留为冲突副本，
+     * 再以本地版本为准推送，不会静默丢掉另一台设备的改动。
+     */
+    suspend fun resetSyncBaselinesAndResync(): String {
+        if (syncService == null) return syncError ?: "同步还没开启"
+        runCatching { SyncStore(home).resetBaselines() }
+            .onFailure { return "重置同步记录失败：${it.message ?: it::class.simpleName}" }
+        val report = syncNow(manual = true) ?: return syncError ?: "同步没启动"
+        return if (report.ok) "已重置并重新同步：${report.summary()}" else "重置后同步失败：${report.summary()}"
+    }
+
+    /** 同步拉到远端改动后，把各业务模块的内存视图重新读一遍。 */
+    private suspend fun refreshAfterSync() {
+        if (planTreeEnabled) runCatching { refreshTreePlans() }
+        runCatching { refresh() }
+        if (::studyPrefsStore.isInitialized) {
+            runCatching { studyPrefsStore.load() }.getOrNull()?.let { studyPrefs = it }
+        }
+        if (::stewardStore.isInitialized) {
+            runCatching { stewardStore.settings() }.getOrNull()?.let { stewardSettings = it }
+        }
+        if (attemptStore != null) {
+            runCatching { attemptStore?.load() }.getOrNull()?.let { practiceAttempts = it }
+        }
+        runCatching { planColorCatalog.reload() }
+        val taxonomyStore = activityTaxonomyStore
+        val store = activityStore
+        val settings = activitySettingsCache
+        if (taxonomyStore != null && store != null && settings != null) {
+            runCatching { taxonomyStore.load() }.getOrNull()?.let { taxonomy ->
+                activityTaxonomy = taxonomy
+                activityAggregator = ActivityAggregator(store, settings, taxonomy)
+            }
         }
     }
 
@@ -2471,12 +2535,24 @@ class AppRuntime private constructor() {
         baseUrl: String = "",
         token: String = "",
         includeCheckIns: Boolean = SyncConfig.DOMAIN_CHECK_INS in syncConfig.domains,
+        includePlans: Boolean = SyncConfig.DOMAIN_PLANS in syncConfig.domains,
+        includeActivity: Boolean = SyncConfig.DOMAIN_ACTIVITY in syncConfig.domains,
+        includeConcepts: Boolean = SyncConfig.DOMAIN_CONCEPTS in syncConfig.domains,
+        includePrefs: Boolean = SyncConfig.DOMAIN_PREFS in syncConfig.domains,
+        includePractice: Boolean = SyncConfig.DOMAIN_PRACTICE in syncConfig.domains,
     ): String {
-        val domains = if (includeCheckIns) syncConfig.domains + SyncConfig.DOMAIN_CHECK_INS
-            else syncConfig.domains - SyncConfig.DOMAIN_CHECK_INS
-        if (enabled && domains.isEmpty()) return "请至少选择一个同步范围"
+        val domains = buildSet {
+            add(SyncConfig.DOMAIN_NOTES)
+            add(SyncConfig.DOMAIN_PLAN_DOCS)
+            if (includePlans) add(SyncConfig.DOMAIN_PLANS)
+            if (includeActivity) add(SyncConfig.DOMAIN_ACTIVITY)
+            if (includeConcepts) add(SyncConfig.DOMAIN_CONCEPTS)
+            if (includePrefs) add(SyncConfig.DOMAIN_PREFS)
+            if (includePractice) add(SyncConfig.DOMAIN_PRACTICE)
+            if (includeCheckIns) add(SyncConfig.DOMAIN_CHECK_INS)
+        }
         val config = SyncConfig(
-            domains = domains.ifEmpty { SyncConfig().domains },
+            domains = domains,
             enabled = enabled,
             transport = transport,
             remotePath = remotePath.trim(),
@@ -2507,13 +2583,13 @@ class AppRuntime private constructor() {
             transport = SyncConfig.TRANSPORT_HTTP,
             baseUrl = acc.serverUrl.trim().trimEnd('/'),
             token = acc.gatewayToken.ifBlank { current.token },
-            domains = current.domains.ifEmpty { setOf(SyncConfig.DOMAIN_NOTES, SyncConfig.DOMAIN_PLAN_DOCS) },
+            domains = current.domains.ifEmpty { SyncConfig.DEFAULT_DOMAINS },
         )
         if (!config.isValid()) return "账号里没有服务器地址，先重新登录"
         runCatching { SyncConfigStore.save(home, config) }
             .onFailure { return "同步配置没写成：${it.message ?: it::class.simpleName}" }
         restartSync()
-        val report = syncNow()
+        val report = syncNow(manual = true)
         return when {
             report != null -> "已开启同步：${report.summary()}"
             syncError != null -> "已开启，但首轮失败：$syncError"

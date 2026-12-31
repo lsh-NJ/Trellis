@@ -156,6 +156,7 @@ internal fun formatSyncClock(epochMs: Long, zone: ZoneId): String =
  * 不编一个假时间。
  */
 internal fun syncSuccessLine(report: SyncReport, lastSyncAtMs: Long?, zone: ZoneId): String {
-    val counts = "拉取 ${report.pulled}，推送 ${report.pushed}"
-    return if (lastSyncAtMs == null) counts else "上次同步 ${formatSyncClock(lastSyncAtMs, zone)} · $counts"
+    val noChange = report.pulled == 0 && report.pushed == 0 && report.conflicts == 0 && report.errors.isEmpty()
+    val body = if (noChange) "已是最新" else "拉取 ${report.pulled}，推送 ${report.pushed}"
+    return if (lastSyncAtMs == null) body else "上次同步 ${formatSyncClock(lastSyncAtMs, zone)} · $body"
 }

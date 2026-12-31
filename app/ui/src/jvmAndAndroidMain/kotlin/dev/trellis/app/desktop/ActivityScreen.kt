@@ -136,7 +136,7 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
     var focusSessions by remember(first, last) { mutableStateOf<List<FocusSession>>(emptyList()) }
     var focusReadError by remember(first, last) { mutableStateOf(false) }
     var focusLoading by remember(first, last) { mutableStateOf(true) }
-    LaunchedEffect(first, last, mode, runtime.focusRevision) {
+    LaunchedEffect(first, last, mode, runtime.focusRevision, runtime.syncRevision) {
         if (mode !in listOf(ActivityMode.Day, ActivityMode.Week, ActivityMode.Range)) return@LaunchedEffect
         try {
             focusSessions = runtime.focusSessions(first, last)
@@ -187,13 +187,13 @@ internal fun ActivityScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
         }
     }
 
-    LaunchedEffect(mode, selectedDay, reloadTick) {
+    LaunchedEffect(mode, selectedDay, reloadTick, runtime.syncRevision) {
         if (mode != ActivityMode.Day) return@LaunchedEffect
         daySummary = runtime.activityDay(noonOf(selectedDay))
         daySegments = runtime.activitySegments(noonOf(selectedDay))
     }
 
-    LaunchedEffect(mode, first, last, reloadTick) {
+    LaunchedEffect(mode, first, last, reloadTick, runtime.syncRevision) {
         if (mode != ActivityMode.Range && mode != ActivityMode.Week) return@LaunchedEffect
         rangeSummary = null
         rangeSummary = runtime.activityRange(noonOf(first), noonOf(last))

@@ -18,7 +18,7 @@ class SyncEngineTest {
 
     private class Rig {
         private val root: File = Files.createTempDirectory("trellis-sync-engine").toFile()
-        private val remoteDir: File = File(root, "remote").apply { mkdirs() }
+        val remoteDir: File = File(root, "remote").apply { mkdirs() }
         private val transport = FolderTransport(remoteDir)
 
         inner class Device(val name: String) {
@@ -235,11 +235,53 @@ class SyncEngineTest {
     }
 
     @Test
+    fun localFileIsRepushedWhenRemoteLostIt() = runBlocking {
+        val rig = Rig()
+        val a = rig.device("A")
+        val b = rig.device("B")
+
+        a.write("a.md", "only-four")
+        a.sync()
+        b.sync()
+        assertEquals("only-four", b.read("a.md"))
+
+        // 模拟服务器数据被清空：远端索引与 blob 都没了，但本机账本仍记着「已同步」。
+        File(rig.remoteDir, "heads").deleteRecursively()
+        File(rig.remoteDir, "blobs").deleteRecursively()
+
+        // 本地文件没改过，之前会被误判为「无事可做」；现在必须重新推送。
+        val report = a.sync()
+        assertTrue(report.pushed >= 1, "远端丢失后应重传：$report")
+        assertTrue(report.ok, report.summary())
+        b.sync()
+        assertEquals("only-four", b.read("a.md"))
+    }
+
+    @Test
     fun deviceIdIsStableAcrossStoreInstances() {
         val root = Files.createTempDirectory("trellis-sync-device").toFile()
         val first = SyncStore(root).deviceId()
         val second = SyncStore(root).deviceId()
         assertEquals(first, second)
         assertTrue(first.startsWith("dev_"))
+    }
+
+    @Test
+    fun syncReportsStageProgressPerDomain() = runBlocking {
+        val rig = Rig()
+        val a = rig.device("A")
+        a.write("a.md", "x")
+        val events = mutableListOf<SyncProgress>()
+
+        a.engine.sync { events += it }
+
+        assertTrue(events.isNotEmpty())
+        assertEquals(0, events.first().completed)
+        assertNull(events.first().domainId)
+        assertEquals("notes", events.first { it.domainId != null }.domainId)
+        assertEquals(1, events.last().total)
+        assertEquals(1, events.last().completed)
+        assertNull(events.last().domainId)
+        assertTrue(events.zipWithNext().all { (before, after) -> after.completed >= before.completed })
     }
 }
