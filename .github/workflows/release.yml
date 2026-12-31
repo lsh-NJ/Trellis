@@ -150,7 +150,11 @@ jobs:
               "assets": {
                   "android": {
                       "name": name,
-                      "download_url": f"https://github.com/{repository}/releases/download/{tag}/{name}",
+                      "download_url": f"https://sync.br3akm.top:8443/updates/{name}",
+                      "download_urls": [
+                          f"https://sync.br3akm.top:8443/updates/{name}",
+                          f"https://github.com/{repository}/releases/download/{tag}/{name}",
+                      ],
                       "size": len(data),
                       "sha256": sha,
                   }
@@ -167,6 +171,30 @@ jobs:
         with:
           name: Trellis-${{ env.VERSION }}-android
           path: dist/
+
+      - name: 上传更新文件到自建更新源
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          UPDATE_REMOTE_DIR: /var/www/trellis-updates
+        run: |
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_USER" ] || [ -z "$SSH_PRIVATE_KEY" ]; then
+            echo "缺少 SSH_HOST / SSH_USER / SSH_PRIVATE_KEY secrets" >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/trellis_deploy
+          chmod 600 ~/.ssh/trellis_deploy
+          ssh-keyscan -p 22 -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          SCP=(scp -i "$HOME/.ssh/trellis_deploy" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -P 22)
+          "${SCP[@]}" "dist/Trellis-${VERSION}-android.apk" dist/SHA256SUMS \
+            "${SSH_USER}@${SSH_HOST}:${UPDATE_REMOTE_DIR}/"
+          # 清单最后传，避免客户端先看到新版本但 APK 还没到位
+          "${SCP[@]}" dist/latest.json \
+            "${SSH_USER}@${SSH_HOST}:${UPDATE_REMOTE_DIR}/"
+          echo "已上传到 ${SSH_USER}@${SSH_HOST}:${UPDATE_REMOTE_DIR}"
 
       - name: 创建 GitHub Release
         env:
