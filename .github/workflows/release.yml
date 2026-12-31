@@ -34,12 +34,26 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
-      - name: 安装 Android platform 35 与 build-tools 35
+      - name: 准备 Android SDK（优先用 runner 预装，缺失时 sdkmanager 补齐）
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "找不到 Android SDK：$SDK" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK" -type f -name sdkmanager 2>/dev/null | head -1)"
+          if [ ! -d "$SDK/platforms/android-35" ] || ! ls -d "$SDK"/build-tools/35.* >/dev/null 2>&1; then
+            if [ -z "$SDKMANAGER" ]; then
+              echo "缺少 platform 35 / build-tools 35，且找不到 sdkmanager" >&2
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -d "$SDK/platforms/android-35"
+          test -n "$(ls -d "$SDK"/build-tools/*/apksigner 2>/dev/null | head -1)"
 
       - name: 从 GitHub Secrets 还原签名密钥
         env:
