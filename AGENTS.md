@@ -19,21 +19,21 @@
 
 ## 1. 30 秒上手
 
-本机（Windows）已装 JDK 17：`%USERPROFILE%\.jdks\jdk17`。Gradle 用 wrapper（配了国内镜像）。
+仓库根目录只有一个统一入口 `./build.sh`（macOS / Linux / WSL / Git Bash；自动定位 JDK 17 和 Android SDK）：
 
-```powershell
-$env:JAVA_HOME = "$env:USERPROFILE\.jdks\jdk17"; $env:Path = "$env:JAVA_HOME\bin;$env:Path"
-Set-Location C:\Users\breakM\Desktop\work\Trellis
-
-.\run-app.ps1                      # 跑桌面应用（等价的：.\run-app.cmd、双开目录） 
-.\run-app.ps1 --check              # 只编译，验证环境
-.\gradlew.bat :app:desktop:run     # 跑桌面应用
-.\gradlew.bat test                 # 全模块测试（kernel / plan-core / dsl / script / ai / desktop）
-.\gradlew.bat check                # 测试 + 架构断言 verifyKernelPurity
+```bash
+./build.sh desktop --run           # 跑桌面应用
+./build.sh desktop --check         # 只编译，验证环境
+./build.sh desktop --test          # 全模块测试 + 架构断言 verifyKernelPurity
+./build.sh gradle test             # 全模块测试（kernel / plan-core / dsl / script / ai / desktop）
+./build.sh gradle :app:desktop:run # 等价直接调 gradlew
+./build.sh mobile                  # 出 debug APK
+./build.sh --help                  # 全部子命令
 ```
 
-> `.sh` 在 Windows 上没有执行关联，敲 `run-app.sh` 或双击会交给默认程序打开（通常是编辑器），不是脚本坏了；
-> 要跑 bash 版本请进 WSL 或在 Git Bash 里 `./run-app.sh`。Windows 用 `run-app.cmd` / `run-app.ps1`。
+> 本机（Windows）JDK 17 在 `%USERPROFILE%\.jdks\jdk17`。`build.sh` 是 bash 脚本：Windows 原生 PowerShell/cmd
+> 没有 bash 时先设 `JAVA_HOME` 再用 `.\gradlew.bat <task>`（如 `.\gradlew.bat :app:desktop:run`），
+> 或进 Git Bash / WSL 跑 `./build.sh desktop --run`；双击 `.sh` 会交给编辑器打开，不是脚本坏了。
 
 > **跑应用前先确认没有旧实例在跑**：`Get-Process java | Stop-Process -Force`。
 > **应用开着的时候别编译**：`:app:desktop:run` 的 classpath 是 `build/classes/` 目录，编译会原地重写；

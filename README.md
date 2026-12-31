@@ -49,21 +49,17 @@
 
 ## 构建与测试
 
-需要 JDK 17。Gradle 用 wrapper（已指向国内镜像）。`./run.sh` 会自动定位 JDK。
-
-本机（Windows）JDK 在 `%USERPROFILE%\.jdks\jdk17`：
-
-```powershell
-$env:JAVA_HOME = "$env:USERPROFILE\.jdks\jdk17"; $env:Path = "$env:JAVA_HOME\bin;$env:Path"
-```
+需要 JDK 17。Gradle 用 wrapper（已指向国内镜像）。仓库根目录只有一个统一入口 `./build.sh`
+（macOS / Linux / WSL / Git Bash 都能用），自动定位 JDK 17 和 Android SDK：
 
 ```bash
-./run.sh check                      # 全模块测试 + 架构断言 verifyKernelPurity
-./run.sh :demo:run                  # 控制台演示
-./run.sh verifyKernelPurity         # 只跑「内核不认识领域」断言
+./build.sh desktop --test           # 全模块测试 + 架构断言 verifyKernelPurity
+./build.sh desktop --check          # 只编译桌面端
+./build.sh gradle :demo:run         # 控制台演示（Gradle 任务用 gradle 子命令原样转发）
+./build.sh gradle verifyKernelPurity   # 只跑「内核不认识领域」断言
 ```
 
-macOS 上不用手动配 JDK：`./build-mac.sh --test` 会自动找 JDK 17 再跑同样的 `check`。
+Windows 原生 PowerShell/cmd 没有 bash 时，先设 `JAVA_HOME` 再直接用 `.\gradlew.bat <task>`。
 
 > 国内网络如果卡在 Maven Central 的 TLS 握手（日志里是
 > `Remote host terminated the handshake`），不用手动改：`settings.gradle.kts`
@@ -156,64 +152,57 @@ val summary = plan.summary(now, dayEnd)
 
 手机界面和桌面**共用同一份运行时**，只是排版自己一套（五页签、单列、48dp 控件）。
 
-```bat
-.\build-mobile.cmd              # 出 debug APK，打印路径
-.\build-mobile.cmd install      # 连上手机后 adb 安装
-.\preview-mobile.cmd            # 电脑上开 390×844 窗口，能真的点
-.\preview-mobile.cmd --seed     # 先灌演示数据（空界面看不出排版问题）
-.\preview-mobile.cmd --shots    # 不开窗，页面 × 手机/平板 渲染 PNG 到 build/preview
+统一入口 `./build.sh`（macOS / Linux / WSL / Git Bash）：
+
+```bash
+./build.sh mobile                 # 出 debug APK，打印路径
+./build.sh mobile install         # 连上手机后 adb 安装
+./build.sh mobile release         # release APK（演示密钥签名）
+./build.sh mobile preview         # 电脑上开 390×844 窗口，能真的点
+./build.sh mobile preview --seed  # 先灌演示数据（空界面看不出排版问题）
+./build.sh mobile --shots         # 不开窗，页面 × 手机/平板 渲染 PNG 到 build/preview
 ```
+
+Windows 原生 PowerShell/cmd 没有 bash 时，直接用 Gradle wrapper：`.\gradlew.bat :app:mobile:assembleDebug`
+（预览用 `.\gradlew.bat :app:mobile-preview:run`），或在 Git Bash / WSL 里跑 `./build.sh mobile`。
+脚本自动找 JDK 17 和 Android SDK（`ANDROID_HOME` → `local.properties` 的 `sdk.dir` → `~/Library/Android/sdk`）。
 
 产物：`app/mobile/build/outputs/apk/debug/mobile-debug.apk`（约 13 MB，debug 未签名发布）。
 设计规范、平台差异、踩过的坑都在 [docs/mobile.md](docs/mobile.md)。
 
 ## 跑桌面应用
 
-入口脚本都在**仓库根目录**（和 `gradlew`、`README.md` 同级）。选哪个取决于你在哪个 shell 里：
+统一入口是**仓库根目录**的 `./build.sh`（和 `gradlew`、`README.md` 同级）。
+`desktop` 子命令覆盖桌面端的构建、运行、测试，`gradle` 子命令可转发任意 Gradle 任务：
 
 | 你在哪 | 命令 | 说明 |
 |---|---|---|
-| Windows PowerShell | `.\run-app.cmd` | 推荐。编译并启动；也可以直接双击 `run-app.cmd` |
-| Windows PowerShell（纯 ps1） | `.\run-app.ps1` | 同上，PowerShell 原生写法；`.\run-app.ps1 --check` 只编译 |
-| Windows cmd | `run-app.cmd` | 同上 |
-| Git Bash / WSL bash | `./run-app.sh` | bash 写法；`./run-app.sh --check` 只编译 |
-| macOS（zsh / bash） | `./build-mac.sh --run` | 一键编译并启动；`--launch` = 构建 .app 后直接启动；不带参数 = 出 .app + .dmg |
-| 任意 shell | `.\gradlew.bat :app:desktop:run` | 已经配好 `JAVA_HOME` 时最直接 |
+| macOS / Linux / WSL / Git Bash | `./build.sh desktop --run` | 编译并启动桌面应用（自动找 JDK 17；Linux 下自动补 WSLg 显示/软件渲染环境） |
+| 任意 shell | `./gradlew :app:desktop:run`（Windows 用 `.\gradlew.bat :app:desktop:run`） | 已经配好 `JAVA_HOME` 时最直接 |
 
-**`.sh` 不要交给 Windows 直接执行。** 在 PowerShell 里敲 `run-app.sh`（或双击它），
-
-Windows 会按文件关联用编辑器打开它（你机器上是 VSCode）——这不是脚本坏了，
-是 `.sh` 没有「可执行」的关联。要执行它，得先有个 bash：
-
-```powershell
-bash run-app.sh        # Git Bash
-wsl ./run-app.sh       # WSL（需要 WSLg）
-```
-
-同理，bash 里不要敲 `run-app.cmd`：那是 Windows 的批次档。`run.sh` 是给 CI/本地检查用的
-Gradle 包装（`./run.sh check`），不启动窗口。
-
-Windows / WSL 的启动脚本干的事一样：找到 JDK（`JAVA_HOME` → `%USERPROFILE%\.jdks\jdk17`／
-`~/.dev/tools/jdk-*` → PATH 里的 `java`），切到仓库根，再调
-`:app:desktop:run`。`run-app.sh` 额外处理 WSLg：没有硬件 OpenGL，会把
-`SKIKO_RENDER_API` 设成 `SOFTWARE_FAST`，并把 `DISPLAY`/`WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`
-补齐。
-
-macOS 的三个入口：`./build-mac.sh --run` 编译并启动（gradlew run）；`./build-mac.sh --launch`
-构建 `.app` 后直接启动它（验证打包产物，构建完也会打印 `启动 : open "<...>.app"` 一行）；
-`./build-mac.sh`（默认）出 `app/desktop/build/compose/binaries/main/app/Trellis.app` 和同级的
-`dmg/Trellis-1.0.0.dmg`，并打印 `安装 : open "<...>.dmg"` / `启动 : open "<...>.app"`；
-`build-mac.command` 是 Finder 双击版（默认打包）。
-脚本自动找 JDK 17（`JAVA_HOME` → 仓库内 `.toolchain/jdk-17*` → Homebrew →
-`/usr/libexec/java_home`），找不到会提示 `brew install --cask temurin@17`。
-（`run-app.sh` 在 macOS 上会报「连不上显示服务」，那是 WSLg 专用脚本。）
-
-Windows 本机（JDK 在 `%USERPROFILE%\.jdks\jdk17`），不想要脚本也可以：
+**Windows 原生 PowerShell/cmd 没有 bash**：`build.sh` 是 bash 脚本，不能在 cmd/PowerShell 里直接敲（双击 `.sh` 会交给编辑器打开，不是脚本坏了）。用 `.\gradlew.bat <task>`，或者进 Git Bash / WSL 后跑 `./build.sh desktop --run`：
 
 ```powershell
 $env:JAVA_HOME = "$env:USERPROFILE\.jdks\jdk17"; $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 .\gradlew.bat :app:desktop:run
 ```
+
+macOS / Linux / WSL / Git Bash 下的 `desktop` 用法：
+
+```bash
+./build.sh desktop                  # 默认：macOS 打包 .app + .dmg
+./build.sh desktop --launch         # 构建 .app 后直接启动它
+./build.sh desktop --run            # 编译并启动桌面应用（gradlew run）
+./build.sh desktop --check          # 只编译桌面端
+./build.sh desktop --test           # 全量测试 + 架构断言 verifyKernelPurity
+```
+
+macOS 打包产物：`app/desktop/build/compose/binaries/main/app/Trellis.app` 和同级的
+`dmg/Trellis-1.0.0.dmg`，打印 `安装 : open "<...>.dmg"` / `启动 : open "<...>.app"`。
+脚本自动找 JDK 17（`JAVA_HOME` → `~/.jdks/jdk17` → `~/.dev/tools/jdk-*` → 仓库内 `.toolchain/jdk-17*` →
+Homebrew → `/usr/libexec/java_home` → `/usr/lib/jvm/*17*`），找不到会提示
+`brew install --cask temurin@17`。WSL 下若启用 WSLg，脚本会补齐 `DISPLAY`/`WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`
+并把 `SKIKO_RENDER_API` 设成 `SOFTWARE_FAST`。
 
 数据落在 `~/.trellis/store.json`，插件目录是 `~/.trellis/plugins/` ——
 往里面丢插件（`manifest.json` + `main.dsl.json`，或脚本插件的 `manifest.json` + `main.js`），重启应用就能看到新卡片。

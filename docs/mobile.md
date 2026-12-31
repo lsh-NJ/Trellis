@@ -17,7 +17,7 @@
   └── :app:mobile-preview  预览器：把 PhoneApp 按 390×844 / 834×1112 渲染成 PNG
 ```
 
-`build-mobile.cmd` / `preview-mobile.cmd` 已在仓库根目录。
+仓库根目录只有一个统一入口 `./build.sh`（桌面端也走它），移动端用 `./build.sh mobile …`。
 
 ## 2. 手机界面（`dev.trellis.app.mobile`）
 
@@ -73,14 +73,23 @@
 
 ## 4. 构建 / 预览 / 验收
 
-```powershell
-.\build-mobile.cmd                 # 出 debug APK
-.\build-mobile.cmd install         # 连上手机后 adb 安装
-.\preview-mobile.cmd               # 电脑上开 390×844 窗口，能真的点
-.\preview-mobile.cmd --seed        # 先灌演示数据（空界面看不出排版问题）
-.\preview-mobile.cmd --shots       # 不出窗，渲染 9 页 × 手机/平板 PNG 到 build/preview
-.\gradlew :app:mobile:assembleRelease   # release APK（演示密钥签名，见第 7 节）
+统一入口是仓库根目录的 `./build.sh`（macOS / Linux / WSL / Git Bash）：
+
+```bash
+./build.sh mobile                   # 出 debug APK
+./build.sh mobile install           # 连上手机后 adb 安装
+./build.sh mobile release           # release APK（演示密钥签名）
+./build.sh mobile preview           # 电脑上开 390×844 窗口，能真的点
+./build.sh mobile preview --seed    # 先灌演示数据（空界面看不出排版问题）
+./build.sh mobile --shots           # 不出窗，渲染 9 页 × 手机/平板 PNG 到 build/preview
+./build.sh mobile --check           # 只编译安卓侧，不打包
 ```
+
+Windows 原生 PowerShell/cmd 没有 bash 时，直接用 Gradle wrapper：
+`.\gradlew.bat :app:mobile:assembleDebug`（预览 `.\gradlew.bat :app:mobile-preview:run`，
+release `.\gradlew.bat :app:mobile:assembleRelease`），或在 Git Bash / WSL 里跑 `./build.sh mobile`。
+
+`build.sh` 自动找 JDK 17 和 Android SDK（`ANDROID_HOME` / `ANDROID_SDK_ROOT` → 仓库根 `local.properties` 的 `sdk.dir` → `~/Library/Android/sdk`），并导出 `ANDROID_HOME` 给 Gradle 和 adb；`mobile install` 连多台设备时用 `ANDROID_SERIAL=<序列号>` 指定。
 
 预览器环境变量：`TRELLIS_SEED=1`、`TRELLIS_SHOT_DIR=…`、`TRELLIS_PREVIEW_HOME=…`（默认
 `build/preview-home`，**不碰 `~/.trellis`**）、`TRELLIS_APPEARANCE=dark`。
@@ -89,7 +98,7 @@
 
 1. `./gradlew :app:mobile:assembleDebug` 通过；
 2. `./gradlew :app:ui:jvmTest` 通过（612 用例 / 66 suites，含 `SharedSourceCompatibilityTest`）；
-3. `preview-mobile.cmd --shots` 出浅色与深色两轮图（各 18 张），逐张看：
+3. `./build.sh mobile --shots` 出浅色与深色两轮图（各 18 张），逐张看：
    折行、裁切、点击区 <48dp、空态没文案、暗色下有没有「深底深字」；
 4. 涉及真实数据的改动，`--seed` 后开窗手点一遍；
 5. 交付写明：改了什么、验证结果、还剩什么。
