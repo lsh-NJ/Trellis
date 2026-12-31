@@ -1,0 +1,164 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 检查 tag 与 VERSION 一致
+        run: |
+          VERSION="$(tr -d '\r\n' < VERSION)"
+          if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "tag ${GITHUB_REF_NAME} 与根目录 VERSION (${VERSION}) 不一致：应打 tag v${VERSION}" >&2
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: 安装 Android platform 35 与 build-tools 35
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: 从 GitHub Secrets 还原签名密钥
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import os
+
+          b64 = os.environ.get("ANDROID_KEYSTORE_BASE64", "").strip()
+          if not b64:
+              raise SystemExit("缺少 secret：ANDROID_KEYSTORE_BASE64")
+          for key in ("ANDROID_STORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD"):
+              if not os.environ.get(key):
+                  raise SystemExit("缺少 secret：" + key)
+
+          with open("app/mobile/trellis-release.jks", "wb") as f:
+              f.write(base64.b64decode(b64))
+          with open("keystore.properties", "w", encoding="utf-8") as f:
+              f.write("storeFile=app/mobile/trellis-release.jks\n")
+              f.write("storePassword=" + os.environ["ANDROID_STORE_PASSWORD"] + "\n")
+              f.write("keyAlias=" + os.environ["ANDROID_KEY_ALIAS"] + "\n")
+              f.write("keyPassword=" + os.environ["ANDROID_KEY_PASSWORD"] + "\n")
+          PY
+          chmod 600 app/mobile/trellis-release.jks keystore.properties
+          test -s app/mobile/trellis-release.jks
+
+      - name: 构建 release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:mobile:assembleRelease --no-daemon --stacktrace
+
+      - name: 校验 release 签名与版本号
+        env:
+          EXPECTED_VERSION: ${{ env.VERSION }}
+        run: |
+          APK=app/mobile/build/outputs/apk/release/mobile-release.apk
+          test -f "$APK"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(ls -d "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
+          test -n "$APKSIGNER"
+          CERTS="$("$APKSIGNER" verify --print-certs "$APK")"
+          echo "$CERTS"
+          if echo "$CERTS" | grep -q "CN=Android Debug"; then
+            echo "release APK 使用了 Android debug 签名，拒绝发布" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+
+          meta = json.load(open("app/mobile/build/outputs/apk/release/output-metadata.json", encoding="utf-8"))
+          element = meta["elements"][0]
+          expected = os.environ["EXPECTED_VERSION"]
+          if element["versionName"] != expected:
+              raise SystemExit(f"APK versionName={element['versionName']} 与 VERSION={expected} 不一致")
+          print("APK version:", element["versionName"], "code:", element["versionCode"])
+          PY
+
+      - name: 生成校验和与 latest.json
+        env:
+          VERSION: ${{ env.VERSION }}
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir -p dist
+          APK=app/mobile/build/outputs/apk/release/mobile-release.apk
+          ASSET="Trellis-${VERSION}-android.apk"
+          cp "$APK" "dist/$ASSET"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import time
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repository = os.environ["REPOSITORY"]
+          name = f"Trellis-{version}-android.apk"
+          path = os.path.join("dist", name)
+          data = open(path, "rb").read()
+          sha = hashlib.sha256(data).hexdigest()
+          with open("dist/SHA256SUMS", "w", encoding="utf-8") as f:
+              f.write(f"{sha}  {name}\n")
+          latest = {
+              "schema": 1,
+              "version": version,
+              "tag": tag,
+              "published_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              "notes": "",
+              "assets": {
+                  "android": {
+                      "name": name,
+                      "download_url": f"https://github.com/{repository}/releases/download/{tag}/{name}",
+                      "size": len(data),
+                      "sha256": sha,
+                  }
+              },
+          }
+          with open("dist/latest.json", "w", encoding="utf-8") as f:
+              json.dump(latest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print(json.dumps(latest, ensure_ascii=False, indent=2))
+          PY
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Trellis-${{ env.VERSION }}-android
+          path: dist/
+
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Trellis ${VERSION}" \
+            --generate-notes \
+            --verify-tag

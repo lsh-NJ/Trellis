@@ -6,6 +6,29 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
 }
 
+// 版本号唯一来源是仓库根目录的 VERSION；桌面打包、Android versionName/versionCode
+// 和两端“关于”里显示的版本都从它派生（这里是生成共享 Kotlin 常量的那一步）。
+val appVersionFile = rootProject.file("VERSION")
+val generatedVersionDir = layout.buildDirectory.dir("generated/trellisVersion/kotlin")
+val generateTrellisVersion by tasks.registering {
+    inputs.file(appVersionFile)
+    outputs.dir(generatedVersionDir)
+    doLast {
+        val version = appVersionFile.readText(Charsets.UTF_8).trim()
+        check(Regex("""\d+\.\d+\.\d+""").matches(version)) {
+            "根目录 VERSION 必须是 主.次.修订 格式，当前为：$version"
+        }
+        val file = generatedVersionDir.get().file("dev/trellis/app/desktop/TrellisVersion.kt").asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            "package dev.trellis.app.desktop\n\n" +
+                "/** 由仓库根目录 VERSION 生成；不要手改。 */\n" +
+                "internal const val TRELLIS_APP_VERSION: String = \"$version\"\n",
+            Charsets.UTF_8,
+        )
+    }
+}
+
 /**
  * 桌面与手机**共用的那一整套界面与运行时**。
  *
@@ -26,6 +49,7 @@ kotlin {
     sourceSets {
         val jvmAndAndroidMain by creating {
             dependsOn(commonMain.get())
+            kotlin.srcDir(generateTrellisVersion)
         }
         jvmMain.get().dependsOn(jvmAndAndroidMain)
         androidMain.get().dependsOn(jvmAndAndroidMain)

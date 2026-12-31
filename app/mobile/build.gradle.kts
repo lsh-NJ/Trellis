@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -7,17 +8,42 @@ plugins {
     alias(libs.plugins.composeMultiplatform)
 }
 
+/** 版本号唯一来源：仓库根目录 VERSION。 */
+val appVersion: String = rootProject.file("VERSION").readText(Charsets.UTF_8).trim()
+
 /**
- * 发布签名的密钥参数。
+ * Android versionCode 由版本号自动派生：主 * 10000 + 次 * 100 + 修订。
+ * 发版只改根目录 VERSION，不再单独维护 versionCode（1.1.0 → 10100）。
+ */
+fun androidVersionCode(version: String): Int {
+    val parts = version.removePrefix("v").substringBefore('-').split('.')
+        .map { it.toIntOrNull() ?: -1 }
+    require(parts.size == 3 && parts.all { it >= 0 }) { "VERSION 必须是 主.次.修订 格式，当前为：$version" }
+    return parts[0] * 10000 + parts[1] * 100 + parts[2]
+}
+
+/**
+ * 发布签名的密钥参数：从根目录 keystore.properties 读取
+ * （storeFile / storePassword / keyAlias / keyPassword）。
  *
- * 文件不存在时不报错，见下面 `signingConfig` 的退化逻辑 —— `assembleRelease`
- * 在任何机器上都应该能跑出**可安装**的包，而不是因为缺一个本地文件直接失败。
+ * 密钥文件和口令都在 .gitignore 里，不进仓库；没有配置时 debug 仍可构建，
+ * 但 release 不会再偷偷退回 debug 签名。
  */
 val keystoreProps = Properties().apply {
     val file = rootProject.file("keystore.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
-val hasReleaseKey = keystoreProps.getProperty("storeFile") != null
+val releaseStoreFile: File? = keystoreProps.getProperty("storeFile")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
+val hasReleaseKey = releaseStoreFile != null && releaseStoreFile.isFile &&
+    listOf("storePassword", "keyAlias", "keyPassword").all { !keystoreProps.getProperty(it).isNullOrBlank() }
+if (keystoreProps.isNotEmpty() && !hasReleaseKey) {
+    throw GradleException(
+        "Android 发布签名配置不完整：检查根目录 keystore.properties " +
+            "是否包含 storeFile/storePassword/keyAlias/keyPassword，且 storeFile 指向的密钥文件存在。",
+    )
+}
 
 /**
  * 手机端应用（安卓壳）。
@@ -33,22 +59,18 @@ android {
         applicationId = "dev.trellis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = androidVersionCode(appVersion)
+        versionName = appVersion
     }
 
     /**
-     * 发布签名。
-     *
-     * 密钥在仓库里（`app/mobile/trellis-release.jks`），密码在根目录的
-     * `keystore.properties` —— 这是**演示用**密钥，目的很实际：任何人 clone 下来
-     * 都能直接 `assembleRelease` 出可安装、可覆盖升级的包。
-     * 真要上架请换成自己的密钥，并把 `keystore.properties` 移出版本控制。
+     * 发布签名：密钥文件与口令只留在本机（keystore.properties 已被 git 忽略）。
+     * 必须长期保存同一把密钥；换密钥后旧版本无法覆盖升级，只能卸载重装。
      */
     signingConfigs {
         create("release") {
             if (hasReleaseKey) {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                storeFile = checkNotNull(releaseStoreFile)
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
@@ -69,12 +91,10 @@ android {
              * 真要压缩，先给插件 API 面写完整的 keep 规则，再开 R8。
              */
             isMinifyEnabled = false
-            signingConfig = if (hasReleaseKey) {
-                signingConfigs.getByName("release")
-            } else {
-                // 没有密钥就退回 debug 签名：能装、能覆盖升级，只是不能被商店接受。
-                signingConfigs.getByName("debug")
+            if (hasReleaseKey) {
+                signingConfig = signingConfigs.getByName("release")
             }
+            // 没有发布密钥时不签名 release 包，避免把 debug 签名的包装成正式包。
         }
         debug {
             // debug 包也加上 applicationIdSuffix 之外的区分：这里不加后缀，

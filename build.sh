@@ -9,7 +9,7 @@
 #   ./build.sh desktop --test           全量测试 + 架构断言 verifyKernelPurity
 #   ./build.sh mobile                   出 debug APK（:app:mobile:assembleDebug）
 #   ./build.sh mobile install           出 debug APK 并用 adb 安装到已连接的手机
-#   ./build.sh mobile release           出 release APK（演示密钥签名）
+#   ./build.sh mobile release           出 release APK（用 keystore.properties 的发布密钥签名）
 #   ./build.sh mobile preview           电脑上开 390×844 窗口预览手机界面，可以真的点
 #   ./build.sh mobile preview --seed    先灌一份演示数据再开窗
 #   ./build.sh mobile --shots           不开窗，把各页面渲染成 PNG 到 build/preview
@@ -41,7 +41,7 @@ usage() {
 
   ./build.sh mobile                   出 debug APK，打印路径
   ./build.sh mobile install           出 debug APK 并 adb install -r 到已连接手机
-  ./build.sh mobile release           出 release APK（演示密钥签名）
+  ./build.sh mobile release           出 release APK（用 keystore.properties 的发布密钥签名）
   ./build.sh mobile preview           电脑上开窗预览手机界面（390×844）
   ./build.sh mobile preview --seed    先灌演示数据再开窗
   ./build.sh mobile --shots           不开窗，渲染 PNG 到 build/preview
@@ -489,6 +489,11 @@ MSG
                 echo "已安装到手机。"
                 ;;
             release)
+                if [ ! -f "$ROOT/keystore.properties" ]; then
+                    echo "缺少 keystore.properties：release 必须用发布密钥签名。" >&2
+                    echo "请先生成 Android 发布密钥并配置根目录 keystore.properties（步骤见 docs/mobile.md）。" >&2
+                    exit 1
+                fi
                 "$ROOT/gradlew" :app:mobile:assembleRelease --console=plain
                 status=$?
                 if [ "$status" -ne 0 ]; then
@@ -502,8 +507,8 @@ MSG
                 fi
                 echo
                 echo "APK: $APK  ($(du -h "$APK" | cut -f1))"
-                echo "release 用仓库里的演示密钥签名（见 app/mobile/build.gradle.kts 注释）；"
-                echo "真上架请换成自己的密钥，并把 keystore.properties 移出版本控制。"
+                echo "release 使用 keystore.properties 指定的发布密钥签名（密钥与口令不入库）。"
+                echo "升级安装必须使用同一把密钥：请备份密钥文件与口令。"
                 ;;
             preview)
                 if [ "$SHOTS" = 1 ]; then

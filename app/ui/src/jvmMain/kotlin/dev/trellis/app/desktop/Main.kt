@@ -81,14 +81,6 @@ private class RuntimeHolder {
     var quitConfirmOpen by mutableStateOf(false)
 }
 
-/**
- * 应用版本。
- *
- * 和 `app/desktop/build.gradle.kts` 的 `packageVersion` 保持一致——真正的版本号在打包配置里，
- * 这里只是「关于」对话框显示用的一份副本；改版本时两处一起改。
- */
-private const val TRELLIS_APP_VERSION = "1.0.0"
-
 /** 当前是不是 macOS：决定「Cmd」用 Meta 还是 Ctrl，以及菜单是不是系统级菜单栏。 */
 private fun isMacOs(): Boolean =
     System.getProperty("os.name").orEmpty().lowercase().contains("mac")

@@ -41,6 +41,7 @@ import dev.trellis.app.desktop.HostPlatform
 import dev.trellis.app.desktop.LlmSaveResult
 import dev.trellis.app.desktop.ModelImportDialog
 import dev.trellis.app.desktop.StewardRuntime
+import dev.trellis.app.desktop.TRELLIS_APP_VERSION
 import dev.trellis.app.desktop.WipeResult
 import dev.trellis.app.desktop.WipeScope
 import dev.trellis.app.desktop.TAB_CHAT
@@ -421,7 +422,7 @@ private fun AboutCard(runtime: AppRuntime) {
     CardBox {
         SectionLabel("关于")
         Spacer(Modifier.height(Gap.s))
-        InfoRow("版本", "1.0.0")
+        InfoRow("版本", TRELLIS_APP_VERSION)
         DividerLine()
         InfoRow("数据目录", runtime.home.absolutePath)
         DividerLine()

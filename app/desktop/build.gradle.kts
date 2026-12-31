@@ -62,7 +62,8 @@ compose.desktop {
                 targetFormats(TargetFormat.AppImage)
             }
             packageName = "Trellis"
-            packageVersion = "1.0.0"
+            // 唯一来源：仓库根目录 VERSION；不要在这里再写死版本号。
+            packageVersion = rootProject.file("VERSION").readText(Charsets.UTF_8).trim()
             description = "计划设定与追踪"
             vendor = "Trellis"
 

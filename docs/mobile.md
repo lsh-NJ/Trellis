@@ -79,7 +79,7 @@
 ```bash
 ./build.sh mobile                   # 出 debug APK
 ./build.sh mobile install           # 连上手机后 adb 安装
-./build.sh mobile release           # release APK（演示密钥签名）
+./build.sh mobile release           # release APK（使用 keystore.properties 中的发布密钥签名）
 ./build.sh mobile preview           # 电脑上开 390×844 窗口，能真的点
 ./build.sh mobile preview --seed    # 先灌演示数据（空界面看不出排版问题）
 ./build.sh mobile --shots           # 不出窗，渲染 9 页 × 手机/平板 PNG 到 build/preview
@@ -91,6 +91,34 @@ Windows 原生 PowerShell/cmd 没有 bash 时，直接用 Gradle wrapper：
 release `.\gradlew.bat :app:mobile:assembleRelease`），或在 Git Bash / WSL 里跑 `./build.sh mobile`。
 
 `build.sh` 自动找 JDK 17 和 Android SDK（`ANDROID_HOME` / `ANDROID_SDK_ROOT` → 仓库根 `local.properties` 的 `sdk.dir` → `~/Library/Android/sdk`），并导出 `ANDROID_HOME` 给 Gradle 和 adb；`mobile install` 连多台设备时用 `ANDROID_SERIAL=<序列号>` 指定。
+
+### Android 发布签名
+
+release 构建读取仓库根目录的 `keystore.properties`（`storeFile` / `storePassword` / `keyAlias` / `keyPassword`）；密钥文件与 `keystore.properties` 都已被 `.gitignore` 排除，只留在本机，**不要提交**。没有配置时 debug 构建照常可用，release 不会偷偷退回 debug 签名、也不会签名。
+
+首次发版前生成一把长期使用的密钥（有效期 10000 天，RSA 4096，PKCS12）：
+
+```bash
+keytool -genkeypair -v -keystore app/mobile/trellis-release.jks -storetype PKCS12 \
+  -alias trellis -keyalg RSA -keysize 4096 -validity 10000
+```
+
+然后在根目录写 `keystore.properties`：
+
+```properties
+storeFile=app/mobile/trellis-release.jks
+storePassword=<生成时设置的口令>
+keyAlias=trellis
+keyPassword=<同上>
+```
+
+验证密钥：
+
+```bash
+keytool -list -v -keystore app/mobile/trellis-release.jks -alias trellis
+```
+
+升级安装必须使用**同一把密钥**且 `versionCode` 递增（由根目录 `VERSION` 自动派生）。请把 `.jks` 文件和口令备份到安全的地方；丢失后已安装用户只能卸载重装。用 `./build.sh mobile release` 构建后，可用 Android SDK 的 `apksigner verify --print-certs <apk>` 核对证书指纹。
 
 预览器环境变量：`TRELLIS_SEED=1`、`TRELLIS_SHOT_DIR=…`、`TRELLIS_PREVIEW_HOME=…`（默认
 `build/preview-home`，**不碰 `~/.trellis`**）、`TRELLIS_APPEARANCE=dark`。
@@ -158,9 +186,9 @@ release `.\gradlew.bat :app:mobile:assembleRelease`），或在 Git Bash / WSL �
 5. **真机验收没做过**：`adb install`、通知权限（API 33+ `POST_NOTIFICATIONS`）、点通知跳指定页签、
    SAF 选 zip 装插件、暗色模式，目前都只在预览器里验过。
 6. **iOS 没有 target**：`HostPlatform` 已经是 expect/actual，扩 iOS 时按同一处补。
-7. **release 用的是仓库内的演示密钥**：`app/mobile/trellis-release.jks` 与根目录
-   `keystore.properties`（明文口令）。`.gitignore` 已经排除两者，但上架前必须换成自己的密钥，
-   并把口令移出版本控制 —— 任何人拿到仓库都能出可安装的 release 包。
+7. **release 签名用本地密钥**：根目录 `keystore.properties` 指向
+   `app/mobile/trellis-release.jks`（两者都被 `.gitignore` 排除，只留在本机）。
+   生成与配置步骤见 §4「Android 发布签名」；没有配置时 release 不会回退 debug 签名。
 8. **Android 侧协议/SQL 仍缺真机回归**：LLM 请求体、调研 POST、活动库 `INSERT OR IGNORE + UPDATE`
    沿用 minSdk 26 兼容的 SQLite 语法并在 SDK 35 上通过构建，尚需 Android 真机回归；
    `HttpLlmClient` 协议目前由 `:ai:jvmTest` 的共享 `LlmProtocolTest` 间接覆盖。
