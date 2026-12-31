@@ -21,7 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import dev.trellis.app.desktop.AppRuntime
-import dev.trellis.app.desktop.TrellisSegmented
+import dev.trellis.app.mobile.TracklessSegmented
 import dev.trellis.domain.checkin.CheckInCard
 import dev.trellis.domain.checkin.CheckInCommand
 import kotlinx.coroutines.launch
@@ -55,8 +55,8 @@ internal fun PhonePlanWorkspace(
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            TrellisSegmented(listOf("学习计划", "打卡"), if (model.visible) 1 else 0,
-                { model.visible = it == 1; leaveLibrary() }, minTargetHeight = 48.dp)
+            TracklessSegmented(listOf("学习计划", "打卡"), if (model.visible) 1 else 0,
+                { model.visible = it == 1; leaveLibrary() })
             Spacer(Modifier.weight(1f))
             if (model.visible) {
                 TextButton({ if (library) leaveLibrary() else library = true }) {

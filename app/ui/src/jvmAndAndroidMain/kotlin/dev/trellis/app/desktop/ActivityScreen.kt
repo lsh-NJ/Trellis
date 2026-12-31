@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import dev.trellis.app.mobile.Forest
 import dev.trellis.app.mobile.LocalForest
+import dev.trellis.app.mobile.TracklessSegmented
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -13,13 +14,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -67,6 +69,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.trellis.activity.AppSlice
@@ -447,59 +450,80 @@ internal fun ActivityHeader(
             )
         }
 
-        val compactRange = onBack != null && mode == ActivityMode.Range
-        Spacer(Modifier.height(if (compactRange) 6.dp else 12.dp))
-
         val modes = listOf(ActivityMode.Day, ActivityMode.Week, ActivityMode.Range)
-        val switcher: @Composable (Modifier) -> Unit = { layout ->
-            ChromeSegmented(
-                segments = listOf("日", "周", "范围"),
-                selectedIndex = modes.indexOf(mode),
-                onSelect = { onMode(modes[it]) },
-                modifier = layout,
-                minTargetHeight = if (onBack != null) 48.dp else MinHitTarget,
-            )
-        }
-        if (compactRange) {
-            PhoneRangeControls(today, rangeStart, rangeEnd, switcher, onPickStart, onPickEnd, onQuickRange)
-        } else {
-            if (mode in modes) switcher(if (onBack != null) Modifier.fillMaxWidth() else Modifier)
-            else ChromeTextLink("返回活动", onClick = { onMode(ActivityMode.Day) })
-            Spacer(Modifier.height(12.dp))
-        }
+        val onPhone = onBack != null
+        Spacer(Modifier.height(if (onPhone && mode == ActivityMode.Range) 6.dp else 12.dp))
 
-        if (mode == ActivityMode.Day || mode == ActivityMode.Task) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActivityDateArrow(previous = true, description = "前一天") { onDay(selectedDay.minusDays(1)) }
-                Text(
-                    dayLabel(selectedDay, today),
-                    style = MaterialTheme.typography.titleMedium,
+        if (onPhone) {
+            // 手机：日 / 周 / 范围共用同一处 TracklessSegmented 调用。切换周期只换
+            // 它旁边的日期控件，胶囊仍在组合的同一位置（过渡不重建）。
+            if (mode in modes) {
+                PhoneActivityPeriodRow(
+                    mode = mode,
+                    onMode = onMode,
+                    selectedDay = selectedDay,
+                    today = today,
+                    onDay = onDay,
+                    rangeStart = rangeStart,
+                    rangeEnd = rangeEnd,
+                    onPickStart = onPickStart,
+                    onPickEnd = onPickEnd,
+                    onQuickRange = onQuickRange,
                 )
-                ActivityDateArrow(previous = false, description = "后一天") { onDay(selectedDay.plusDays(1)) }
-                // F-35：日期标签本身就以「今天」开头，按钮改成「回到今天」，不再两个「今天」并排。
-                ChromeTextLink(
-                    label = "回到今天",
-                    onClick = { onDay(today) },
-                    enabled = selectedDay != today,
+            } else {
+                ChromeTextLink("返回活动", onClick = { onMode(ActivityMode.Day) })
+                if (mode == ActivityMode.Task) {
+                    Spacer(Modifier.height(12.dp))
+                    PhoneActivityDayNav(selectedDay, today, onDay)
+                }
+            }
+        } else {
+            if (mode in modes) {
+                ChromeSegmented(
+                    segments = listOf("日", "周", "范围"),
+                    selectedIndex = modes.indexOf(mode),
+                    onSelect = { onMode(modes[it]) },
+                    modifier = Modifier,
+                    minTargetHeight = MinHitTarget,
                 )
+            } else {
+                ChromeTextLink("返回活动", onClick = { onMode(ActivityMode.Day) })
             }
-        } else if (mode == ActivityMode.Week) {
-            val monday = selectedDay.minusDays((selectedDay.dayOfWeek.value - 1).toLong())
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActivityDateArrow(previous = true, description = "上一周") { onDay(selectedDay.minusWeeks(1)) }
-                Text(dayShortLabel(monday) + " – " + dayShortLabel(monday.plusDays(6)), style = tokens.type.title)
-                ActivityDateArrow(previous = false, description = "下一周") { onDay(selectedDay.plusWeeks(1)) }
-                ChromeTextLink("回到本周", onClick = { onDay(today) }, enabled = today !in monday..monday.plusDays(6))
-            }
-        } else if (mode == ActivityMode.Range && !compactRange) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChromeButton(label = dayShortLabel(rangeStart), onClick = onPickStart, filled = false)
-                Text("到", style = tokens.type.caption)
-                ChromeButton(label = dayShortLabel(rangeEnd), onClick = onPickEnd, filled = false)
-                Spacer(Modifier.width(4.dp))
-                ChromeButton(label = "7 天", onClick = { onQuickRange(6) }, filled = false)
-                ChromeButton(label = "30 天", onClick = { onQuickRange(29) }, filled = false)
-                ChromeButton(label = "90 天", onClick = { onQuickRange(89) }, filled = false)
+            Spacer(Modifier.height(12.dp))
+
+            if (mode == ActivityMode.Day || mode == ActivityMode.Task) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActivityDateArrow(previous = true, description = "前一天") { onDay(selectedDay.minusDays(1)) }
+                    Text(
+                        dayLabel(selectedDay, today),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    ActivityDateArrow(previous = false, description = "后一天") { onDay(selectedDay.plusDays(1)) }
+                    // F-35：日期标签本身就以「今天」开头，按钮改成「回到今天」，不再两个「今天」并排。
+                    ChromeTextLink(
+                        label = "回到今天",
+                        onClick = { onDay(today) },
+                        enabled = selectedDay != today,
+                    )
+                }
+            } else if (mode == ActivityMode.Week) {
+                val monday = selectedDay.minusDays((selectedDay.dayOfWeek.value - 1).toLong())
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActivityDateArrow(previous = true, description = "上一周") { onDay(selectedDay.minusWeeks(1)) }
+                    Text(dayShortLabel(monday) + " – " + dayShortLabel(monday.plusDays(6)), style = tokens.type.title)
+                    ActivityDateArrow(previous = false, description = "下一周") { onDay(selectedDay.plusWeeks(1)) }
+                    ChromeTextLink("回到本周", onClick = { onDay(today) }, enabled = today !in monday..monday.plusDays(6))
+                }
+            } else if (mode == ActivityMode.Range) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChromeButton(label = dayShortLabel(rangeStart), onClick = onPickStart, filled = false)
+                    Text("到", style = tokens.type.caption)
+                    ChromeButton(label = dayShortLabel(rangeEnd), onClick = onPickEnd, filled = false)
+                    Spacer(Modifier.width(4.dp))
+                    ChromeButton(label = "7 天", onClick = { onQuickRange(6) }, filled = false)
+                    ChromeButton(label = "30 天", onClick = { onQuickRange(29) }, filled = false)
+                    ChromeButton(label = "90 天", onClick = { onQuickRange(89) }, filled = false)
+                }
             }
         }
 
@@ -514,47 +538,145 @@ internal fun ActivityHeader(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 手机活动页的周期切换行：日 / 周 / 范围共用同一处 [TracklessSegmented] 调用，
+ * 所以切周期时胶囊的过渡状态不会被重建。旁边的日期控件随周期换：
+ * 日 → 前后一天，周 → 前后一周，范围 → 日期范围入口。
+ * [FlowRow] 在窄屏或大字号时把日期控件折到下一行。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PhoneRangeControls(
+private fun PhoneActivityPeriodRow(
+    mode: ActivityMode,
+    onMode: (ActivityMode) -> Unit,
+    selectedDay: LocalDate,
     today: LocalDate,
-    start: LocalDate,
-    end: LocalDate,
-    switcher: @Composable (Modifier) -> Unit,
+    onDay: (LocalDate) -> Unit,
+    rangeStart: LocalDate,
+    rangeEnd: LocalDate,
     onPickStart: () -> Unit,
     onPickEnd: () -> Unit,
     onQuickRange: (Long) -> Unit,
+) {
+    val modes = listOf(ActivityMode.Day, ActivityMode.Week, ActivityMode.Range)
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TracklessSegmented(
+            items = listOf("日", "周", "范围"),
+            selected = modes.indexOf(mode),
+            onSelect = { onMode(modes[it]) },
+            modifier = Modifier.align(Alignment.CenterVertically),
+        )
+        when (mode) {
+            ActivityMode.Day -> PhoneActivityDayNav(
+                selectedDay, today, onDay, Modifier.align(Alignment.CenterVertically),
+            )
+            ActivityMode.Week -> PhoneActivityWeekNav(
+                selectedDay, today, onDay, Modifier.align(Alignment.CenterVertically),
+            )
+            ActivityMode.Range -> PhoneRangeEntry(
+                today, rangeStart, rangeEnd, onPickStart, onPickEnd, onQuickRange,
+                Modifier.align(Alignment.CenterVertically),
+            )
+            else -> Unit
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PhoneActivityDayNav(
+    selectedDay: LocalDate,
+    today: LocalDate,
+    onDay: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // 用 FlowRow 而不是 Row：360dp、大字号下日期标签与链接放不进一行时，
+    // 整枚链接换到下一行，不会把「回到今天」挤成竖排单字。
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ActivityDateArrow(previous = true, description = "前一天", minHeight = 48.dp) { onDay(selectedDay.minusDays(1)) }
+        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+            Text(
+                dayLabel(selectedDay, today),
+                style = MaterialTheme.typography.titleMedium,
+            )
+        }
+        ActivityDateArrow(previous = false, description = "后一天", minHeight = 48.dp) { onDay(selectedDay.plusDays(1)) }
+        // F-35：日期标签本身就以「今天」开头，按钮改成「回到今天」，不再两个「今天」并排。
+        ChromeTextLink(
+            label = "回到今天",
+            onClick = { onDay(today) },
+            enabled = selectedDay != today,
+            modifier = Modifier.heightIn(min = 48.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PhoneActivityWeekNav(
+    selectedDay: LocalDate,
+    today: LocalDate,
+    onDay: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalTrellisTokens.current
+    val monday = selectedDay.minusDays((selectedDay.dayOfWeek.value - 1).toLong())
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ActivityDateArrow(previous = true, description = "上一周", minHeight = 48.dp) { onDay(selectedDay.minusWeeks(1)) }
+        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+            Text(dayShortLabel(monday) + " – " + dayShortLabel(monday.plusDays(6)), style = tokens.type.title)
+        }
+        ActivityDateArrow(previous = false, description = "下一周", minHeight = 48.dp) { onDay(selectedDay.plusWeeks(1)) }
+        ChromeTextLink(
+            "回到本周",
+            onClick = { onDay(today) },
+            enabled = today !in monday..monday.plusDays(6),
+            modifier = Modifier.heightIn(min = 48.dp),
+        )
+    }
+}
+
+/**
+ * 手机范围视图的日期入口：和周期胶囊同一行，点开底部面板选快捷范围与起止日期。
+ * 快捷范围和起止日期都放在面板里，不再在页头摊开一行按钮。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PhoneRangeEntry(
+    today: LocalDate,
+    start: LocalDate,
+    end: LocalDate,
+    onPickStart: () -> Unit,
+    onPickEnd: () -> Unit,
+    onQuickRange: (Long) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val tokens = LocalTrellisTokens.current
     var expanded by remember { mutableStateOf(false) }
     val days = end.toEpochDay() - start.toEpochDay() + 1
     val period = if (end == today) "近 $days 天" else "共 $days 天"
-    val trigger: @Composable (Modifier) -> Unit = { modifier ->
-        Column(
-            modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(tokens.radius.card))
-                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "选择日期范围") {
-                    expanded = true
-                }.padding(horizontal = tokens.space.xs),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text("$period  ▾", style = tokens.type.control, color = tokens.colors.accent)
-            Text(dayShortLabel(start) + " – " + dayShortLabel(end), style = tokens.type.meta, color = tokens.colors.ink2)
-        }
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        if (maxWidth >= 280.dp * scale) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                switcher(Modifier.weight(1.3f))
-                trigger(Modifier.weight(1f))
-            }
-        } else {
-            Column {
-                switcher(Modifier.fillMaxWidth())
-                trigger(Modifier.fillMaxWidth())
-            }
-        }
+    Column(
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(tokens.radius.card))
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "选择日期范围") {
+                expanded = true
+            }.padding(horizontal = tokens.space.xs),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("$period  ▾", style = tokens.type.control, color = tokens.colors.accent)
+        Text(dayShortLabel(start) + " – " + dayShortLabel(end), style = tokens.type.meta, color = tokens.colors.ink2)
     }
     if (expanded) {
         ModalBottomSheet(
@@ -589,12 +711,13 @@ private fun PhoneRangeControls(
 }
 
 @Composable
-private fun ActivityDateArrow(previous: Boolean, description: String, onClick: () -> Unit) {
+private fun ActivityDateArrow(previous: Boolean, description: String, minHeight: Dp = ControlHeight, onClick: () -> Unit) {
     ChromeButton(
         label = if (previous) "←" else "→",
         onClick = onClick,
         filled = false,
         accessibilityLabel = description,
+        minHeight = minHeight,
     )
 }
 

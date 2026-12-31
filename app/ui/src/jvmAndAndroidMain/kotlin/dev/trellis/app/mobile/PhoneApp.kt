@@ -680,9 +680,12 @@ private fun TimerBar(runtime: AppRuntime, openFromNotification: Boolean, onNotif
                         }
                     }
                 } else if (!runtime.timerStarted) {
-                    Segmented(listOf("倒计时", "正计时"), if (runtime.timerMode == FocusMode.Countdown) 0 else 1, {
-                        runtime.chooseTimerMode(if (it == 0) FocusMode.Countdown else FocusMode.Stopwatch)
-                    })
+                    // 无轨道胶囊组按内容收宽；计时模式在弹层里居中。
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Segmented(listOf("倒计时", "正计时"), if (runtime.timerMode == FocusMode.Countdown) 0 else 1, {
+                            runtime.chooseTimerMode(if (it == 0) FocusMode.Countdown else FocusMode.Stopwatch)
+                        })
+                    }
                     if (runtime.timerMode == FocusMode.Countdown) {
                         Spacer(Modifier.height(Gap.s))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

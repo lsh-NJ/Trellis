@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.sp
 import dev.trellis.app.desktop.ChromeButton
 import dev.trellis.app.desktop.LocalTrellisTokens
 import dev.trellis.app.desktop.TrellisCardGroup
-import dev.trellis.app.desktop.TrellisSegmented
 
 /**
  * 手机端的零件库。
@@ -225,10 +224,10 @@ fun Pill(text: String, tone: Tone = Tone.Neutral) {
     }
 }
 
-/** 共用滑动胶囊，手机段位保留 48dp 触控高度。 */
+/** 手机无轨道滑动胶囊。组按内容收宽、触控区 48dp；调用方负责对齐。 */
 @Composable
 fun Segmented(items: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    TrellisSegmented(items, selected, onSelect, modifier.fillMaxWidth(), minTargetHeight = Touch)
+    TracklessSegmented(items, selected, onSelect, modifier)
 }
 
 /**
