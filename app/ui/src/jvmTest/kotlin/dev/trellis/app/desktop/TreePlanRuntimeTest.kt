@@ -224,4 +224,96 @@ class TreePlanRuntimeTest {
             runtime.shutdown()
         }
     }
+
+    @Test
+    fun deletesActionAndLeafThemeAndClearsSelection() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = assertNotNull(runtime.createTreePlan("删除叶子"))
+            val themeId = assertNotNull(runtime.createTreeTheme(planId, null, "主题"))
+            val actionId = assertNotNull(runtime.createTreeAction(planId, themeId, "行动"))
+            val keepAction = assertNotNull(runtime.createTreeAction(planId, themeId, "保留的行动"))
+
+            runtime.treePlanSelection = planId to PlanNodeRef(PlanNodeKind.ACTION, actionId.value)
+            assertTrue(runtime.deleteTreeAction(actionId))
+            assertNull(runtime.treePlanSelection)
+            assertTrue(runtime.treePlanMessage?.contains("已删除行动") == true)
+            assertEquals(listOf(keepAction), runtime.treePlanSnapshot?.actions?.map { it.id })
+
+            // 叶子主题（没有子主题/行动）可以直接删，不用级联。
+            val leaf = assertNotNull(runtime.createTreeTheme(planId, null, "叶子主题"))
+            runtime.treePlanSelection = planId to PlanNodeRef(PlanNodeKind.THEME, leaf.value)
+            assertTrue(runtime.deleteTreeTheme(leaf))
+            assertNull(runtime.treePlanSelection)
+            assertTrue(runtime.treePlanMessage?.contains("已删除主题") == true)
+            assertTrue(runtime.treePlanSnapshot?.themes?.none { it.id == leaf } == true)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun deletingThemeRequiresCascadeAndCascadesSubtree() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = assertNotNull(runtime.createTreePlan("级联"))
+            val themeId = assertNotNull(runtime.createTreeTheme(planId, null, "父主题"))
+            val childId = assertNotNull(runtime.createTreeTheme(planId, themeId, "子主题"))
+            val actionId = assertNotNull(runtime.createTreeAction(planId, childId, "行动"))
+            val milestoneId = assertNotNull(runtime.createTreeMilestone(planId, "绑定行动的里程碑"))
+            runtime.treePlanSnapshot?.let {
+                runtime.treePlanService.addWorkLog(planId, PlanNodeRef(PlanNodeKind.ACTION, actionId.value), 15, TreeWorkSource.MANUAL, "绑定行动")
+            }
+            runtime.treePlanSelection = planId to PlanNodeRef(PlanNodeKind.THEME, themeId.value)
+
+            assertFalse(runtime.deleteTreeTheme(themeId, cascade = false))
+            assertTrue(runtime.treePlanMessage?.contains("主题里还有内容") == true)
+            assertEquals(2, runtime.treePlanSnapshot?.themes?.size)
+            assertEquals(1, runtime.treePlanSnapshot?.actions?.size)
+
+            assertTrue(runtime.deleteTreeTheme(themeId, cascade = true))
+            assertNull(runtime.treePlanSelection)
+            assertTrue(runtime.treePlanSnapshot?.themes.orEmpty().isEmpty())
+            assertTrue(runtime.treePlanSnapshot?.actions.orEmpty().isEmpty())
+            // 指向被删节点的里程碑和工作记录保留，但解除关联。
+            assertEquals(milestoneId, runtime.treePlanSnapshot?.milestones?.single()?.id)
+            assertNull(runtime.treePlanSnapshot?.milestones?.single()?.node)
+            assertTrue(runtime.treePlanSnapshot?.workLogs?.single()?.node == null)
+        } finally {
+            runtime.shutdown()
+        }
+    }
+
+    @Test
+    fun deleteRejectsTargetsWithActiveTimer() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = assertNotNull(runtime.createTreePlan("计时保护"))
+            val themeId = assertNotNull(runtime.createTreeTheme(planId, null, "主题"))
+            val actionId = assertNotNull(runtime.createTreeAction(planId, themeId, "行动"))
+
+            runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.ACTION, actionId.value), "行动")
+            assertFalse(runtime.deleteTreeAction(actionId))
+            assertTrue(runtime.treePlanMessage?.contains("正在计时") == true)
+            assertTrue(runtime.treePlanSnapshot?.actions?.any { it.id == actionId } == true)
+            runtime.closeTimer()
+
+            runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.THEME, themeId.value), "主题")
+            assertFalse(runtime.deleteTreeTheme(themeId))
+            assertTrue(runtime.treePlanMessage?.contains("正在计时") == true)
+            assertTrue(runtime.treePlanSnapshot?.themes?.any { it.id == themeId } == true)
+            runtime.closeTimer()
+
+            runtime.openTreeActionTimer(planId, PlanNodeRef(PlanNodeKind.PLAN, planId.value), "计时保护")
+            assertFalse(runtime.deleteTreePlan(planId))
+            assertTrue(runtime.treePlanMessage?.contains("正在计时") == true)
+            assertTrue(runtime.treePlanSnapshot!= null)
+            runtime.closeTimer()
+
+            assertTrue(runtime.deleteTreePlan(planId))
+            assertNull(runtime.treePlanSnapshot)
+        } finally {
+            runtime.shutdown()
+        }
+    }
 }

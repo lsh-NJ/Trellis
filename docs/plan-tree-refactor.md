@@ -241,3 +241,13 @@
   - 节奏规则（每周 N 天 / 休息日）、跨计划「今天投入了几份计划」、管家读取节奏调整建议，都从同一份日志集合推导。
 - 文件：派生 app/ui/.../TreePlanStats.kt；页面 app/ui/.../TreePlanPage.kt（TreeRhythmCard）；数据仍是 features/plan-tree 的 plan_work_log，无新表。
 - 测试：TreePlanStatsTest.presenceComesFromWorkLogsOnly / streakKeepsYesterdayGraceAndResetsAfterGap；截图 design/refactor/plan-rhythm.png、plan-rhythm-done.png。
+
+### 8.11 删除计划 / 主题 / 行动（2026-12-30）
+
+- 页面入口：计划页头新增「删除计划」；主题/行动选中后出现「删除」（桌面），手机端在节点 `⋯` 菜单里也有「删除」。所有删除都走二次确认并说明影响范围。
+- 删除主题：叶子主题直接删；主题里有子主题或行动时，确认流程按整棵级联删除（`cascade=true`），确认框写明子主题与行动数量。
+- 删除行动/主题后，指向它们的里程碑与工作记录保留但解除关联；删除计划连同主题、行动、里程碑、工作记录和计划文档一起清掉。
+- 计时保护：正在计时的计划、主题（含子项）或行动拒绝删除，提示先结束或取消计时；删除当前选中的节点会一并清掉选中引用。
+- 运行时：新增 `AppRuntime.deleteTreeTheme` / `deleteTreeAction`，`deleteTreePlan` 补计时保护。
+- AI 工具：新增 `delete_tree_plan` / `delete_tree_theme` / `delete_tree_action`，沿用写操作 `confirmed=true` 闸门。
+- 测试：TreePlanRuntimeTest 增补叶子/级联/计时保护，TreePlanRenderTest 覆盖手机菜单删除确认，TreePlanToolsTest 覆盖删除工具与确认闸门。

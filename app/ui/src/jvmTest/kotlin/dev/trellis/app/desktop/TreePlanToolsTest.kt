@@ -114,4 +114,57 @@ class TreePlanToolsTest {
             runtime.shutdown()
         }
     }
+
+    @Test
+    fun deletesPlanThemeAndActionWithConfirmation() = runTest {
+        val runtime = AppRuntime.create(tempHome(), planTreeEnabled = true)
+        try {
+            val planId = requireNotNull(runtime.createTreePlan("删除工具"))
+            val themeId = requireNotNull(runtime.createTreeTheme(planId, null, "父主题"))
+            val childId = requireNotNull(runtime.createTreeTheme(planId, themeId, "子主题"))
+            val actionId = requireNotNull(runtime.createTreeAction(planId, childId, "行动"))
+            val tools = TreePlanTools(runtime)
+
+            val deniedAction = tools.tool(
+                "delete_tree_action",
+                buildJsonObject { put("actionId", actionId.value) },
+            )
+            assertTrue(deniedAction.isError, "未确认不能删行动")
+
+            val action = tools.tool(
+                "delete_tree_action",
+                buildJsonObject { put("actionId", actionId.value); put("confirmed", true) },
+            )
+            assertFalse(action.isError, action.content)
+            assertTrue(runtime.treePlanSnapshot?.actions.orEmpty().isEmpty())
+
+            val noCascade = tools.tool(
+                "delete_tree_theme",
+                buildJsonObject { put("themeId", themeId.value); put("confirmed", true) },
+            )
+            assertTrue(noCascade.isError, "有子主题时未开 cascade 应拒绝")
+
+            val theme = tools.tool(
+                "delete_tree_theme",
+                buildJsonObject {
+                    put("themeId", themeId.value)
+                    put("cascade", true)
+                    put("confirmed", true)
+                },
+            )
+            assertFalse(theme.isError, theme.content)
+            assertTrue(runtime.treePlanSnapshot?.themes.orEmpty().isEmpty())
+
+            val deniedPlan = tools.tool("delete_tree_plan")
+            assertTrue(deniedPlan.isError, "未确认不能删计划")
+            val plan = tools.tool(
+                "delete_tree_plan",
+                buildJsonObject { put("confirmed", true) },
+            )
+            assertFalse(plan.isError, plan.content)
+            assertTrue(runtime.treePlanAll.isEmpty())
+        } finally {
+            runtime.shutdown()
+        }
+    }
 }

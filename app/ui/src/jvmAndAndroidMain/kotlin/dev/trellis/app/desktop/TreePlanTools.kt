@@ -28,9 +28,11 @@ class TreePlanTools(private val runtime: AppRuntime) {
         "   文档用 write_tree_plan_doc 写，覆盖前必须让用户确认。",
         "3. 新建主题/行动/里程碑用 create_tree_theme / create_tree_action / create_tree_milestone；",
         "   写操作必须带 confirmed=true，且先问用户「要建吗」或用户已明确要求。",
-        "4. 不要调用旧的周排/阶段/复盘工具（plan_week / create_learning_plan / sync_plan_week / update_plan 等）。",
+        "4. 删除主题/行动用 delete_tree_theme / delete_tree_action，删除整份计划用 delete_tree_plan；",
+        "   删除不可恢复，必须先问用户确认并带 confirmed=true；主题里有子主题或行动时要说明会级联删除。",
+        "5. 不要调用旧的周排/阶段/复盘工具（plan_week / create_learning_plan / sync_plan_week / update_plan 等）。",
         "   不要承诺「计划完成」；用户想收尾时说归档，不自动完成。",
-        "5. 主题像文件夹，可以嵌套；行动是叶子。创建行动时 themeId 为空表示挂在计划根。",
+        "6. 主题像文件夹，可以嵌套；行动是叶子。创建行动时 themeId 为空表示挂在计划根。",
         "</how_to_tree_plan>",
     ).joinToString("\n")
 
@@ -40,6 +42,9 @@ class TreePlanTools(private val runtime: AppRuntime) {
         CreateTreeTheme(),
         CreateTreeAction(),
         CreateTreeMilestone(),
+        DeleteTreePlan(),
+        DeleteTreeTheme(),
+        DeleteTreeAction(),
     )
 
     private fun confirmed(arguments: JsonObject): Boolean =
@@ -48,6 +53,13 @@ class TreePlanTools(private val runtime: AppRuntime) {
 
     private fun titleOf(arguments: JsonObject): String? =
         arguments["title"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun idOf(arguments: JsonObject, name: String): String? =
+        arguments[name]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun flagOf(arguments: JsonObject, name: String): Boolean =
+        arguments[name]?.jsonPrimitive?.booleanOrNull == true ||
+            arguments[name]?.jsonPrimitive?.contentOrNull == "true"
 
     private fun resolvePlan(arguments: JsonObject): TreePlanId? {
         val raw = arguments["planId"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -171,6 +183,82 @@ class TreePlanTools(private val runtime: AppRuntime) {
                 ToolResult("已添加里程碑「" + title + "」。")
             } else {
                 ToolResult(runtime.treePlanMessage ?: "添加里程碑失败。", isError = true)
+            }
+        }
+    }
+
+    private inner class DeleteTreePlan : AgentTool {
+        override val name: String = "delete_tree_plan"
+        override val description: String =
+            "删除整份计划，连同其全部主题、行动、里程碑、工作记录和计划文档。不可恢复；写操作必须先得到用户同意并带 confirmed=true。"
+        override val parameters: String = "planId（可选，不传=当前计划）；confirmed（必须 true）。"
+
+        override suspend fun call(arguments: JsonObject): ToolResult {
+            if (!confirmed(arguments)) {
+                return ToolResult("还没得到用户确认，没有删除计划。先说明会删掉全部主题、行动和记录，确认后带 confirmed=true 再调。", isError = true)
+            }
+            val planId = resolvePlan(arguments) ?: return activePlanError()
+            val title = runtime.treePlanAll.firstOrNull { it.plan.id == planId }?.plan?.title
+            val ok = runtime.deleteTreePlan(planId)
+            return if (ok) {
+                ToolResult("已删除计划" + (title?.let { "「" + it + "」" } ?: "") + "。")
+            } else {
+                ToolResult(runtime.treePlanMessage ?: "删除计划失败。", isError = true)
+            }
+        }
+    }
+
+    private inner class DeleteTreeTheme : AgentTool {
+        override val name: String = "delete_tree_theme"
+        override val description: String =
+            "删除一个主题；cascade=true 时连同其下所有子主题和行动一起删除。不可恢复；写操作必须先得到用户同意并带 confirmed=true。"
+        override val parameters: String =
+            "themeId（必须）；planId（可选）；cascade（可选，默认 false；主题里有内容时必须 true 才能整棵删除）；confirmed（必须 true）。"
+
+        override suspend fun call(arguments: JsonObject): ToolResult {
+            if (!confirmed(arguments)) {
+                return ToolResult("还没得到用户确认，没有删除主题。先说明会删掉什么（含子主题/行动），确认后带 confirmed=true 再调。", isError = true)
+            }
+            val planId = resolvePlan(arguments) ?: return activePlanError()
+            val raw = idOf(arguments, "themeId") ?: return ToolResult("themeId 不能为空。", isError = true)
+            val snapshot = runtime.treePlanService.snapshot(planId)
+                ?: return ToolResult("计划不存在：" + planId.value, isError = true)
+            val theme = snapshot.themes.firstOrNull { it.id.value == raw }
+                ?: return ToolResult("这个计划里没有该主题：" + raw, isError = true)
+            val ok = runtime.deleteTreeTheme(
+                theme.id,
+                cascade = flagOf(arguments, "cascade"),
+                planId = planId,
+            )
+            return if (ok) {
+                ToolResult("已删除主题「" + theme.title + "」。")
+            } else {
+                ToolResult(runtime.treePlanMessage ?: "删除主题失败。", isError = true)
+            }
+        }
+    }
+
+    private inner class DeleteTreeAction : AgentTool {
+        override val name: String = "delete_tree_action"
+        override val description: String =
+            "删除一个行动（待办）。不可恢复；指向它的里程碑和工作记录会保留但解除关联。写操作必须先得到用户同意并带 confirmed=true。"
+        override val parameters: String = "actionId（必须）；planId（可选）；confirmed（必须 true）。"
+
+        override suspend fun call(arguments: JsonObject): ToolResult {
+            if (!confirmed(arguments)) {
+                return ToolResult("还没得到用户确认，没有删除行动。先问用户确认，确认后带 confirmed=true 再调。", isError = true)
+            }
+            val planId = resolvePlan(arguments) ?: return activePlanError()
+            val raw = idOf(arguments, "actionId") ?: return ToolResult("actionId 不能为空。", isError = true)
+            val snapshot = runtime.treePlanService.snapshot(planId)
+                ?: return ToolResult("计划不存在：" + planId.value, isError = true)
+            val action = snapshot.actions.firstOrNull { it.id.value == raw }
+                ?: return ToolResult("这个计划里没有该行动：" + raw, isError = true)
+            val ok = runtime.deleteTreeAction(action.id, planId = planId)
+            return if (ok) {
+                ToolResult("已删除行动「" + action.title + "」。")
+            } else {
+                ToolResult(runtime.treePlanMessage ?: "删除行动失败。", isError = true)
             }
         }
     }

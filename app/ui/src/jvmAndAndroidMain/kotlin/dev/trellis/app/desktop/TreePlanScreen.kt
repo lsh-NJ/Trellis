@@ -212,6 +212,42 @@ internal fun TreePlanMilestoneDialog(runtime: AppRuntime, planId: TreePlanId, on
     )
 }
 
+@Composable
+internal fun TreeDeleteConfirmDialog(
+    title: String,
+    message: String,
+    confirming: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = LocalTrellisTokens.current
+    AlertDialog(
+        onDismissRequest = { if (!confirming) onDismiss() },
+        containerColor = tokens.colors.surfaceRaised,
+        shape = RoundedCornerShape(tokens.radius.overlay),
+        title = { Text(title, style = tokens.type.title, color = tokens.colors.ink) },
+        text = { Text(message, style = tokens.type.meta, color = tokens.colors.ink2) },
+        confirmButton = {
+            TrellisButton(
+                label = if (confirming) "删除中…" else "确认删除",
+                onClick = onConfirm,
+                kind = TrellisButtonKind.Danger,
+                enabled = !confirming,
+                height = 32.dp,
+            )
+        },
+        dismissButton = {
+            TrellisButton(
+                label = "取消",
+                onClick = onDismiss,
+                kind = TrellisButtonKind.Ghost,
+                enabled = !confirming,
+                height = 32.dp,
+            )
+        },
+    )
+}
+
 internal fun treeWorkSourceLabel(log: TreeWorkLog): String = when (log.source) {
     TreeWorkSource.TIMER -> "计时"
     TreeWorkSource.MANUAL -> "补记"
@@ -273,8 +309,10 @@ internal fun TreeNodeMenu(
     title: String,
     onEdit: () -> Unit,
     onAdd: ((TreePlanAddKind) -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     extra: @Composable (() -> Unit) -> Unit = {},
 ) {
+    val tokens = LocalTrellisTokens.current
     var open by remember { mutableStateOf(false) }
     Box {
         TrellisButton(
@@ -289,6 +327,12 @@ internal fun TreeNodeMenu(
             if (onAdd != null) {
                 DropdownMenuItem(text = { Text("新建子主题") }, onClick = { open = false; onAdd(TreePlanAddKind.Theme) })
                 DropdownMenuItem(text = { Text("新建行动") }, onClick = { open = false; onAdd(TreePlanAddKind.Action) })
+            }
+            if (onDelete != null) {
+                DropdownMenuItem(
+                    text = { Text("删除", color = tokens.colors.danger) },
+                    onClick = { open = false; onDelete() },
+                )
             }
             extra { open = false }
         }

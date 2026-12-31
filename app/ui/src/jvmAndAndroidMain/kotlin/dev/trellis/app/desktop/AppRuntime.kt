@@ -7233,6 +7233,10 @@ class AppRuntime private constructor() {
 
     suspend fun deleteTreePlan(planId: TreePlanId): Boolean {
         val service = treePlanServiceOrNull() ?: return false
+        if (treeTimerTarget?.planId == planId) {
+            treePlanMessage = "这份计划正在计时，先结束或取消计时再删除。"
+            return false
+        }
         return try {
             service.deletePlan(planId)
             if (this::treePlanDocStore.isInitialized) runCatching { treePlanDocStore.delete(planId) }
@@ -7242,6 +7246,89 @@ class AppRuntime private constructor() {
             true
         } catch (e: Exception) {
             treePlanMessage = "删除计划失败：" + (e.message ?: "未知错误")
+            false
+        }
+    }
+
+    /** 删除主题；cascade=true 时连同其下所有子主题和行动一起删除。 */
+    suspend fun deleteTreeTheme(
+        themeId: TreeThemeId,
+        cascade: Boolean = false,
+        planId: TreePlanId? = null,
+    ): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            val snapshot = (planId ?: treePlanFocusId)?.let { service.snapshot(it) }
+            val themeIds = mutableSetOf(themeId.value)
+            if (snapshot != null) {
+                val queue = ArrayDeque<String>()
+                queue.add(themeId.value)
+                while (queue.isNotEmpty()) {
+                    val id = queue.removeFirst()
+                    snapshot.themes.filter { it.parentId?.value == id }.forEach {
+                        themeIds += it.id.value
+                        queue.add(it.id.value)
+                    }
+                }
+            }
+            val actionIds = snapshot?.actions
+                ?.filter { it.themeId?.value in themeIds }
+                ?.map { it.id.value }
+                ?.toSet()
+                .orEmpty()
+            val timer = treeTimerTarget
+            val timerOnNode = timer?.node?.let { ref ->
+                (ref.kind == PlanNodeKind.THEME && ref.id in themeIds) ||
+                    (ref.kind == PlanNodeKind.ACTION && ref.id in actionIds)
+            } == true
+            if (timerOnNode) {
+                treePlanMessage = "这个主题下还有子项正在计时，先结束或取消计时再删除。"
+                return false
+            }
+            val title = snapshot?.themes?.firstOrNull { it.id == themeId }?.title
+            service.deleteTheme(themeId, cascade)
+            val selected = treePlanSelection?.second
+            if (selected != null && (
+                    (selected.kind == PlanNodeKind.THEME && selected.id in themeIds) ||
+                        (selected.kind == PlanNodeKind.ACTION && selected.id in actionIds)
+                    )
+            ) {
+                treePlanSelection = null
+            }
+            refreshTreePlans(treePlanFocusId)
+            treePlanMessage = if (title != null) "已删除主题「" + title + "」" else "主题已删除"
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            treePlanMessage = "删除主题失败：" + (e.message ?: "未知错误")
+            false
+        }
+    }
+
+    /** 删除行动；指向它的里程碑与工作记录保留，但解除关联。 */
+    suspend fun deleteTreeAction(actionId: TreeActionId, planId: TreePlanId? = null): Boolean {
+        val service = treePlanServiceOrNull() ?: return false
+        return try {
+            val snapshot = (planId ?: treePlanFocusId)?.let { service.snapshot(it) }
+            val timer = treeTimerTarget
+            if (timer?.node?.kind == PlanNodeKind.ACTION && timer.node.id == actionId.value) {
+                treePlanMessage = "这个行动正在计时，先结束或取消计时再删除。"
+                return false
+            }
+            val title = snapshot?.actions?.firstOrNull { it.id == actionId }?.title
+            service.deleteAction(actionId)
+            val selected = treePlanSelection?.second
+            if (selected?.kind == PlanNodeKind.ACTION && selected.id == actionId.value) {
+                treePlanSelection = null
+            }
+            refreshTreePlans(treePlanFocusId)
+            treePlanMessage = if (title != null) "已删除行动「" + title + "」" else "行动已删除"
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            treePlanMessage = "删除行动失败：" + (e.message ?: "未知错误")
             false
         }
     }

@@ -252,6 +252,17 @@ class TreePlanRenderTest {
             assertEquals("网络信息安全（已改）", edited.title)
             assertEquals(destination, edited.parentId)
             assertEquals("整理笔记（已改）", saved.actions.first { it.id == action }.title)
+
+            // 手机端 ⋯ 菜单里也能删除行动：先确认再删。
+            click(nodes().first { it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("整理笔记（已改），更多操作") == true })
+            frame()
+            click(text("删除"))
+            frame()
+            text("删除这个行动？")
+            click(text("确认删除"))
+            repeat(15) { delay(15); frame() }
+            val afterDelete = requireNotNull(runtime.treePlanSnapshot)
+            assertTrue(afterDelete.actions.none { it.id == action })
         } finally {
             scene.close()
             surface.close()
@@ -465,4 +476,3 @@ class TreePlanRenderTest {
         }
     }
 }
-

@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,6 +75,7 @@ import dev.trellis.app.mobile.SheetHeading
 import dev.trellis.domain.plan.tree.PlanNodeKind
 import dev.trellis.domain.plan.tree.PlanNodeRef
 import dev.trellis.domain.plan.tree.TreeAction
+import dev.trellis.domain.plan.tree.TreeActionId
 import dev.trellis.domain.plan.tree.TreeMilestone
 import dev.trellis.domain.plan.tree.TreePlanId
 import dev.trellis.domain.plan.tree.TreePlanSnapshot
@@ -123,6 +126,8 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
     var savingNode by remember(plan?.id) { mutableStateOf(false) }
     var chooseLocation by remember(plan?.id) { mutableStateOf(false) }
     var collapsed by remember(plan?.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDelete by remember(plan?.id) { mutableStateOf<TreeDeleteTarget?>(null) }
+    var deleting by remember(plan?.id) { mutableStateOf(false) }
 
     fun newNode(kind: TreePlanAddKind, parent: TreeThemeId?) {
         if (snapshot == null || snapshot.plan.isArchived || savingNode) return
@@ -173,6 +178,32 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
             } finally {
                 savingNode = false
             }
+        }
+    }
+
+    fun requestDeletePlan() {
+        val snap = snapshot ?: return
+        if (savingNode || deleting) return
+        pendingDelete = TreeDeleteTarget.Plan(
+            planId = snap.plan.id,
+            title = snap.plan.title,
+            themeCount = snap.summary.themeCount,
+            actionCount = snap.summary.actionCount,
+        )
+    }
+
+    fun requestDeleteNode(ref: PlanNodeRef) {
+        val snap = snapshot ?: return
+        if (snap.plan.isArchived || savingNode || deleting) return
+        pendingDelete = when (ref.kind) {
+            PlanNodeKind.THEME -> snap.themes.firstOrNull { it.id.value == ref.id }?.let { theme ->
+                val (childThemes, actionCount) = treeThemeDeleteCounts(snap, theme.id)
+                TreeDeleteTarget.Theme(theme.id, theme.title, childThemes, actionCount)
+            }
+            PlanNodeKind.ACTION -> snap.actions.firstOrNull { it.id.value == ref.id }?.let { action ->
+                TreeDeleteTarget.Action(action.id, action.title)
+            }
+            PlanNodeKind.PLAN -> null
         }
     }
 
@@ -266,6 +297,8 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                     onArchive = { archived ->
                                         scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
                                     },
+                                    onDeletePlan = ::requestDeletePlan,
+                                    onDeleteNode = ::requestDeleteNode,
                                     onAddTheme = addTheme,
                                     onAddAction = addAction,
                                     onAddUnder = ::newNode,
@@ -305,6 +338,8 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
                                 onArchive = { archived ->
                                     scope.launch { runtime.setTreePlanArchived(snapshot.plan.id, archived) }
                                 },
+                                onDeletePlan = ::requestDeletePlan,
+                                onDeleteNode = ::requestDeleteNode,
                                 onAddTheme = addTheme,
                                 onAddAction = addAction,
                                 onAddUnder = ::newNode,
@@ -380,10 +415,91 @@ internal fun TreePlanScreen(runtime: AppRuntime, modifier: Modifier = Modifier, 
             onDismiss = { showMilestone = false },
         )
     }
+    pendingDelete?.let { target ->
+        val message = when (target) {
+            is TreeDeleteTarget.Plan ->
+                "计划「" + target.title + "」下的 " + target.themeCount + " 个主题、" + target.actionCount +
+                    " 个行动，以及里程碑、工作记录和计划文档都会一起删除，删除后无法恢复。"
+            is TreeDeleteTarget.Theme ->
+                if (target.childThemeCount == 0 && target.actionCount == 0) {
+                    "删除主题「" + target.title + "」后无法恢复；指向它的里程碑和工作记录会保留，但解除关联。"
+                } else {
+                    "主题「" + target.title + "」下还有 " + target.childThemeCount + " 个子主题、" +
+                        target.actionCount + " 个行动，会一起删除；指向它们的里程碑和工作记录会保留，但解除关联。删除后无法恢复。"
+                }
+            is TreeDeleteTarget.Action ->
+                "删除行动「" + target.title + "」后无法恢复；指向它的里程碑和工作记录会保留，但解除关联。"
+        }
+        TreeDeleteConfirmDialog(
+            title = when (target) {
+                is TreeDeleteTarget.Plan -> "删除这份计划？"
+                is TreeDeleteTarget.Theme -> if (target.childThemeCount > 0 || target.actionCount > 0) "删除这个主题及其中内容？" else "删除这个主题？"
+                is TreeDeleteTarget.Action -> "删除这个行动？"
+            },
+            message = message,
+            confirming = deleting,
+            onConfirm = {
+                if (deleting) return@TreeDeleteConfirmDialog
+                deleting = true
+                scope.launch {
+                    when (target) {
+                        is TreeDeleteTarget.Plan -> runtime.deleteTreePlan(target.planId)
+                        is TreeDeleteTarget.Theme -> runtime.deleteTreeTheme(
+                            target.themeId,
+                            cascade = target.childThemeCount > 0 || target.actionCount > 0,
+                        )
+                        is TreeDeleteTarget.Action -> runtime.deleteTreeAction(target.actionId)
+                    }
+                    deleting = false
+                    pendingDelete = null
+                }
+            },
+            onDismiss = { if (!deleting) pendingDelete = null },
+        )
+    }
 
 }
 
 internal enum class TreePlanAddKind { Theme, Action }
+
+internal sealed interface TreeDeleteTarget {
+    val title: String
+
+    data class Plan(
+        val planId: TreePlanId,
+        override val title: String,
+        val themeCount: Int,
+        val actionCount: Int,
+    ) : TreeDeleteTarget
+
+    data class Theme(
+        val themeId: TreeThemeId,
+        override val title: String,
+        val childThemeCount: Int,
+        val actionCount: Int,
+    ) : TreeDeleteTarget
+
+    data class Action(
+        val actionId: TreeActionId,
+        override val title: String,
+    ) : TreeDeleteTarget
+}
+
+/** 返回该主题下（不含自己）的全部子主题数和行动数，供级联删除确认说明范围。 */
+private fun treeThemeDeleteCounts(snapshot: TreePlanSnapshot, themeId: TreeThemeId): Pair<Int, Int> {
+    val ids = mutableSetOf(themeId.value)
+    val queue = ArrayDeque<String>()
+    queue.add(themeId.value)
+    while (queue.isNotEmpty()) {
+        val id = queue.removeFirst()
+        snapshot.themes.filter { it.parentId?.value == id }.forEach {
+            ids += it.id.value
+            queue.add(it.id.value)
+        }
+    }
+    val actions = snapshot.actions.count { it.themeId?.value in ids }
+    return (ids.size - 1) to actions
+}
 
 // ---------------------------------------------------------------------------
 // 左栏：计划列表
@@ -643,6 +759,8 @@ private fun TreePlanMain(
     onSelect: (PlanNodeRef) -> Unit,
     onStartTimer: (PlanNodeRef, String) -> Unit,
     onArchive: (Boolean) -> Unit,
+    onDeletePlan: () -> Unit,
+    onDeleteNode: (PlanNodeRef) -> Unit,
     onAddTheme: () -> Unit,
     onAddAction: () -> Unit,
     onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
@@ -684,6 +802,7 @@ private fun TreePlanMain(
                 compact = compactHeader,
                 onEditDoc = onEditDoc,
                 onArchive = { onArchive(!plan.isArchived) },
+                onDelete = onDeletePlan,
             )
         }
         if (plan.isArchived) {
@@ -728,6 +847,7 @@ private fun TreePlanMain(
                 onAddAction = onAddAction,
                 onAddUnder = onAddUnder,
                 onEditNode = onEditNode,
+                onDeleteNode = onDeleteNode,
                 compact = compactHeader,
                 draft = draft,
                 editor = editor,
@@ -756,6 +876,7 @@ private fun TreePlanMain(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TreePlanHeader(
     plan: dev.trellis.domain.plan.tree.TreePlan,
@@ -763,6 +884,7 @@ private fun TreePlanHeader(
     planColor: androidx.compose.ui.graphics.Color,
     onEditDoc: () -> Unit,
     onArchive: () -> Unit,
+    onDelete: () -> Unit,
     compact: Boolean = false,
 ) {
     val t = LocalTrellisTokens.current
@@ -773,9 +895,13 @@ private fun TreePlanHeader(
                 Text(plan.title, style = t.type.page)
             }
             if (plan.goal.isNotBlank()) Text(plan.goal, style = t.type.body, color = t.colors.ink2)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 ChromeButton("计划文档", onEditDoc, filled = false, minHeight = 48.dp)
                 ChromeButton(if (plan.isArchived) "恢复跟踪" else "归档计划", onArchive, filled = false, minHeight = 48.dp)
+                ChromeButton("删除计划", onDelete, filled = false, destructive = true, minHeight = 48.dp)
             }
         }
         return
@@ -814,6 +940,7 @@ private fun TreePlanHeader(
                 kind = TrellisButtonKind.Solid,
                 height = 32.dp,
             )
+            ChromeButton("删除计划", onDelete, filled = false, destructive = true, minHeight = 32.dp)
         }
     }
 }
@@ -970,6 +1097,7 @@ private fun TreeTopicsCard(
     onAddAction: () -> Unit,
     onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
     onEditNode: (PlanNodeRef) -> Unit,
+    onDeleteNode: (PlanNodeRef) -> Unit,
     compact: Boolean,
     draft: TreeNodeDraft?,
     editor: @Composable (Int) -> Unit,
@@ -1024,6 +1152,7 @@ private fun TreeTopicsCard(
                     onStartTimer = onStartTimer,
                     onAddUnder = onAddUnder,
                     onEditNode = onEditNode,
+                    onDeleteNode = onDeleteNode,
                     compact = compact,
                     draft = draft,
                     editor = editor,
@@ -1043,6 +1172,7 @@ private fun TreeTopicsCard(
                     onStartTimer = { onStartTimer(ref, action.title) },
                     compact = compact,
                     onEdit = if (draft == null) ({ onEditNode(ref) }) else null,
+                    onDelete = if (draft == null) ({ onDeleteNode(ref) }) else null,
                 )
             }
             if (draft?.kind == TreePlanAddKind.Action && draft.parent == null) editor(0)
@@ -1135,6 +1265,7 @@ private fun TreeThemeBranch(
     onToggleAction: (TreeAction) -> Unit,
     onAddUnder: (TreePlanAddKind, TreeThemeId?) -> Unit,
     onEditNode: (PlanNodeRef) -> Unit,
+    onDeleteNode: (PlanNodeRef) -> Unit,
     compact: Boolean,
     draft: TreeNodeDraft?,
     editor: @Composable (Int) -> Unit,
@@ -1205,11 +1336,15 @@ private fun TreeThemeBranch(
                 title = theme.title,
                 onAdd = add,
                 onEdit = { onEditNode(PlanNodeRef(PlanNodeKind.THEME, id)) },
+                onDelete = { onDeleteNode(PlanNodeRef(PlanNodeKind.THEME, id)) },
             ) { close -> NodeCheckInMenu(link, theme.title, close) } else TreeBranchAddMenu(add)
         }
     }
     if (!compact && selectedRow && !archived && draft == null) {
-        TreeNodeEditAction { onEditNode(PlanNodeRef(PlanNodeKind.THEME, id)) }
+        TreeNodeEditAction(
+            onEdit = { onEditNode(PlanNodeRef(PlanNodeKind.THEME, id)) },
+            onDelete = { onDeleteNode(PlanNodeRef(PlanNodeKind.THEME, id)) },
+        )
     }
     if (expanded) {
         kids.forEach { child ->
@@ -1229,6 +1364,7 @@ private fun TreeThemeBranch(
                 onToggleAction = onToggleAction,
                 onAddUnder = onAddUnder,
                 onEditNode = onEditNode,
+                onDeleteNode = onDeleteNode,
                 compact = compact,
                 draft = draft,
                 editor = editor,
@@ -1249,6 +1385,7 @@ private fun TreeThemeBranch(
                 onStartTimer = { onStartTimer(ref, action.title) },
                 compact = compact,
                 onEdit = if (draft == null) ({ onEditNode(ref) }) else null,
+                onDelete = if (draft == null) ({ onDeleteNode(ref) }) else null,
             )
         }
         if (draft?.kind == TreePlanAddKind.Action && draft.parent == theme.id) editor(depth + 1)
@@ -1268,6 +1405,7 @@ private fun TreeActionRow(
     onStartTimer: () -> Unit,
     compact: Boolean,
     onEdit: (() -> Unit)?,
+    onDelete: (() -> Unit)? = null,
 ) {
     val t = LocalTrellisTokens.current
     val id = action.id.value
@@ -1308,16 +1446,25 @@ private fun TreeActionRow(
         if (!archived) NodeCheckInButton(link, action.title)
         TreeTimerButton(enabled = !archived, running = running, onClick = onStartTimer)
         if (compact && !archived) {
-            if (onEdit != null) TreeNodeMenu(title = action.title, onEdit = onEdit) { close -> NodeCheckInMenu(link, action.title, close) }
+            if (onEdit != null) TreeNodeMenu(title = action.title, onEdit = onEdit, onDelete = onDelete) { close -> NodeCheckInMenu(link, action.title, close) }
             else Spacer(Modifier.width(TreeNodeMenuSize))
         }
     }
-    if (!compact && selectedRow && !archived && onEdit != null) TreeNodeEditAction(onEdit)
+    if (!compact && selectedRow && !archived && onEdit != null) {
+        TreeNodeEditAction(onEdit = onEdit, onDelete = onDelete)
+    }
 }
 
 @Composable
-private fun TreeNodeEditAction(onEdit: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+private fun TreeNodeEditAction(onEdit: () -> Unit, onDelete: (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onDelete != null) {
+            ChromeButton("删除", onClick = onDelete, filled = false, destructive = true, minHeight = 48.dp)
+        }
         ChromeButton("修改", onClick = onEdit, filled = false, minHeight = 48.dp)
     }
 }
